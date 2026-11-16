@@ -165,6 +165,8 @@ pub struct ReviewPanel {
     /// The review session picked in the panel, by pid. Without a pick, or
     /// after it ends, the newest session gets the feedback.
     chosen_session: Option<i32>,
+    /// What Up next asked to open, until the state of the worktree loads.
+    pending_open: Option<crate::OpenReview>,
     /// The Claude terminal picked in the panel, for a worktree without a
     /// review session.
     chosen_thread: Option<EntityId>,
@@ -197,7 +199,12 @@ struct AgentFiles {
     pid: i32,
     diffs: Vec<guide::GuideDiff>,
     general: usize,
+    loaded_at: Instant,
 }
+
+/// `pr-review` posts the findings a few seconds after its session starts,
+/// so the card reads them again while gate 2 waits.
+const AGENT_FILES_RELOAD: Duration = Duration::from_secs(10);
 
 /// What to do in the findings tab once it is open.
 #[derive(Clone)]
@@ -274,6 +281,7 @@ impl ReviewPanel {
                     this.watch_draft_tabs(window, cx);
                     this.push_draft_keys(cx);
                     this.follow_verify(window, cx);
+                    this.apply_pending_open(window, cx);
                 })
                 .log_err();
                 cx.background_executor().timer(POLL_INTERVAL).await;
@@ -304,6 +312,7 @@ impl ReviewPanel {
             agent_files: None,
             _agent_files_load: None,
             draft: Default::default(),
+            pending_open: None,
             _poll: poll,
         }
     }
@@ -1055,7 +1064,19 @@ impl ReviewPanel {
             .read(cx)
             .items_of_type::<ChapterDiffView>(cx)
             .find(|view| view.read(cx).findings_session_pid() == Some(session.pid));
-        if let Some(view) = existing {
+        // A tab opened before `pr-review` posted the findings stays empty:
+        // it opens again with them.
+        let stale = existing.as_ref().is_some_and(|view| {
+            view.read(cx).findings_counts(cx).is_some_and(|(count, _)| count == 0)
+                && self.agent_files.as_ref().is_some_and(|files| {
+                    files.pid == session.pid
+                        && files.general + files.diffs.iter().map(|diff| diff.notes.len()).sum::<usize>() > 0
+                })
+        });
+        if stale && let Some(view) = existing.clone() {
+            workspace.update(cx, |workspace, cx| crate::close_items(workspace, vec![view], window, cx));
+        }
+        if let Some(view) = existing.filter(|_| !stale) {
             workspace.update(cx, |workspace, cx| workspace.activate_item(&view, true, true, window, cx));
             view.update(cx, |view, cx| apply_findings_then(view, then, window, cx));
             return;
@@ -1116,7 +1137,10 @@ impl ReviewPanel {
             self.load_saved_agent_files(cx);
             return;
         };
-        let loaded = self.agent_files.as_ref().is_some_and(|files| files.pid == session.pid);
+        let loaded = self
+            .agent_files
+            .as_ref()
+            .is_some_and(|files| files.pid == session.pid && files.loaded_at.elapsed() < AGENT_FILES_RELOAD);
         let loading = self._agent_files_load.as_ref().is_some_and(|(pid, _)| *pid == session.pid);
         if loaded || loading {
             return;
@@ -1142,7 +1166,7 @@ impl ReviewPanel {
                 this._agent_files_load = None;
                 match result {
                     Ok((diffs, general)) => {
-                        this.agent_files = Some(AgentFiles { pid, diffs, general: general.len() });
+                        this.agent_files = Some(AgentFiles { pid, diffs, general: general.len(), loaded_at: Instant::now() });
                     }
                     // The session may still be loading its findings: the next poll tries again.
                     Err(error) => log::warn!("plannotator: cannot load the agent review findings: {error:#}"),
@@ -1185,7 +1209,8 @@ impl ReviewPanel {
                 match files {
                     Ok(files) => {
                         let (diffs, general) = findings::split(&saved.findings, &files);
-                        this.agent_files = Some(AgentFiles { pid: SAVED_FINDINGS, diffs, general: general.len() });
+                        this.agent_files =
+                            Some(AgentFiles { pid: SAVED_FINDINGS, diffs, general: general.len(), loaded_at: Instant::now() });
                     }
                     Err(error) => log::warn!("plannotator: cannot list the changed files: {error:#}"),
                 }
@@ -1237,6 +1262,31 @@ impl ReviewPanel {
             anyhow::Ok(())
         })
         .detach_and_log_err(cx);
+    }
+
+    /// Opens what Up next asked for once the state of this worktree is loaded.
+    pub(crate) fn request_open(&mut self, target: crate::OpenReview, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending_open = Some(target);
+        self.apply_pending_open(window, cx);
+    }
+
+    fn apply_pending_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.pr.is_none() {
+            return;
+        }
+        let Some(target) = self.pending_open.take() else {
+            return;
+        };
+        match target {
+            crate::OpenReview::Findings => match self.findings_session(&self.claude_terminals(cx)) {
+                Some(session) => self.open_findings(session, FindingsThen::Show, window, cx),
+                None => self.open_saved_findings(FindingsThen::Show, window, cx),
+            },
+            crate::OpenReview::Draft => self.open_draft_tab(window, cx),
+            crate::OpenReview::RunAgentReview => self.start_action(ReviewAction::AgentReview, window, cx),
+            crate::OpenReview::RunManualTest => self.start_action(ReviewAction::ManualTest, window, cx),
+            crate::OpenReview::Panel => {}
+        }
     }
 
     fn findings_base(&self) -> String {
@@ -3042,7 +3092,7 @@ impl Panel for ReviewPanel {
     }
 
     fn icon(&self, _: &Window, _: &App) -> Option<IconName> {
-        Some(IconName::ListTodo)
+        Some(IconName::PullRequest)
     }
 
     fn icon_tooltip(&self, _: &Window, _: &App) -> Option<&'static str> {

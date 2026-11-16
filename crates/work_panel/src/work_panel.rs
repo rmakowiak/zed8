@@ -199,6 +199,7 @@ mod tests {
                 branch_name: None,
                 assignee: None,
                 priority: 0,
+                team: None,
             },
             worktree: None,
             setup: None,

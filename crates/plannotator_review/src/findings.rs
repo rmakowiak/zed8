@@ -184,6 +184,34 @@ pub fn saved_findings(json: &str) -> anyhow::Result<Vec<ExternalAnnotation>> {
         .collect())
 }
 
+/// The folder where `pr-review` keeps the agent review of PR `pr`. A review
+/// of an existing worktree uses the worktree name as its folder, not
+/// `pr-<n>`, so the folder of the worktree counts when its `pr.json` names
+/// the same PR.
+pub fn agent_review_dir(reviews: &Path, pr: u64, root: &Path) -> Option<std::path::PathBuf> {
+    let has_review = |dir: &Path| ["review.md", "findings-merged.json"].iter().any(|file| dir.join(file).is_file());
+    let by_pr = reviews.join(format!("pr-{pr}"));
+    if has_review(&by_pr) {
+        return Some(by_pr);
+    }
+    let same_pr = |dir: &Path| {
+        let Ok(json) = std::fs::read_to_string(dir.join("pr.json")) else {
+            return false;
+        };
+        serde_json::from_str::<serde_json::Value>(&json)
+            .ok()
+            .and_then(|value| value.get("number")?.as_u64())
+            == Some(pr)
+    };
+    // Worktrees are `<repo>/<name>/n8n`: the name is the root or its parent.
+    [root.file_name(), root.parent().and_then(Path::file_name)]
+        .into_iter()
+        .flatten()
+        .filter(|name| *name != "n8n")
+        .map(|name| reviews.join(name))
+        .find(|dir| has_review(dir) && same_pr(dir))
+}
+
 /// The "Summary" section of `review.md`, without its heading.
 pub fn saved_summary(review_md: &str) -> Option<String> {
     let start = review_md.find("\n## Summary")?;
@@ -213,6 +241,27 @@ mod tests {
 
     fn annotation(json: &str) -> ExternalAnnotation {
         serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn finds_the_agent_review_folder_of_the_pr() {
+        let reviews = tempfile::tempdir().unwrap();
+        let root = Path::new("/worktrees/n8n/context-430/n8n");
+        assert_eq!(agent_review_dir(reviews.path(), 44017, root), None);
+
+        let by_worktree = reviews.path().join("context-430");
+        std::fs::create_dir_all(&by_worktree).unwrap();
+        std::fs::write(by_worktree.join("review.md"), "## Summary\n\nOk.").unwrap();
+        std::fs::write(by_worktree.join("pr.json"), r#"{"number":44017}"#).unwrap();
+        // The pr-<n> folder holds only the rounds and the manual test.
+        std::fs::create_dir_all(reviews.path().join("pr-44017").join("rounds")).unwrap();
+        assert_eq!(agent_review_dir(reviews.path(), 44017, root), Some(by_worktree));
+        // A worktree folder of an older PR is not this review.
+        assert_eq!(agent_review_dir(reviews.path(), 44100, root), None);
+
+        let by_pr = reviews.path().join("pr-44017");
+        std::fs::write(by_pr.join("findings-merged.json"), "[]").unwrap();
+        assert_eq!(agent_review_dir(reviews.path(), 44017, root), Some(by_pr));
     }
 
     #[test]

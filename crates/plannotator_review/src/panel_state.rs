@@ -221,7 +221,11 @@ pub fn load_state(roots: Vec<PathBuf>, previous: PanelState) -> PanelState {
         (Some(round), Some(dir)) => dir.join("rounds").join(format!("round-{}.answers.json", round.number)).exists(),
         _ => false,
     };
-    let agent_saved = review_dir.as_deref().and_then(|dir| {
+    let agent_dir = match (&pr, root.as_deref()) {
+        (Some(pr), Some(root)) => crate::findings::agent_review_dir(&crate::paths::reviews_dir(), pr.number, root),
+        _ => None,
+    };
+    let agent_saved = agent_dir.as_deref().and_then(|dir| {
         let findings = std::fs::read_to_string(dir.join("findings-merged.json"))
             .ok()
             .and_then(|json| {

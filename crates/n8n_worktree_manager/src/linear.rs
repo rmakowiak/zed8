@@ -107,7 +107,7 @@ pub struct Linear {
     transport: Box<dyn Transport>,
 }
 
-const ISSUE_FIELDS: &str = "identifier title url branchName priority state { name type } project { name } assignee { name }";
+pub(crate) const ISSUE_FIELDS: &str = "identifier title url branchName priority state { name type } project { name } assignee { name } team { name }";
 
 impl Linear {
     pub fn new(transport: Box<dyn Transport>) -> Self {
@@ -423,7 +423,7 @@ fn text(value: &Value) -> Option<String> {
     value.as_str().map(str::to_string)
 }
 
-fn issue_summary(node: &Value) -> IssueSummary {
+pub(crate) fn issue_summary(node: &Value) -> IssueSummary {
     IssueSummary {
         identifier: text(&node["identifier"]).unwrap_or_default(),
         title: text(&node["title"]).unwrap_or_default(),
@@ -437,6 +437,7 @@ fn issue_summary(node: &Value) -> IssueSummary {
             .as_u64()
             .and_then(|priority| u8::try_from(priority).ok())
             .unwrap_or_default(),
+        team: text(&node["team"]["name"]),
     }
 }
 
@@ -455,6 +456,9 @@ pub struct IssueSummary {
     pub branch_name: Option<String>,
     pub assignee: Option<String>,
     pub priority: u8,
+    /// The name of the team. Caches from before it have none.
+    #[serde(default)]
+    pub team: Option<String>,
 }
 
 /// The issue key at the start of the last part of a branch name:
@@ -504,6 +508,24 @@ pub struct IssueRow {
     pub setup_progress: Option<(usize, usize)>,
 }
 
+/// An issue with the setup state of its worktree.
+pub fn row_with_worktree(issue: IssueSummary, worktree: Option<&crate::model::Meta>) -> IssueRow {
+    IssueRow {
+        worktree: worktree.map(|meta| meta.name.clone()),
+        setup: worktree.map(|meta| {
+            meta.setup
+                .as_ref()
+                .map(|setup| setup.summary())
+                .unwrap_or_else(|| "done".to_string())
+        }),
+        setup_progress: worktree.map(|meta| match &meta.setup {
+            Some(setup) => setup.progress(),
+            None => (crate::model::Step::ALL.len(), crate::model::Step::ALL.len()),
+        }),
+        issue,
+    }
+}
+
 /// Links each issue to its worktree: by the `issue` field of `meta.json`,
 /// then by the issue key in the branch name, then by the Linear branch name.
 pub fn join(issues: Vec<IssueSummary>, worktrees: &[crate::model::Meta]) -> Vec<IssueRow> {
@@ -524,20 +546,7 @@ pub fn join(issues: Vec<IssueSummary>, worktrees: &[crate::model::Meta]) -> Vec<
                         .iter()
                         .find(|meta| issue.branch_name.as_deref() == Some(meta.branch.as_str()))
                 });
-            IssueRow {
-                worktree: worktree.map(|meta| meta.name.clone()),
-                setup: worktree.map(|meta| {
-                    meta.setup
-                        .as_ref()
-                        .map(|setup| setup.summary())
-                        .unwrap_or_else(|| "done".to_string())
-                }),
-                setup_progress: worktree.map(|meta| match &meta.setup {
-                    Some(setup) => setup.progress(),
-                    None => (crate::model::Step::ALL.len(), crate::model::Step::ALL.len()),
-                }),
-                issue,
-            }
+            row_with_worktree(issue, worktree)
         })
         .collect()
 }

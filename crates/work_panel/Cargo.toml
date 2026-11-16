@@ -22,6 +22,7 @@ markdown.workspace = true
 menu.workspace = true
 n8n_worktree_manager.workspace = true
 notifications.workspace = true
+plannotator_review.workspace = true
 serde_json.workspace = true
 task.workspace = true
 terminal_view.workspace = true

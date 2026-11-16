@@ -3,7 +3,9 @@ use gpui::{
     App, AppContext as _, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
     Render, WeakEntity, Window,
 };
+use crate::panel::ReviewEntry;
 use n8n_worktree_manager::{Manager, linear::IssueRow};
+use plannotator_review::OpenReview;
 use notifications::status_toast::StatusToast;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use task::{RevealStrategy, SpawnInTerminal};
@@ -20,13 +22,14 @@ pub(crate) fn start_work(
     manager: Arc<Manager>,
     row: IssueRow,
     mine: bool,
+    then: Option<OpenReview>,
     window: &mut Window,
     cx: &mut App,
 ) {
     if let Some(name) = row.worktree.clone() {
         // A setup that is not done resumes from its failed step.
         let provision = row.setup.as_deref().is_some_and(|setup| setup != "done");
-        open_worktree(workspace, manager, name, provision, false, window, cx);
+        open_worktree(workspace, manager, name, provision, false, then, window, cx);
         return;
     }
     workspace
@@ -38,10 +41,49 @@ pub(crate) fn start_work(
                 manager,
                 move_issue: mine && !is_started(&row),
                 row,
-                claude_after_setup: true,
+                claude_after_setup: then.is_none(),
+                then,
             });
         })
         .log_err();
+}
+
+/// Enter on a review row of Up next: opens the worktree of the review, or
+/// makes it on the PR head branch, then opens the Review panel on `target`.
+pub(crate) fn start_review(
+    workspace: WeakEntity<Workspace>,
+    manager: Arc<Manager>,
+    entry: &ReviewEntry,
+    target: OpenReview,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if entry.review.issue.is_some() || entry.row.worktree.is_some() {
+        start_work(workspace, manager, entry.row.clone(), entry.review.own_issue, Some(target), window, cx);
+        return;
+    }
+    let Some(pr) = entry.review.prs.first().cloned() else {
+        return;
+    };
+    toast(&workspace, format!("Creating the worktree for PR #{}…", pr.number), cx);
+    window
+        .spawn(cx, async move |cx| {
+            let created = cx
+                .background_spawn({
+                    let manager = manager.clone();
+                    async move { manager.start_review_pr(pr.number, &pr.head_ref) }
+                })
+                .await;
+            match created {
+                Ok(meta) => cx.update(|window, cx| {
+                    open_worktree(workspace, manager, meta.name, true, false, Some(target), window, cx)
+                }),
+                Err(error) => cx.update(|_, cx| {
+                    toast(&workspace, format!("Could not create the worktree for PR #{}: {error:#}", pr.number), cx)
+                }),
+            }
+        })
+        .detach_and_log_err(cx);
 }
 
 /// Starts Claude Code in a new terminal of the current worktree, about an
@@ -55,10 +97,17 @@ pub(crate) fn ask_claude(
     let Some(workspace) = workspace.upgrade() else {
         return;
     };
-    let prompt = format!(
-        "Read the Linear issue {} with the Linear MCP (get_issue and list_comments). Tell me what it asks for and what you would look at first in this code.",
-        row.issue.identifier
-    );
+    let prompt = if row.issue.identifier.starts_with("PR #") {
+        format!(
+            "Read the GitHub PR {} with `gh pr view` and `gh pr diff`. Tell me what it changes and what you would look at first in a review.",
+            row.issue.url
+        )
+    } else {
+        format!(
+            "Read the Linear issue {} with the Linear MCP (get_issue and list_comments). Tell me what it asks for and what you would look at first in this code.",
+            row.issue.identifier
+        )
+    };
     let cwd = workspace.read_with(cx, |workspace, cx| {
         workspace
             .root_paths(cx)
@@ -131,6 +180,7 @@ fn confirm_start(
     row: IssueRow,
     move_issue: bool,
     claude_after_setup: bool,
+    then: Option<OpenReview>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -147,7 +197,7 @@ fn confirm_start(
                 .await;
             match started {
                 Ok(meta) => cx.update(|window, cx| {
-                    open_worktree(workspace, manager, meta.name, true, claude_after_setup, window, cx)
+                    open_worktree(workspace, manager, meta.name, true, claude_after_setup, then, window, cx)
                 }),
                 Err(error) => cx.update(|_, cx| {
                     toast(&workspace, format!("Could not create the worktree for {key}: {error:#}"), cx)
@@ -160,12 +210,15 @@ fn confirm_start(
 /// Opens the worktree as a group of this window and focuses it. It never
 /// opens a new window. With `provision`, the setup runs in a terminal there,
 /// and with `claude_after_setup`, Claude Code starts when the setup succeeds.
+/// With `then`, the Review panel of the worktree opens on that target.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn open_worktree(
     workspace: WeakEntity<Workspace>,
     manager: Arc<Manager>,
     name: String,
     provision: bool,
     claude_after_setup: bool,
+    then: Option<OpenReview>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -188,6 +241,11 @@ pub(crate) fn open_worktree(
     window
         .spawn(cx, async move |cx| {
             let opened = opened.await?;
+            if let Some(target) = then {
+                cx.update(|window, cx| {
+                    opened.update(cx, |workspace, cx| plannotator_review::open_review(workspace, target, window, cx))
+                })?;
+            }
             if !provision {
                 return Ok(());
             }
@@ -270,6 +328,7 @@ struct StartWorkModal {
     row: IssueRow,
     move_issue: bool,
     claude_after_setup: bool,
+    then: Option<OpenReview>,
 }
 
 impl StartWorkModal {
@@ -280,6 +339,7 @@ impl StartWorkModal {
             self.row.clone(),
             self.move_issue,
             self.claude_after_setup,
+            self.then,
             window,
             cx,
         );

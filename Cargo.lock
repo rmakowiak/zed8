@@ -21990,6 +21990,7 @@ dependencies = [
  "menu",
  "n8n_worktree_manager",
  "notifications",
+ "plannotator_review",
  "serde_json",
  "task",
  "terminal_view",

@@ -126,6 +126,7 @@ fn context_prints_the_issue_the_ports_and_the_urls() {
         branch_name: None,
         assignee: None,
         priority: 0,
+        team: None,
     };
 
     let text = render::context(&settings, &meta, Some(&issue));

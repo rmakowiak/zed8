@@ -4,6 +4,7 @@ pub mod model;
 mod provision;
 pub mod prune;
 pub mod render;
+pub mod reviews;
 pub mod services;
 pub mod settings;
 pub mod store;

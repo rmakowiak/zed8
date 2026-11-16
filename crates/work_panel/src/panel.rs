@@ -16,6 +16,7 @@ use n8n_worktree_manager::{
     settings::Settings,
     system::RealSystem,
 };
+use n8n_worktree_manager::reviews::ReviewCache;
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
@@ -29,6 +30,11 @@ use workspace::{
     StatusItemView, Workspace,
     dock::{DockPosition, Panel, PanelEvent},
 };
+
+mod reviews;
+
+pub(crate) use reviews::ReviewEntry;
+use reviews::{ReviewEntries, compute_entries};
 
 actions!(
     work_panel,
@@ -51,6 +57,16 @@ actions!(
         CopyKeyAndTitle,
         /// Copies the Linear URL of the selected issue.
         CopyUrl,
+        /// Starts the agent review of the selected review row in its worktree.
+        RunAgentReview,
+        /// Starts the manual test of the selected review row in its worktree.
+        RunManualTest,
+        /// Opens the "Files changed" tab of the selected review PR on GitHub.
+        OpenFilesChanged,
+        /// Copies the link of the selected review PR.
+        CopyPrLink,
+        /// Hides the selected review until GitHub asks you again.
+        HideReview,
     ]
 );
 
@@ -102,6 +118,13 @@ pub struct WorkPanel {
     project: Option<(ProjectView, Vec<IssueRow>)>,
     project_loading: bool,
     show_finished: bool,
+    /// The last fetch of review requests, from the cache at start.
+    reviews: Option<ReviewCache>,
+    /// Why the last GitHub fetch failed.
+    review_error: Option<String>,
+    review_entries: ReviewEntries,
+    /// "Reviewed, waiting on author" is open.
+    waiting_open: bool,
     _refresh_task: Task<()>,
     _local_task: Task<()>,
     _search_task: Task<()>,
@@ -114,7 +137,7 @@ impl WorkPanel {
     pub fn new(workspace: WeakEntity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let filter = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text("Filter issues", window, cx);
+            editor.set_placeholder_text("Filter issues and reviews", window, cx);
             editor
         });
         let search = cx.new(|cx| {
@@ -135,15 +158,22 @@ impl WorkPanel {
             }),
         ];
         let refresh_task = cx.spawn(async move |this, cx| {
-            let (manager, rows) = cx
+            let (manager, rows, reviews, entries) = cx
                 .background_spawn(async move {
                     let manager = Arc::new(Manager::new(Settings::load(), Arc::new(RealSystem)));
                     let rows = manager.cached_issues();
-                    (manager, rows)
+                    let reviews = n8n_worktree_manager::reviews::read_cache(&manager.settings().wt_home);
+                    let entries = match (&rows, &reviews) {
+                        (Ok(rows), Some(cache)) => compute_entries(&manager, cache, rows),
+                        _ => ReviewEntries::default(),
+                    };
+                    (manager, rows, reviews, entries)
                 })
                 .await;
             let updated = this.update(cx, |panel, cx| {
                 panel.manager = Some(manager);
+                panel.reviews = reviews;
+                panel.review_entries = entries;
                 match rows {
                     Ok(rows) => panel.set_rows(rows, cx),
                     Err(error) => panel.error = Some(format!("{error:#}")),
@@ -184,6 +214,10 @@ impl WorkPanel {
             project: None,
             project_loading: false,
             show_finished: false,
+            reviews: None,
+            review_error: None,
+            review_entries: ReviewEntries::default(),
+            waiting_open: false,
             _refresh_task: refresh_task,
             _local_task: Task::ready(()),
             _search_task: Task::ready(()),
@@ -228,11 +262,33 @@ impl WorkPanel {
         self.refreshing = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let rows = cx
-                .background_spawn(async move { manager.issues(&manager.linear()) })
+            let (rows, reviews, entries) = cx
+                .background_spawn(async move {
+                    let linear = manager.linear();
+                    let rows = manager.issues(&linear);
+                    // Without Linear, the cached issues still join the reviews.
+                    let mine = match &rows {
+                        Ok(rows) => rows.clone(),
+                        Err(_) => manager.cached_issues().unwrap_or_default(),
+                    };
+                    let issues: Vec<_> = mine.iter().map(|row| row.issue.clone()).collect();
+                    let reviews = manager.fetch_reviews(&linear, &issues);
+                    let entries = reviews.as_ref().ok().map(|cache| compute_entries(&manager, cache, &mine));
+                    (rows, reviews, entries)
+                })
                 .await;
             this.update(cx, |panel, cx| {
                 panel.refreshing = false;
+                match reviews {
+                    Ok(cache) => {
+                        panel.reviews = Some(cache);
+                        panel.review_error = None;
+                    }
+                    Err(error) => panel.review_error = Some(format!("{error:#}")),
+                }
+                if let Some(entries) = entries {
+                    panel.review_entries = entries;
+                }
                 match rows {
                     Ok(rows) => {
                         panel.set_rows(rows, cx);
@@ -254,13 +310,27 @@ impl WorkPanel {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(LOCAL_INTERVAL).await;
-                let Ok(Some(manager)) = this.read_with(cx, |panel, _| panel.manager.clone()) else {
+                let Ok((Some(manager), reviews)) =
+                    this.read_with(cx, |panel, _| (panel.manager.clone(), panel.reviews.clone()))
+                else {
                     return;
                 };
-                let rows = cx
-                    .background_spawn(async move { manager.cached_issues() })
+                let (rows, entries) = cx
+                    .background_spawn(async move {
+                        let rows = manager.cached_issues();
+                        let entries = match (&rows, &reviews) {
+                            (Ok(rows), Some(cache)) => Some(compute_entries(&manager, cache, rows)),
+                            _ => None,
+                        };
+                        (rows, entries)
+                    })
                     .await;
                 let updated = this.update(cx, |panel, cx| {
+                    if let Some(entries) = entries
+                        && entries != panel.review_entries
+                    {
+                        panel.review_entries = entries;
+                    }
                     if let Ok(rows) = rows
                         && !rows.is_empty()
                         && rows != panel.rows
@@ -312,11 +382,20 @@ impl WorkPanel {
         match self.tab {
             Tab::UpNext => {
                 let filter = self.filter.read(cx).text(cx).trim().to_lowercase();
-                group_by_status(&self.rows)
+                let own = self.review_entries.own_keys();
+                let requested = self.filtered_reviews(false, &filter).into_iter().map(|entry| entry.row);
+                let issues = group_by_status(&self.rows)
                     .into_iter()
                     .flat_map(|(_, rows)| rows)
-                    .filter(|row| filter.is_empty() || matches_filter(row, &filter))
-                    .collect()
+                    .filter(|row| !own.contains(&row.issue.identifier))
+                    .filter(|row| filter.is_empty() || matches_filter(row, &filter));
+                let waiting = self
+                    .waiting_open
+                    .then(|| self.filtered_reviews(true, &filter))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|entry| entry.row);
+                requested.chain(issues).chain(waiting).collect()
             }
             Tab::Project => self
                 .project_groups()
@@ -381,6 +460,9 @@ impl WorkPanel {
     }
 
     fn start_work(&mut self, _: &StartWork, window: &mut Window, cx: &mut Context<Self>) {
+        if self.start_selected_review(None, window, cx) {
+            return;
+        }
         let (Some(manager), Some(row)) = (self.manager.clone(), self.selected_row(cx)) else {
             return;
         };
@@ -389,7 +471,7 @@ impl WorkPanel {
             .rows
             .iter()
             .any(|mine| mine.issue.identifier == row.issue.identifier);
-        start::start_work(self.workspace.clone(), manager, row, mine, window, cx);
+        start::start_work(self.workspace.clone(), manager, row, mine, None, window, cx);
     }
 
     fn open_preview(&mut self, _: &OpenPreview, window: &mut Window, cx: &mut Context<Self>) {
@@ -397,17 +479,18 @@ impl WorkPanel {
             return;
         };
         let pr = row.worktree.as_ref().and_then(|name| self.prs.get(name).cloned());
+        let review = self.selected_review().cloned();
         let handle = self.workspace.clone();
         self.workspace
             .update(cx, |workspace, cx| {
                 let existing = workspace.items_of_type::<IssuePreview>(cx).next();
                 match existing {
                     Some(preview) => {
-                        preview.update(cx, |preview, cx| preview.show(row, pr, cx));
+                        preview.update(cx, |preview, cx| preview.show(row, pr, review, cx));
                         workspace.activate_item(&preview, true, false, window, cx);
                     }
                     None => {
-                        let preview = cx.new(|cx| IssuePreview::new(row, pr, manager, handle, cx));
+                        let preview = cx.new(|cx| IssuePreview::new(row, pr, review, manager, handle, cx));
                         workspace.add_item_to_active_pane(Box::new(preview), None, false, window, cx);
                     }
                 }
@@ -451,8 +534,28 @@ impl WorkPanel {
             return;
         };
         let focus = self.focus_handle.clone();
+        let review = self.selected_review().cloned();
         let start_label = worktree_label(&row);
         let menu = ContextMenu::build(window, cx, |menu, _, _| {
+            if let Some(entry) = review {
+                let requested = entry.review.requested();
+                let pr = entry.pr().map(|pr| pr.number).unwrap_or_default();
+                return menu
+                    .context(focus)
+                    .header(format!("{} · #{pr} · ⌘K", entry.review.id))
+                    .action(entry.start_label(), Box::new(StartWork))
+                    .action("Open preview", Box::new(OpenPreview))
+                    .action("Run agent review", Box::new(RunAgentReview))
+                    .action("Run manual test", Box::new(RunManualTest))
+                    .separator()
+                    .action("Files changed on GitHub", Box::new(OpenFilesChanged))
+                    .when(entry.review.issue.is_some(), |menu| menu.action("Open in Linear", Box::new(OpenInLinear)))
+                    .action("Ask Claude about it", Box::new(AskClaude))
+                    .separator()
+                    .action("Copy branch", Box::new(CopyBranch))
+                    .action("Copy PR link", Box::new(CopyPrLink))
+                    .when(requested, |menu| menu.action("Hide until re-requested", Box::new(HideReview)));
+            }
             menu.context(focus)
                 .header(format!("{} · ⌘K", row.issue.identifier))
                 .action(start_label, Box::new(StartWork))
@@ -780,11 +883,13 @@ impl WorkPanel {
 
     fn render_up_next(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let filter = self.filter.read(cx).text(cx).trim().to_lowercase();
-        let mut elements = Vec::new();
         let mut ix = 0;
+        let mut elements = self.render_requested(&filter, &mut ix, cx);
+        let own = self.review_entries.own_keys();
         for (status, rows) in group_by_status(&self.rows) {
             let rows: Vec<IssueRow> = rows
                 .into_iter()
+                .filter(|row| !own.contains(&row.issue.identifier))
                 .filter(|row| filter.is_empty() || matches_filter(row, &filter))
                 .collect();
             elements.push(section(format!("{status} · {}", rows.len())).into_any_element());
@@ -806,6 +911,7 @@ impl WorkPanel {
                 ix += 1;
             }
         }
+        elements.extend(self.render_waiting(&filter, &mut ix, cx));
         elements
     }
 
@@ -992,7 +1098,13 @@ impl WorkPanel {
             .gap_2p5()
             .border_t_1()
             .border_color(cx.theme().colors().border_variant)
-            .child(hint("↵ Open or create worktree"))
+            .child(hint(match self.selected_review() {
+                Some(entry) => match entry.start_label() {
+                    "Open review" => "↵ Open review",
+                    _ => "↵ Start review",
+                },
+                None => "↵ Open or create worktree",
+            }))
             .child(hint("Space preview"))
             .child(hint("⌘K actions"))
     }
@@ -1075,9 +1187,28 @@ impl Render for WorkPanel {
                     .on_action(cx.listener(Self::open_in_linear))
                     .on_action(cx.listener(Self::ask_claude))
                     .on_action(cx.listener(|panel, _: &CopyBranch, _, cx| {
-                        let text = panel.selected_row(cx).and_then(|row| row.issue.branch_name);
+                        let text = match panel.selected_review() {
+                            Some(entry) => entry.pr().map(|pr| pr.head_ref.clone()),
+                            None => panel.selected_row(cx).and_then(|row| row.issue.branch_name),
+                        };
                         panel.copy(text, cx);
                     }))
+                    .on_action(cx.listener(|panel, _: &RunAgentReview, window, cx| {
+                        panel.start_selected_review(Some(plannotator_review::OpenReview::RunAgentReview), window, cx);
+                    }))
+                    .on_action(cx.listener(|panel, _: &RunManualTest, window, cx| {
+                        panel.start_selected_review(Some(plannotator_review::OpenReview::RunManualTest), window, cx);
+                    }))
+                    .on_action(cx.listener(|panel, _: &OpenFilesChanged, _, cx| {
+                        if let Some(pr) = panel.selected_review().and_then(|entry| entry.pr()) {
+                            cx.open_url(&format!("{}/files", pr.url));
+                        }
+                    }))
+                    .on_action(cx.listener(|panel, _: &CopyPrLink, _, cx| {
+                        let text = panel.selected_review().and_then(|entry| entry.pr()).map(|pr| pr.url.clone());
+                        panel.copy(text, cx);
+                    }))
+                    .on_action(cx.listener(|panel, _: &HideReview, _, cx| panel.hide_selected_review(cx)))
                     .on_action(cx.listener(|panel, _: &CopyKeyAndTitle, _, cx| {
                         let text = panel
                             .selected_row(cx)
@@ -1144,11 +1275,16 @@ impl Panel for WorkPanel {
     }
 
     fn icon(&self, _: &Window, _: &App) -> Option<IconName> {
-        Some(IconName::GitBranchPlus)
+        Some(IconName::TodoProgress)
     }
 
     fn icon_tooltip(&self, _: &Window, _: &App) -> Option<&'static str> {
         Some("Work")
+    }
+
+    fn icon_label(&self, _: &Window, _: &App) -> Option<String> {
+        let count = self.review_entries.requested.len();
+        (count > 0).then(|| count.to_string())
     }
 
     fn toggle_action(&self) -> Box<dyn Action> {

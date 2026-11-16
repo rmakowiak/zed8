@@ -665,6 +665,41 @@ pub fn verify_state(round: &Round, destination: Destination, pr: &PrNow) -> Veri
     }
 }
 
+/// The chip of a review row in Up next (`zed8/UP_NEXT_REVIEWS.md`). The
+/// first match wins. `agent` is the progress of the agent review, and
+/// `findings` the number of findings that gate 2 holds.
+pub fn up_next_chip(
+    rounds: &[Round],
+    pr: &PrNow,
+    agent: Option<&crate::actions::ActionProgress>,
+    findings: Option<usize>,
+) -> Option<String> {
+    let latest = rounds.last();
+    if let Some(round) = latest {
+        match verify_state(round, Destination::GitHub, pr) {
+            VerifyState::Ready | VerifyState::Start => return Some("Verify ready".into()),
+            VerifyState::Done => return Some("Verify done".into()),
+            _ => {}
+        }
+        if round.state == RoundState::Pending {
+            return Some("Pending on GitHub".into());
+        }
+        let items = round.included().count();
+        if round.state == RoundState::Draft && items > 0 {
+            return Some(format!("Draft · {items} {}", if items == 1 { "item" } else { "items" }));
+        }
+    }
+    let agent = agent.filter(|agent| !agent.done)?;
+    let findings_step = agent.steps.iter().position(|step| step == "Findings").unwrap_or(2);
+    if agent.step == Some(findings_step) {
+        return Some(match findings {
+            Some(count) => format!("Agent review · {count} {}", if count == 1 { "finding" } else { "findings" }),
+            None => "Agent review · findings".into(),
+        });
+    }
+    Some("Agent review · gate 1".into())
+}
+
 /// What the Verify thread writes to `round-<n>.verify.json`.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -737,6 +772,44 @@ pub fn round_path(review_dir: &Path, number: u32) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn progress(step: usize, done: bool) -> crate::actions::ActionProgress {
+        crate::actions::ActionProgress {
+            steps: vec!["Plan".into(), "Lenses".into(), "Findings".into(), "Post".into()],
+            step: Some(step),
+            done,
+            ..Default::default()
+        }
+    }
+
+    fn pr_now(head: &str) -> PrNow {
+        PrNow { open: true, head: head.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn up_next_chip_follows_the_spec_order() {
+        assert_eq!(up_next_chip(&[], &pr_now("a"), None, None), None);
+        assert_eq!(up_next_chip(&[], &pr_now("a"), Some(&progress(0, false)), None).as_deref(), Some("Agent review · gate 1"));
+        assert_eq!(up_next_chip(&[], &pr_now("a"), Some(&progress(2, false)), Some(14)).as_deref(), Some("Agent review · 14 findings"));
+        assert_eq!(up_next_chip(&[], &pr_now("a"), Some(&progress(3, true)), Some(14)), None);
+
+        let mut draft = Round::new(1, 1, "a");
+        draft.add(agent("1", "a.ts", 1));
+        draft.add(agent("2", "a.ts", 2));
+        assert_eq!(up_next_chip(&[draft.clone()], &pr_now("a"), Some(&progress(2, false)), Some(14)).as_deref(), Some("Draft · 2 items"));
+
+        let mut pending = draft.clone();
+        pending.state = RoundState::Pending;
+        assert_eq!(up_next_chip(&[pending], &pr_now("a"), None, None).as_deref(), Some("Pending on GitHub"));
+
+        let mut sent = draft;
+        sent.state = RoundState::Sent;
+        assert_eq!(up_next_chip(&[sent.clone()], &pr_now("a"), None, None), None);
+        let pushed = PrNow { commits_since: 3, ..pr_now("b") };
+        assert_eq!(up_next_chip(&[sent.clone()], &pushed, None, None).as_deref(), Some("Verify ready"));
+        sent.verify = Some(VerifyRecord { run: VerifyRun::Done, head: "b".into(), ..Default::default() });
+        assert_eq!(up_next_chip(&[sent], &pushed, None, None).as_deref(), Some("Verify done"));
+    }
 
     fn agent(id: &str, path: &str, line: u32) -> Item {
         Item {

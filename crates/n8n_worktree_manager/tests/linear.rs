@@ -53,6 +53,7 @@ fn my_issues_parses_the_answer_and_asks_only_for_open_issues() {
                 branch_name: Some("rmakowiak/context-424-skill-sync-dashboard".to_string()),
                 assignee: Some("Roman".to_string()),
                 priority: 2,
+                team: None,
             },
             IssueSummary {
                 identifier: "CONTEXT-406".to_string(),
@@ -64,6 +65,7 @@ fn my_issues_parses_the_answer_and_asks_only_for_open_issues() {
                 branch_name: Some("rmakowiak/context-406-skills-module".to_string()),
                 assignee: None,
                 priority: 0,
+                team: None,
             },
         ]
     );
@@ -103,6 +105,7 @@ fn issue(identifier: &str, branch: &str) -> IssueSummary {
         branch_name: Some(branch.to_string()),
         assignee: None,
         priority: 0,
+        team: None,
     }
 }
 

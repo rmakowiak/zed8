@@ -1,4 +1,4 @@
-use crate::{chip, is_ready, priority_label, section, start, status_chip, worktree_chip};
+use crate::{chip, is_ready, panel::ReviewEntry, priority_label, section, start, status_chip, worktree_chip};
 use gpui::{
     App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla, Render, Task,
     WeakEntity, Window,
@@ -64,7 +64,7 @@ fn short_date(date: &str) -> String {
 }
 
 /// "2d", "5h", from an RFC 3339 time.
-fn age(time: &str) -> String {
+pub(crate) fn age(time: &str) -> String {
     let Ok(time) = chrono::DateTime::parse_from_rfc3339(time) else {
         return String::new();
     };
@@ -84,6 +84,8 @@ pub struct IssuePreview {
     manager: Arc<Manager>,
     row: IssueRow,
     pr: Option<PrStatus>,
+    /// Set for a review row of Up next.
+    review: Option<ReviewEntry>,
     detail: Option<IssueDetail>,
     error: Option<String>,
     _load: Task<()>,
@@ -103,6 +105,7 @@ impl IssuePreview {
     pub fn new(
         row: IssueRow,
         pr: Option<PrStatus>,
+        review: Option<ReviewEntry>,
         manager: Arc<Manager>,
         workspace: WeakEntity<Workspace>,
         cx: &mut Context<Self>,
@@ -113,21 +116,30 @@ impl IssuePreview {
             manager,
             row: row.clone(),
             pr: None,
+            review: None,
             detail: None,
             error: None,
             _load: Task::ready(()),
         };
-        preview.show(row, pr, cx);
+        preview.show(row, pr, review, cx);
         preview
     }
 
     /// Shows another issue in this tab, or the same issue with fresh data.
-    pub fn show(&mut self, row: IssueRow, pr: Option<PrStatus>, cx: &mut Context<Self>) {
+    pub fn show(&mut self, row: IssueRow, pr: Option<PrStatus>, review: Option<ReviewEntry>, cx: &mut Context<Self>) {
         let key = row.issue.identifier.clone();
         let same = key == self.row.issue.identifier && self.detail.is_some();
+        // A review PR with no Linear issue has nothing to load from Linear.
+        let no_issue = review.as_ref().is_some_and(|entry| entry.review.issue.is_none());
         self.row = row;
         self.pr = pr;
-        if same {
+        self.review = review;
+        if same || no_issue {
+            if no_issue {
+                self.detail = None;
+                self.error = None;
+                self._load = Task::ready(());
+            }
             cx.notify();
             return;
         }
@@ -159,25 +171,34 @@ impl IssuePreview {
     }
 
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(entry) = &self.review {
+            start::start_review(self.workspace.clone(), self.manager.clone(), entry, entry.target(), window, cx);
+            return;
+        }
         let mine = self.detail.as_ref().is_some_and(|detail| detail.assigned_to_me);
         start::start_work(
             self.workspace.clone(),
             self.manager.clone(),
             self.row.clone(),
             mine,
+            None,
             window,
             cx,
         );
     }
 
     fn render_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let review = self.review.as_ref();
         let url = self.row.issue.url.clone();
         let branch = self.row.issue.branch_name.clone();
         let row = self.row.clone();
-        let start_label = if self.row.worktree.is_some() {
-            "Open worktree ↵"
-        } else {
-            "Create worktree ↵"
+        let files = review.and_then(|entry| entry.pr()).map(|pr| format!("{}/files", pr.url));
+        let has_issue = review.is_none_or(|entry| entry.review.issue.is_some());
+        let start_label = match review {
+            Some(entry) if entry.row.worktree.is_some() => "Open review ↵",
+            Some(_) => "Start review ↵",
+            None if self.row.worktree.is_some() => "Open worktree ↵",
+            None => "Create worktree ↵",
         };
         h_flex()
             .gap_2()
@@ -186,11 +207,20 @@ impl IssuePreview {
                     .style(ButtonStyle::Tinted(TintColor::Accent))
                     .on_click(cx.listener(|preview, _, window, cx| preview.start(window, cx))),
             )
-            .child(
-                Button::new("issue-preview-linear", "Open in Linear")
-                    .style(ButtonStyle::Outlined)
-                    .on_click(move |_, _, cx| cx.open_url(&url)),
-            )
+            .when_some(files, |this, files| {
+                this.child(
+                    Button::new("issue-preview-files", "Files changed on GitHub")
+                        .style(ButtonStyle::Outlined)
+                        .on_click(move |_, _, cx| cx.open_url(&files)),
+                )
+            })
+            .when(has_issue, |this| {
+                this.child(
+                    Button::new("issue-preview-linear", "Open in Linear")
+                        .style(ButtonStyle::Outlined)
+                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                )
+            })
             .when_some(branch, |this, branch| {
                 this.child(
                     Button::new("issue-preview-branch", "Copy branch")
@@ -209,7 +239,63 @@ impl IssuePreview {
             )
     }
 
+    /// The Pull request card and the "Your review in Zed8" card of a review row.
+    fn render_review_cards(&self, cx: &App) -> Option<impl IntoElement> {
+        let entry = self.review.as_ref()?;
+        let pr = entry.pr()?;
+        let line = |name: &'static str, value: String, color: Color| {
+            h_flex()
+                .gap_3()
+                .child(div().w(px(96.)).child(Label::new(name).size(LabelSize::Small).color(Color::Muted)))
+                .child(Label::new(value).size(LabelSize::Small).color(color))
+        };
+        let (checks, checks_color) = match pr.checks {
+            Checks::Passing => ("Passing", Color::Success),
+            Checks::Failing => ("Failing", Color::Error),
+            Checks::Pending => ("Running", Color::Warning),
+            Checks::None => ("No checks", Color::Muted),
+        };
+        let requested = match &pr.requested_at {
+            Some(at) => format!("{} ago", age(at)),
+            None => "No open request".to_string(),
+        };
+        let reviewers = if pr.reviewers.is_empty() { "None".to_string() } else { pr.reviewers.join(" · ") };
+        let pull_request = side_card(cx)
+            .flex_1()
+            .min_w_0()
+            .child(section("Pull request").p_0())
+            .child(div().child(link("issue-preview-review-pr", format!("#{} {}", pr.number, pr.title), pr.url.clone())))
+            .child(
+                Label::new(format!("{} wants to merge {}", pr.author, pr.head_ref))
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+            )
+            .child(line("Size", format!("+{} −{}", pr.additions, pr.deletions), Color::Default))
+            .child(line("CI", checks.to_string(), checks_color))
+            .child(line("Reviewers", reviewers, Color::Default))
+            .child(line("Requested", requested, Color::Default));
+        let mut yours = side_card(cx).flex_1().min_w_0().child(section("Your review in Zed8").p_0());
+        yours = match &entry.row.worktree {
+            Some(name) => yours
+                .child(line("Worktree", format!("⎇ {name}"), Color::Default))
+                .child(line(
+                    "Review",
+                    entry.chip.clone().unwrap_or_else(|| "Not started".to_string()),
+                    if entry.chip.is_some() { Color::Success } else { Color::Muted },
+                )),
+            None => yours.child(
+                Label::new("Start review makes the worktree on the PR branch.")
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+            ),
+        };
+        Some(h_flex().gap_3().items_start().child(pull_request).child(yours))
+    }
+
     fn render_main(&self, window: &Window, cx: &App) -> AnyElement {
+        if self.review.as_ref().is_some_and(|entry| entry.review.issue.is_none()) {
+            return div().into_any_element();
+        }
         if let Some(error) = &self.error {
             return Label::new(error.clone()).color(Color::Error).into_any_element();
         }
@@ -389,6 +475,16 @@ impl IssueDetail {
 impl Render for IssuePreview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let issue = self.row.issue.clone();
+        let has_issue = self.review.as_ref().is_none_or(|entry| entry.review.issue.is_some());
+        let review_tag = self.review.as_ref().map(|entry| {
+            if entry.review.re_requested() {
+                "Re-review requested from you".to_string()
+            } else if entry.review.requested() {
+                "Review requested from you".to_string()
+            } else {
+                entry.review.waiting_tag()
+            }
+        });
         let milestone = self
             .detail
             .as_ref()
@@ -430,10 +526,13 @@ impl Render for IssuePreview {
                                     .when_some(milestone, |this, milestone| {
                                         this.child(Label::new("›").color(Color::Muted))
                                             .child(Label::new(milestone).color(Color::Muted))
+                                    })
+                                    .when_some(review_tag, |this, tag| {
+                                        this.child(div().ml_auto().child(chip(tag, Some(Color::Custom(purple())), cx)))
                                     }),
                             )
                             .child(title(issue.title.clone()))
-                            .child(
+                            .when(has_issue, |this| this.child(
                                 h_flex()
                                     .gap_1p5()
                                     .flex_wrap()
@@ -443,10 +542,13 @@ impl Render for IssuePreview {
                                     .when_some(issue.branch_name.clone(), |this, branch| {
                                         this.child(chip(branch, None, cx))
                                     }),
-                            ),
+                            )),
                     )
                     .child(self.render_actions(cx))
-                    .child(self.render_side(cx))
+                    .children(self.render_review_cards(cx))
+                    .when(self.review.as_ref().is_none_or(|entry| entry.review.issue.is_some()), |this| {
+                        this.child(self.render_side(cx))
+                    })
                     .child(self.render_main(window, cx)),
             )
     }
@@ -479,7 +581,7 @@ impl Item for IssuePreview {
 }
 
 /// The ◆ color of issue tabs in the mockups.
-fn purple() -> Hsla {
+pub(crate) fn purple() -> Hsla {
     gpui::rgb(0xc678dd).into()
 }
 
