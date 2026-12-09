@@ -127,6 +127,30 @@ fn service_color(state: ServiceState) -> Color {
     }
 }
 
+/// A short line for the Docker error. The Docker client explains a missing
+/// daemon in five lines; the full text stays in the tooltip.
+fn docker_message(error: &str) -> String {
+    let lower = error.to_lowercase();
+    let daemon_down = ["cannot connect", "failed to connect", "connection refused", "no such file"]
+        .iter()
+        .any(|sign| lower.contains(sign));
+    if daemon_down {
+        return "Docker does not answer. Colima is probably stopped.".to_string();
+    }
+    let first_line = error.lines().next().unwrap_or(error);
+    format!("Docker did not answer: {first_line}")
+}
+
+/// The manager writes its summaries for the CLI, after a colon, so they
+/// start in lowercase. A tooltip starts a sentence.
+fn sentence(text: &str) -> String {
+    let mut characters = text.chars();
+    match characters.next() {
+        Some(first) => first.to_uppercase().chain(characters).collect(),
+        None => String::new(),
+    }
+}
+
 fn group_label(project: &str) -> String {
     if project.is_empty() {
         "no compose project".to_string()
@@ -350,7 +374,7 @@ impl ServicesPanel {
                 port: None,
                 state: worktree.state.label().into(),
                 color: worktree_color(worktree.state),
-                tooltip: worktree.summary.clone().into(),
+                tooltip: sentence(&worktree.summary).into(),
                 expanded: Some(expanded),
             });
             if expanded {
@@ -1070,16 +1094,12 @@ impl ServicesPanel {
             )
             .when_some(row.port, |this, port| {
                 this.child(
-                    Label::new(format!(":{port}"))
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
+                    Label::new(format!(":{port}")).color(Color::Muted),
                 )
             })
             .child(div().flex_1())
             .child(
-                Label::new(row.state)
-                    .size(LabelSize::Small)
-                    .color(row.color),
+                Label::new(row.state).color(row.color),
             )
             .when(!tooltip.is_empty(), |this| {
                 this.tooltip(Tooltip::text(tooltip))
@@ -1127,7 +1147,6 @@ impl ServicesPanel {
             .when_some(docker_error, |this, error| {
                 let start_button = if self.starting_docker {
                     Label::new("Starting Colima…")
-                        .size(LabelSize::Small)
                         .color(Color::Muted)
                         .into_any_element()
                 } else {
@@ -1140,9 +1159,10 @@ impl ServicesPanel {
                         .p_2()
                         .gap_1()
                         .child(
-                            Label::new(format!("Docker did not answer: {error}"))
-                                .size(LabelSize::Small)
-                                .color(Color::Warning),
+                            div()
+                                .id("docker-error")
+                                .child(Label::new(docker_message(&error)).color(Color::Warning))
+                                .tooltip(Tooltip::text(error)),
                         )
                         .child(start_button),
                 )
@@ -1150,9 +1170,7 @@ impl ServicesPanel {
             .when(self.health.is_none() && self.error.is_none(), |this| {
                 this.child(
                     div().p_2().child(
-                        Label::new("Reading the worktrees")
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
+                        Label::new("Reading the worktrees").color(Color::Muted),
                     ),
                 )
             })

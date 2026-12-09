@@ -293,7 +293,10 @@ impl WorkPanel {
             .rounded_md()
             .cursor_pointer()
             .when(selected, |this| this.bg(cx.theme().colors().element_selected))
-            .when(!selected, |this| this.hover(|style| style.bg(cx.theme().colors().element_hover)))
+            .when(!selected, |this| {
+                this.bg(cx.theme().colors().element_hover.opacity(0.5))
+                    .hover(|style| style.bg(cx.theme().colors().element_hover))
+            })
             .on_click(cx.listener(move |panel, _, window, cx| {
                 panel.selected = Some(click_id.clone());
                 window.focus(&panel.focus_handle, cx);

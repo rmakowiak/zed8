@@ -34,7 +34,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("down", menu::SelectNext, Some(LIST_CONTEXT)),
         KeyBinding::new("enter", StartWork, Some(LIST_CONTEXT)),
         KeyBinding::new("space", OpenPreview, Some(LIST_CONTEXT)),
-        KeyBinding::new("cmd-k", ToggleActions, Some(LIST_CONTEXT)),
+        KeyBinding::new("cmd-.", ToggleActions, Some(LIST_CONTEXT)),
         KeyBinding::new("cmd-o", OpenInLinear, Some(LIST_CONTEXT)),
         KeyBinding::new("cmd-j", AskClaude, Some(LIST_CONTEXT)),
         KeyBinding::new("cmd-shift-c", CopyBranch, Some(LIST_CONTEXT)),

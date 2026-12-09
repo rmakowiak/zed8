@@ -32,6 +32,9 @@ fn title(text: String) -> Div {
         .child(text)
 }
 
+/// Below this width, the two review cards stack instead of sitting side by side.
+const REVIEW_CARD_MIN_WIDTH: f32 = 260.;
+
 /// A bordered card of the right column.
 fn side_card(cx: &App) -> Div {
     v_flex()
@@ -261,11 +264,15 @@ impl IssuePreview {
             None => "No open request".to_string(),
         };
         let reviewers = if pr.reviewers.is_empty() { "None".to_string() } else { pr.reviewers.join(" · ") };
+        // A button does not wrap or truncate its label, so the link holds only
+        // the number and the title wraps below it. A long title in the button
+        // ran across the next card in a narrow pane.
         let pull_request = side_card(cx)
             .flex_1()
-            .min_w_0()
+            .min_w(px(REVIEW_CARD_MIN_WIDTH))
             .child(section("Pull request").p_0())
-            .child(div().child(link("issue-preview-review-pr", format!("#{} {}", pr.number, pr.title), pr.url.clone())))
+            .child(div().child(link("issue-preview-review-pr", format!("#{} on GitHub", pr.number), pr.url.clone())))
+            .child(Label::new(pr.title.clone()).size(LabelSize::Small))
             .child(
                 Label::new(format!("{} wants to merge {}", pr.author, pr.head_ref))
                     .size(LabelSize::Small)
@@ -275,7 +282,10 @@ impl IssuePreview {
             .child(line("CI", checks.to_string(), checks_color))
             .child(line("Reviewers", reviewers, Color::Default))
             .child(line("Requested", requested, Color::Default));
-        let mut yours = side_card(cx).flex_1().min_w_0().child(section("Your review in Zed8").p_0());
+        let mut yours = side_card(cx)
+            .flex_1()
+            .min_w(px(REVIEW_CARD_MIN_WIDTH))
+            .child(section("Your review in Zed8").p_0());
         yours = match &entry.row.worktree {
             Some(name) => yours
                 .child(line("Worktree", format!("⎇ {name}"), Color::Default))
@@ -290,7 +300,7 @@ impl IssuePreview {
                     .color(Color::Muted),
             ),
         };
-        Some(h_flex().gap_3().items_start().child(pull_request).child(yours))
+        Some(h_flex().flex_wrap().gap_3().items_start().child(pull_request).child(yours))
     }
 
     fn render_main(&self, window: &Window, cx: &App) -> AnyElement {
@@ -504,9 +514,11 @@ impl Render for IssuePreview {
             .overflow_y_scroll()
             .bg(cx.theme().colors().editor_background)
             .child(
+                // The preview often opens beside the Work panel in a narrow
+                // pane, where wide padding left the title one word per line.
                 v_flex()
                     .max_w(px(860.))
-                    .px_10()
+                    .px_6()
                     .py_7()
                     .gap_4()
                     .child(

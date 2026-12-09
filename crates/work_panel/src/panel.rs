@@ -549,7 +549,7 @@ impl WorkPanel {
                 let pr = entry.pr().map(|pr| pr.number).unwrap_or_default();
                 return menu
                     .context(focus)
-                    .header(format!("{} · #{pr} · ⌘K", entry.review.id))
+                    .header(format!("{} · #{pr} · ⌘.", entry.review.id))
                     .action(entry.start_label(), Box::new(StartWork))
                     .action("Open preview", Box::new(OpenPreview))
                     .action("Run agent review", Box::new(RunAgentReview))
@@ -564,7 +564,7 @@ impl WorkPanel {
                     .when(requested, |menu| menu.action("Hide until re-requested", Box::new(HideReview)));
             }
             menu.context(focus)
-                .header(format!("{} · ⌘K", row.issue.identifier))
+                .header(format!("{} · ⌘.", row.issue.identifier))
                 .action(start_label, Box::new(StartWork))
                 .action("Open preview", Box::new(OpenPreview))
                 .action("Open in Linear", Box::new(OpenInLinear))
@@ -820,8 +820,11 @@ impl WorkPanel {
             .rounded_md()
             .cursor_pointer()
             .when(selected, |this| this.bg(cx.theme().colors().element_selected))
+            // Half of the hover colour, because `element_background` is the
+            // panel colour in many themes and leaves the card invisible.
             .when(!selected, |this| {
-                this.hover(|style| style.bg(cx.theme().colors().element_hover))
+                this.bg(cx.theme().colors().element_hover.opacity(0.5))
+                    .hover(|style| style.bg(cx.theme().colors().element_hover))
             })
             .on_click(cx.listener(move |panel, _, window, cx| {
                 panel.selected = Some(click_key.clone());
@@ -1116,7 +1119,7 @@ impl WorkPanel {
                 None => "↵ Open or create worktree",
             }))
             .child(hint("Space preview"))
-            .child(hint("⌘K actions"))
+            .child(hint("⌘. actions"))
     }
 }
 
@@ -1232,6 +1235,8 @@ impl Render for WorkPanel {
                     .flex_1()
                     .overflow_y_scroll()
                     .pb_2()
+                    // The cards have a fill, so they need a gap to stay apart.
+                    .gap_1()
                     .children(body),
             )
             .child(self.render_footer(cx))
