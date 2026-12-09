@@ -111,6 +111,7 @@ Each case names the seam that tests it. See "Seams under test".
 | C9 | A ticked item | You edit its text in the Draft tab | The draft keeps your text. The source tab shows "edited in draft". | draft |
 | C10 | Zed8 restarts | You open the review | The draft has the same items, summary and decision | files |
 | C11 | A Sent round 1 | You tick a new finding | It goes into the round 2 draft, not into round 1 | draft |
+| C12 | A Sent round 1 with a flagged manual test case | Nothing, or you change its result or its comment | Unchanged, the case is handled: no round 2 draft starts for it, and the Manual test card and tab do not count it. Changed, it goes into the round 2 draft. Zed8 reads this from the sent rounds, not from `results.json`. | draft |
 
 ### Decide
 

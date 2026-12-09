@@ -113,6 +113,10 @@ pub struct Item {
     /// Copies in the round folder, so a new manual test run cannot remove them.
     #[serde(default)]
     pub attachments: Vec<PathBuf>,
+    /// The result of a manual test case when it joined the round: `pass`,
+    /// `fail` or `blocked`. The body does not say it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub case_status: Option<String>,
     #[serde(default = "yes")]
     pub include: bool,
     /// For a coding agent: must fix, or the agent decides.
@@ -121,11 +125,21 @@ pub struct Item {
     /// You changed the text in the draft, so a source refresh keeps it.
     #[serde(default)]
     pub edited: bool,
+    /// The text before your first edit, so Undo edit can put it back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original: Option<OriginalText>,
     /// The source no longer has it, after a rerun.
     #[serde(default)]
     pub orphaned: bool,
     #[serde(default)]
     pub carried: Option<Carried>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub struct OriginalText {
+    #[serde(default)]
+    pub title: Option<String>,
+    pub body: String,
 }
 
 fn yes() -> bool {
@@ -232,6 +246,12 @@ impl Round {
         matches!(self.state, RoundState::Draft | RoundState::Failed)
     }
 
+    /// A draft that holds nothing of yours, so the round of Verify can take
+    /// its place.
+    pub fn is_empty_draft(&self) -> bool {
+        self.state == RoundState::Draft && self.items.is_empty() && self.summary.trim().is_empty()
+    }
+
     /// Ticks an item. An item already in the draft keeps your edits.
     pub fn add(&mut self, item: Item) {
         match self.items.iter_mut().find(|existing| existing.key == item.key) {
@@ -243,6 +263,73 @@ impl Round {
     pub fn remove(&mut self, key: &str) {
         self.items.retain(|item| item.key != key);
     }
+
+    /// Your text for an item. False when the round cannot change or has no
+    /// such item. Text equal to the source text is no edit.
+    pub fn edit_item(&mut self, key: &str, title: Option<String>, body: String) -> bool {
+        if !self.is_open() {
+            return false;
+        }
+        let Some(item) = self.items.iter_mut().find(|item| item.key == key) else {
+            return false;
+        };
+        let original = item
+            .original
+            .take()
+            .unwrap_or_else(|| OriginalText { title: item.title.clone(), body: item.body.clone() });
+        item.title = title;
+        item.body = body;
+        item.edited = item.title != original.title || item.body != original.body;
+        item.original = item.edited.then_some(original);
+        true
+    }
+
+    /// Puts back the source text of an item.
+    pub fn undo_edit(&mut self, key: &str) {
+        if !self.is_open() {
+            return;
+        }
+        if let Some(item) = self.items.iter_mut().find(|item| item.key == key)
+            && let Some(original) = item.original.take()
+        {
+            item.title = original.title;
+            item.body = original.body;
+            item.edited = false;
+        }
+    }
+}
+
+/// When the newest sent round with manual test cases left Zed8, to GitHub or
+/// to the fix thread.
+pub fn manual_cases_sent_at(rounds: &[Round]) -> Option<std::time::SystemTime> {
+    rounds
+        .iter()
+        .filter(|round| round.state == RoundState::Sent && round.included().any(|item| item.source == Source::Manual))
+        .filter_map(|round| chrono::DateTime::parse_from_rfc3339(&round.sent.at).ok())
+        .max()
+        .map(std::time::SystemTime::from)
+}
+
+/// A sent round already took the case as it is now, to GitHub or to the fix
+/// thread: the same result and the same title and body. Your edit in the
+/// draft changed the item, not the case, so the text before the edit
+/// decides. A round from before `case_status` has no result to compare.
+pub fn manual_case_sent(rounds: &[Round], case: &ManualCase) -> bool {
+    let key = format!("manual:{}", case.id);
+    rounds
+        .iter()
+        .filter(|round| round.state == RoundState::Sent)
+        .flat_map(Round::included)
+        .filter(|item| item.source == Source::Manual && item.key == key)
+        .any(|item| {
+            let (title, body) = match &item.original {
+                Some(original) => (&original.title, &original.body),
+                None => (&item.title, &item.body),
+            };
+            title.as_deref() == Some(case.title.as_str())
+                && *body == case.body
+                && item.case_status.as_ref().is_none_or(|status| *status == case.status)
+        })
 }
 
 /// A manual test case as the draft sees it.
@@ -250,6 +337,8 @@ impl Round {
 pub struct ManualCase {
     pub id: String,
     pub title: String,
+    /// `pass`, `fail` or `blocked`.
+    pub status: String,
     pub include: bool,
     pub posted: bool,
     /// The case as it reads in the comment: note or outcome, then steps.
@@ -272,9 +361,14 @@ pub fn sync_manual(round: &mut Round, cases: &[ManualCase]) {
         match round.items.iter_mut().find(|item| item.key == key) {
             Some(item) => {
                 item.include = true;
-                item.title = Some(case.title.clone());
                 item.attachments = case.attachments.clone();
-                if !item.edited {
+                item.case_status = Some(case.status.clone());
+                if item.edited {
+                    // `manual_case_sent` compares the case with the text
+                    // before your edit, so that text follows the case.
+                    item.original = Some(OriginalText { title: Some(case.title.clone()), body: case.body.clone() });
+                } else {
+                    item.title = Some(case.title.clone());
                     item.body = case.body.clone();
                 }
             }
@@ -284,6 +378,7 @@ pub fn sync_manual(round: &mut Round, cases: &[ManualCase]) {
                 title: Some(case.title.clone()),
                 body: case.body.clone(),
                 attachments: case.attachments.clone(),
+                case_status: Some(case.status.clone()),
                 include: true,
                 ..Default::default()
             }),
@@ -828,6 +923,7 @@ mod tests {
         ManualCase {
             id: id.into(),
             title: format!("Case {id}"),
+            status: "fail".into(),
             include,
             posted: false,
             body: format!("### {id}\n\nNote for {id}"),
@@ -876,6 +972,50 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_keeps_the_source_text_for_undo() {
+        let mut round = Round::new(1, 1, "abc");
+        sync_manual(&mut round, &[case("MT4", true)]);
+        assert!(round.edit_item("manual:MT4", Some("MT4 · Shorter".into()), "My words".into()));
+        assert_eq!(round.items[0].title.as_deref(), Some("MT4 · Shorter"));
+        assert_eq!(round.items[0].body, "My words");
+        assert!(round.items[0].edited);
+
+        assert!(round.edit_item("manual:MT4", Some("MT4 · Shorter".into()), "My better words".into()));
+        round.undo_edit("manual:MT4");
+        assert_eq!(round.items[0].title.as_deref(), Some("Case MT4"));
+        assert_eq!(round.items[0].body, "### MT4\n\nNote for MT4");
+        assert!(!round.items[0].edited);
+        assert_eq!(round.items[0].original, None);
+    }
+
+    #[test]
+    fn an_edit_back_to_the_source_text_is_no_edit() {
+        let mut round = Round::new(1, 1, "abc");
+        round.add(agent("f1", "a.ts", 3));
+        let body = round.items[0].body.clone();
+        round.edit_item("agent:f1", None, "Mine".into());
+        round.edit_item("agent:f1", None, body);
+        assert!(!round.items[0].edited);
+        assert_eq!(round.items[0].original, None);
+    }
+
+    #[test]
+    fn a_sent_round_cannot_be_edited() {
+        let mut round = sent_round();
+        assert!(!round.edit_item("agent:f1", None, "Mine".into()));
+        assert!(!round.items[0].edited);
+    }
+
+    #[test]
+    fn a_source_refresh_keeps_an_edited_title() {
+        let mut round = Round::new(1, 1, "abc");
+        sync_manual(&mut round, &[case("MT4", true)]);
+        round.edit_item("manual:MT4", Some("MT4 · Mine".into()), "Body".into());
+        sync_manual(&mut round, &[case("MT4", true)]);
+        assert_eq!(round.items[0].title.as_deref(), Some("MT4 · Mine"));
+    }
+
+    #[test]
     fn flagged_cases_become_items_and_unflagged_ones_leave() {
         let mut round = Round::new(1, 1, "abc");
         sync_manual(&mut round, &[case("MT4", true), case("MT10", true), case("MT1", false)]);
@@ -912,6 +1052,90 @@ mod tests {
         posted.posted = true;
         sync_manual(&mut round, &[posted]);
         assert!(round.items.is_empty());
+    }
+
+    fn sent_with(cases: &[ManualCase]) -> Round {
+        let mut round = Round::new(43539, 1, "a3ede3e");
+        sync_manual(&mut round, cases);
+        round.state = RoundState::Sent;
+        round
+    }
+
+    #[test]
+    fn a_sent_case_does_not_come_back_into_a_new_draft() {
+        let rounds = [sent_with(&[case("MT4", true)])];
+        assert!(manual_case_sent(&rounds, &case("MT4", true)));
+        assert!(!manual_case_sent(&rounds, &case("MT5", true)));
+
+        let mut draft = Round::new(43539, 1, "a3ede3e");
+        sync_manual(&mut draft, &[case("MT4", true)]);
+        assert!(!manual_case_sent(&[draft.clone()], &case("MT4", true)));
+
+        draft.state = RoundState::Sent;
+        draft.items[0].include = false;
+        assert!(!manual_case_sent(&[draft], &case("MT4", true)));
+    }
+
+    #[test]
+    fn a_changed_case_comes_back_into_the_next_draft() {
+        let rounds = [sent_with(&[case("MT4", true)])];
+        let mut other_note = case("MT4", true);
+        other_note.body = "### MT4\n\nNew note".into();
+        assert!(!manual_case_sent(&rounds, &other_note));
+
+        let mut other_result = case("MT4", true);
+        other_result.status = "pass".into();
+        assert!(!manual_case_sent(&rounds, &other_result));
+
+        let mut next = Round::new(43539, 2, "b4");
+        let pending: Vec<ManualCase> =
+            [other_note, case("MT4", true)].into_iter().filter(|case| !manual_case_sent(&rounds, case)).collect();
+        sync_manual(&mut next, &pending);
+        assert_eq!(next.items.len(), 1);
+        assert_eq!(next.items[0].body, "### MT4\n\nNew note");
+    }
+
+    #[test]
+    fn a_draft_edit_before_the_send_does_not_make_the_case_new() {
+        let mut round = Round::new(43539, 1, "a3ede3e");
+        sync_manual(&mut round, &[case("MT4", true)]);
+        round.edit_item("manual:MT4", Some("MT4 · Mine".into()), "My words".into());
+        let mut newer = case("MT4", true);
+        newer.body = "### MT4\n\nNewer note".into();
+        sync_manual(&mut round, &[newer.clone()]);
+        assert_eq!(round.items[0].body, "My words");
+        round.state = RoundState::Sent;
+        assert!(manual_case_sent(std::slice::from_ref(&round), &newer));
+        assert!(!manual_case_sent(&[round], &case("MT4", true)));
+    }
+
+    #[test]
+    fn a_round_from_before_the_result_was_saved_compares_the_text() {
+        let mut round = sent_with(&[case("MT4", true)]);
+        round.items[0].case_status = None;
+        let mut other_result = case("MT4", true);
+        other_result.status = "pass".into();
+        assert!(manual_case_sent(&[round], &other_result));
+    }
+
+    #[test]
+    fn a_stale_duplicate_draft_loses_the_sent_cases() {
+        let sent = sent_with(&[case("MT4", true), case("MT5", true)]);
+        let mut stale = Round::new(43539, 2, "a3ede3e");
+        sync_manual(&mut stale, &[case("MT4", true), case("MT5", true)]);
+        let rounds = [sent, stale.clone()];
+        let cases = [case("MT4", true), case("MT5", true), case("MT6", true)];
+        let pending: Vec<ManualCase> = cases.into_iter().filter(|case| !manual_case_sent(&rounds, case)).collect();
+        assert_eq!(pending.iter().map(|case| case.id.as_str()).collect::<Vec<_>>(), ["MT6"]);
+
+        sync_manual(&mut stale, &pending);
+        let keys: Vec<&str> = stale.items.iter().map(|item| item.key.as_str()).collect();
+        assert_eq!(keys, ["manual:MT6"]);
+
+        sync_manual(&mut stale, &[]);
+        assert!(stale.is_empty_draft());
+        stale.summary = "Mine".into();
+        assert!(!stale.is_empty_draft());
     }
 
     #[test]
@@ -1209,6 +1433,22 @@ new file mode 100644\n\
         assert_eq!(verify_state(&round, Destination::GitHub, &asked), VerifyState::Start);
         let asked_without_commits = PrNow { asked_again: true, ..pr("a3ede3e") };
         assert_eq!(verify_state(&round, Destination::GitHub, &asked_without_commits), VerifyState::Start);
+    }
+
+    #[test]
+    fn only_a_sent_round_with_manual_cases_says_when_they_left() {
+        let mut round = Round::new(43539, 1, "a3ede3e");
+        sync_manual(&mut round, &[case("MT4", true)]);
+        round.sent.at = "2026-11-20T07:15:15Z".into();
+        assert_eq!(manual_cases_sent_at(std::slice::from_ref(&round)), None);
+
+        round.state = RoundState::Sent;
+        let sent_at = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_795_158_915);
+        assert_eq!(manual_cases_sent_at(std::slice::from_ref(&round)), Some(sent_at));
+
+        let mut without_cases = sent_round();
+        without_cases.sent.at = "2026-11-20T09:00:00Z".into();
+        assert_eq!(manual_cases_sent_at(&[round, without_cases]), Some(sent_at));
     }
 
     #[test]

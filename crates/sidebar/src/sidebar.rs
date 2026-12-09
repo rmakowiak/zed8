@@ -507,6 +507,9 @@ struct SidebarContents {
     project_header_indices: Vec<usize>,
     /// Worktree headings, by the index of the first entry under each.
     worktree_headings: HashMap<usize, WorktreeHeading>,
+    /// Zed8: all rows of each worktree heading, by the same index. A folded
+    /// heading keeps only its first row in `entries`, so close-all reads here.
+    worktree_rows: HashMap<usize, Vec<ListEntry>>,
     /// Rows under a worktree heading. They skip their own worktree chip.
     grouped_rows: HashSet<usize>,
     has_open_projects: bool,
@@ -515,6 +518,11 @@ struct SidebarContents {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct WorktreeHeading {
     name: SharedString,
+    /// Zed8: the Linear issue or PR title of the worktree, shown in place of the name.
+    title: Option<SharedString>,
+    /// Zed8: a folded heading hides its rows. Its first row stays in the
+    /// list as the anchor of the heading and does not render.
+    collapsed: bool,
     branch: Option<SharedString>,
     full_path: SharedString,
     /// The number of threads under the heading.
@@ -536,9 +544,10 @@ enum EntryShape {
         // `!is_collapsed && !has_threads`).
         is_collapsed: bool,
     },
-    /// The flag is true when a worktree heading renders above the row.
-    Thread(ThreadId, bool),
-    Terminal(TerminalId, bool),
+    /// `Some` when a worktree heading renders above the row, with whether
+    /// the heading is folded.
+    Thread(ThreadId, Option<bool>),
+    Terminal(TerminalId, Option<bool>),
 }
 
 impl SidebarContents {
@@ -855,6 +864,11 @@ pub struct Sidebar {
     _subscriptions: Vec<gpui::Subscription>,
     _draft_editor_observations: Vec<gpui::Subscription>,
     update_task: Option<Task<()>>,
+    /// Zed8: Linear or PR titles of n8n worktrees, by worktree folder.
+    worktree_titles: Vec<(PathBuf, SharedString)>,
+    /// Zed8: the folded worktree headings, by worktree path.
+    collapsed_worktrees: HashSet<SharedString>,
+    _worktree_titles_task: Option<Task<()>>,
     /// For the thread import banners, if there is just one we show "Import
     /// Threads" but if we are showing both the external agents and other
     /// channels import banners then we change the text to disambiguate the
@@ -977,6 +991,37 @@ impl Sidebar {
             cx.observe(&board, |_, _, cx| cx.notify()).detach();
         }
 
+        // The titles come from the caches that the Work panel writes, so a
+        // slow poll is enough. Tests do not read the real caches.
+        let worktree_titles_task = (!cfg!(test)).then(|| {
+            cx.spawn(async move |this, cx| {
+                loop {
+                    let titles = cx
+                        .background_spawn(async move {
+                            let settings = n8n_worktree_manager::settings::Settings::load();
+                            n8n_worktree_manager::reviews::load_worktree_titles(&settings)
+                        })
+                        .await;
+                    let titles: Vec<(PathBuf, SharedString)> = titles
+                        .into_iter()
+                        .map(|(path, title)| (path, SharedString::from(title)))
+                        .collect();
+                    let updated = this.update(cx, |this, cx| {
+                        if this.worktree_titles != titles {
+                            this.worktree_titles = titles;
+                            this.update_entries(cx);
+                        }
+                    });
+                    if updated.is_err() {
+                        break;
+                    }
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(30))
+                        .await;
+                }
+            })
+        });
+
         Self {
             multi_workspace: multi_workspace.downgrade(),
             width: AgentSettings::get_global(cx).threads_sidebar.default_width,
@@ -1010,6 +1055,9 @@ impl Sidebar {
             _subscriptions: Vec::new(),
             _draft_editor_observations: Vec::new(),
             update_task: None,
+            worktree_titles: Vec::new(),
+            collapsed_worktrees: HashSet::new(),
+            _worktree_titles_task: worktree_titles_task,
             import_banners_use_verbose_labels: None,
             cross_channel_import_channels: Vec::new(),
         }
@@ -1446,6 +1494,13 @@ impl Sidebar {
         let query = self.filter_editor.read(cx).text(cx);
 
         let previous = mem::take(&mut self.contents);
+        // A filter shows every match, so it ignores folded worktrees.
+        let no_collapsed_worktrees = HashSet::new();
+        let collapsed_worktrees = if query.is_empty() {
+            &self.collapsed_worktrees
+        } else {
+            &no_collapsed_worktrees
+        };
 
         let old_statuses = &self.live_thread_statuses;
 
@@ -1459,6 +1514,7 @@ impl Sidebar {
         let mut current_terminal_ids: HashSet<TerminalId> = HashSet::new();
         let mut project_header_indices: Vec<usize> = Vec::new();
         let mut worktree_headings: HashMap<usize, WorktreeHeading> = HashMap::new();
+        let mut worktree_rows: HashMap<usize, Vec<ListEntry>> = HashMap::new();
         let mut grouped_rows: HashSet<usize> = HashSet::new();
         let mut seen_thread_ids: HashSet<agent_ui::ThreadId> = HashSet::new();
         let mut seen_terminal_ids: HashSet<TerminalId> = HashSet::new();
@@ -1994,7 +2050,10 @@ impl Sidebar {
                     &mut current_session_ids,
                     &mut current_thread_ids,
                     &mut worktree_headings,
+                    &mut worktree_rows,
                     &mut grouped_rows,
+                    &self.worktree_titles,
+                    collapsed_worktrees,
                 );
             } else {
                 let has_terminal_notifications = terminals
@@ -2046,7 +2105,10 @@ impl Sidebar {
                     &mut current_session_ids,
                     &mut current_thread_ids,
                     &mut worktree_headings,
+                    &mut worktree_rows,
                     &mut grouped_rows,
+                    &self.worktree_titles,
+                    collapsed_worktrees,
                 );
             }
         }
@@ -2066,6 +2128,7 @@ impl Sidebar {
             notified_terminals,
             project_header_indices,
             worktree_headings,
+            worktree_rows,
             grouped_rows,
             has_open_projects,
         };
@@ -2171,11 +2234,17 @@ impl Sidebar {
                 },
                 ListEntry::Thread(thread) => EntryShape::Thread(
                     thread.metadata.thread_id,
-                    self.contents.worktree_headings.contains_key(&ix),
+                    self.contents
+                        .worktree_headings
+                        .get(&ix)
+                        .map(|heading| heading.collapsed),
                 ),
                 ListEntry::Terminal(terminal) => EntryShape::Terminal(
                     terminal.metadata.terminal_id,
-                    self.contents.worktree_headings.contains_key(&ix),
+                    self.contents
+                        .worktree_headings
+                        .get(&ix)
+                        .map(|heading| heading.collapsed),
                 ),
             })
     }
@@ -2347,9 +2416,12 @@ impl Sidebar {
             rendered
         };
         let rendered = match self.contents.worktree_headings.get(&ix) {
+            Some(heading) if heading.collapsed => {
+                Self::render_worktree_heading(ix, heading, is_selected, cx)
+            }
             Some(heading) => v_flex()
                 .w_full()
-                .child(Self::render_worktree_heading(ix, heading, cx))
+                .child(Self::render_worktree_heading(ix, heading, false, cx))
                 .child(rendered)
                 .into_any_element(),
             None => rendered,
@@ -2367,12 +2439,25 @@ impl Sidebar {
         }
     }
 
-    /// The heading above the threads of one worktree: an icon, the worktree
-    /// name, its branch and the thread count.
-    fn render_worktree_heading(ix: usize, heading: &WorktreeHeading, cx: &App) -> AnyElement {
+    /// The heading above the threads of one worktree: a fold chevron, the
+    /// Linear or PR title of the worktree (else its name and branch) and the
+    /// thread count. A click folds or unfolds the threads.
+    fn render_worktree_heading(
+        ix: usize,
+        heading: &WorktreeHeading,
+        is_selected: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let colors = cx.theme().colors();
+        let full_path = heading.full_path.clone();
+        let tooltip = match &heading.branch {
+            Some(branch) => format!("{} · {branch}\n{}", heading.name, heading.full_path),
+            None => format!("{}\n{}", heading.name, heading.full_path),
+        };
+        let group_name = SharedString::from(format!("worktree-heading-{ix}"));
         h_flex()
             .id(("worktree-heading", ix))
+            .group(group_name.clone())
             .w_full()
             .min_w_0()
             .pl_2()
@@ -2380,39 +2465,59 @@ impl Sidebar {
             .pt_2()
             .pb_1()
             .gap_1p5()
+            .cursor_pointer()
+            .hover(|style| style.bg(colors.ghost_element_hover))
+            .when(is_selected, |this| {
+                this.border_1()
+                    .border_r_2()
+                    .border_color(colors.panel_focused_border)
+            })
             .child(
-                Icon::new(IconName::GitWorktree)
-                    .size(IconSize::XSmall)
-                    .color(Color::Muted),
+                Icon::new(if heading.collapsed {
+                    IconName::ChevronRight
+                } else {
+                    IconName::ChevronDown
+                })
+                .size(IconSize::XSmall)
+                .color(Color::Muted),
             )
-            .child(
-                Label::new(heading.name.clone())
-                    .size(LabelSize::Small)
-                    .weight(gpui::FontWeight::SEMIBOLD),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .when_some(heading.branch.clone(), |el, branch| {
-                        el.child(
-                            h_flex()
-                                .gap_0p5()
-                                .min_w_0()
-                                .child(
-                                    Icon::new(IconName::GitBranch)
-                                        .size(IconSize::XSmall)
-                                        .color(Color::Muted),
-                                )
-                                .child(
-                                    Label::new(branch)
-                                        .size(LabelSize::XSmall)
-                                        .color(Color::Muted)
-                                        .truncate(),
-                                ),
-                        )
-                    }),
-            )
+            .map(|this| match heading.title.clone() {
+                Some(title) => this.child(
+                    div().flex_1().min_w_0().child(
+                        Label::new(title)
+                            .size(LabelSize::Small)
+                            .weight(gpui::FontWeight::SEMIBOLD)
+                            .truncate(),
+                    ),
+                ),
+                None => this
+                    .child(
+                        Label::new(heading.name.clone())
+                            .size(LabelSize::Small)
+                            .weight(gpui::FontWeight::SEMIBOLD),
+                    )
+                    .child(div().flex_1().min_w_0().when_some(
+                        heading.branch.clone(),
+                        |el, branch| {
+                            el.child(
+                                h_flex()
+                                    .gap_0p5()
+                                    .min_w_0()
+                                    .child(
+                                        Icon::new(IconName::GitBranch)
+                                            .size(IconSize::XSmall)
+                                            .color(Color::Muted),
+                                    )
+                                    .child(
+                                        Label::new(branch)
+                                            .size(LabelSize::XSmall)
+                                            .color(Color::Muted)
+                                            .truncate(),
+                                    ),
+                            )
+                        },
+                    )),
+            })
             .children(thread_board::heading_badges(&heading.threads, cx))
             .child(
                 div()
@@ -2426,8 +2531,45 @@ impl Sidebar {
                             .color(Color::Muted),
                     ),
             )
-            .tooltip(Tooltip::text(heading.full_path.clone()))
+            .child(
+                IconButton::new(("close-worktree-threads", ix), IconName::Close)
+                    .icon_size(IconSize::Small)
+                    .icon_color(Color::Muted)
+                    .tooltip(Tooltip::text("Close All Threads"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.close_worktree_threads(ix, window, cx);
+                    }))
+                    .visible_on_hover(group_name),
+            )
+            .tooltip(Tooltip::text(tooltip))
+            .on_click(cx.listener(move |this, _, _window, cx| {
+                this.toggle_worktree_collapse(&full_path, cx);
+            }))
             .into_any_element()
+    }
+
+    /// Zed8: closes every row under the worktree heading at `ix`, the way the
+    /// close button of each row does. Native threads that still run stay.
+    fn close_worktree_threads(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rows) = self.contents.worktree_rows.get(&ix).cloned() else {
+            return;
+        };
+        // Terminals close last: the last one to close also archives the
+        // worktree, as it does when you close the rows one by one.
+        let (terminals, threads): (Vec<_>, Vec<_>) = rows
+            .into_iter()
+            .partition(|entry| matches!(entry, ListEntry::Terminal(_)));
+        for entry in threads.iter().chain(&terminals) {
+            self.close_entry(entry, window, cx);
+        }
+    }
+
+    fn toggle_worktree_collapse(&mut self, full_path: &SharedString, cx: &mut Context<Self>) {
+        if !self.collapsed_worktrees.remove(full_path) {
+            self.collapsed_worktrees.insert(full_path.clone());
+        }
+        self.update_entries(cx);
     }
 
     fn render_remote_project_icon(
@@ -3784,6 +3926,14 @@ impl Sidebar {
         let Some(entry) = self.contents.entries.get(ix) else {
             return;
         };
+
+        if let Some(heading) = self.contents.worktree_headings.get(&ix)
+            && heading.collapsed
+        {
+            let full_path = heading.full_path.clone();
+            self.toggle_worktree_collapse(&full_path, cx);
+            return;
+        }
 
         match entry {
             ListEntry::ProjectHeader { key, .. } => {
@@ -5883,11 +6033,21 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(ix) = self.selection else {
+        let Some(entry) = self
+            .selection
+            .and_then(|ix| self.contents.entries.get(ix))
+            .cloned()
+        else {
             return;
         };
-        match self.contents.entries.get(ix) {
-            Some(ListEntry::Thread(thread)) => {
+        self.close_entry(&entry, window, cx);
+    }
+
+    /// Archives a native thread that does not run, removes a draft, or
+    /// closes a terminal.
+    fn close_entry(&mut self, entry: &ListEntry, window: &mut Window, cx: &mut Context<Self>) {
+        match entry {
+            ListEntry::Thread(thread) => {
                 match thread.status {
                     AgentThreadStatus::Running
                     | AgentThreadStatus::WaitingForConfirmation
@@ -5904,12 +6064,12 @@ impl Sidebar {
                     self.archive_thread(&session_id, window, cx);
                 }
             }
-            Some(ListEntry::Terminal(terminal)) => {
+            ListEntry::Terminal(terminal) => {
                 let metadata = terminal.metadata.clone();
                 let workspace = terminal.workspace.clone();
                 self.close_terminal(&metadata, &workspace, window, cx);
             }
-            _ => {}
+            ListEntry::ProjectHeader { .. } => {}
         }
     }
 
@@ -5962,7 +6122,10 @@ impl Sidebar {
         current_session_ids: &mut HashSet<acp::SessionId>,
         current_thread_ids: &mut HashSet<agent_ui::ThreadId>,
         worktree_headings: &mut HashMap<usize, WorktreeHeading>,
+        worktree_rows: &mut HashMap<usize, Vec<ListEntry>>,
         grouped_rows: &mut HashSet<usize>,
+        worktree_titles: &[(PathBuf, SharedString)],
+        collapsed_worktrees: &HashSet<SharedString>,
     ) {
         fn display_time(entry: &ListEntry) -> DateTime<Utc> {
             match entry {
@@ -5975,7 +6138,7 @@ impl Sidebar {
             }
         }
 
-        fn heading(entry: &ListEntry) -> WorktreeHeading {
+        let heading = |entry: &ListEntry| -> WorktreeHeading {
             let worktrees = match entry {
                 ListEntry::Thread(thread) => thread.worktrees.as_slice(),
                 ListEntry::Terminal(terminal) => terminal.worktrees.as_slice(),
@@ -5985,15 +6148,24 @@ impl Sidebar {
                 let parts: Vec<SharedString> = worktrees.iter().filter_map(part).collect();
                 (!parts.is_empty()).then(|| SharedString::from(parts.join(", ")))
             };
+            let title = worktrees.first().and_then(|worktree| {
+                let path = Path::new(worktree.full_path.as_ref());
+                worktree_titles
+                    .iter()
+                    .find(|(folder, _)| path.starts_with(folder))
+                    .map(|(_, title)| title.clone())
+            });
             WorktreeHeading {
                 name: join(&|worktree| worktree.worktree_name.clone())
                     .unwrap_or_else(|| "No worktree".into()),
+                title,
+                collapsed: false,
                 branch: join(&|worktree| worktree.branch_name.clone()),
                 full_path: join(&|worktree| Some(worktree.full_path.clone())).unwrap_or_default(),
                 count: 0,
                 threads: Vec::new(),
             }
-        }
+        };
 
         let row_entries: Vec<ListEntry> = terminals
             .into_iter()
@@ -6028,14 +6200,22 @@ impl Sidebar {
                     _ => None,
                 })
                 .collect();
+            heading.collapsed = collapsed_worktrees.contains(&heading.full_path);
+            let collapsed = heading.collapsed;
             worktree_headings.insert(entries.len(), heading);
-            for entry in rows {
-                grouped_rows.insert(entries.len());
+            worktree_rows.insert(entries.len(), rows.clone());
+            for (row_ix, entry) in rows.into_iter().enumerate() {
                 if let ListEntry::Thread(thread) = &entry {
                     if let Some(session_id) = &thread.metadata.session_id {
                         current_session_ids.insert(session_id.clone());
                     }
                     current_thread_ids.insert(thread.metadata.thread_id);
+                }
+                if collapsed && row_ix > 0 {
+                    continue;
+                }
+                if !collapsed {
+                    grouped_rows.insert(entries.len());
                 }
                 entries.push(entry);
             }

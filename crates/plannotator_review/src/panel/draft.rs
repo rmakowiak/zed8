@@ -76,7 +76,7 @@ impl ReviewPanel {
         review_round::destination(author, &self.state.me, round.and_then(|round| round.destination))
     }
 
-    fn toast(&self, message: impl Into<String>, cx: &mut Context<Self>) {
+    pub(crate) fn toast(&self, message: impl Into<String>, cx: &mut Context<Self>) {
         let message = message.into();
         self.workspace
             .update(cx, |workspace, cx| crate::show_toast(workspace, message, cx))
@@ -160,6 +160,7 @@ impl ReviewPanel {
         for view in draft_views {
             view.update(cx, |view, cx| view.set_rounds(rounds.clone(), cx));
         }
+        self.refresh_results_tab(cx);
     }
 
     /// Follows the draft events of every chapter and findings tab.
@@ -176,10 +177,12 @@ impl ReviewPanel {
                 continue;
             }
             new_tab = true;
-            let subscription = cx.subscribe_in(&view, window, |this, _, event: &ChapterNavEvent, _, cx| {
-                if let ChapterNavEvent::Draft(change) = event {
-                    this.apply_draft_change(change, cx);
+            let subscription = cx.subscribe_in(&view, window, |this, _, event: &ChapterNavEvent, _, cx| match event {
+                ChapterNavEvent::Draft(change) => this.apply_draft_change(change, cx),
+                ChapterNavEvent::FindingsSent { session, approved } => {
+                    this.record_findings_result(session.clone(), *approved, cx)
                 }
+                _ => {}
             });
             self.draft.tab_subscriptions.insert(view.entity_id(), subscription);
         }
@@ -493,7 +496,8 @@ impl ReviewPanel {
         }
         review_send::save_round(&dir, &round).log_err();
         let next = review_round::next_round(&round, &results);
-        let has_next = self.state.rounds.iter().any(|existing| existing.number == next.number);
+        let has_next =
+            self.state.rounds.iter().any(|existing| existing.number == next.number && !existing.is_empty_draft());
         self.replace_round(round, cx);
         if !has_next {
             review_send::save_round(&dir, &next).log_err();
@@ -588,7 +592,7 @@ impl ReviewPanel {
                     row.child(
                         Button::new("open-sent-review", "View")
                             .style(ButtonStyle::Subtle)
-                            .label_size(LabelSize::XSmall)
+                            .label_size(LabelSize::Small)
                             .tooltip(Tooltip::text("Opens the sent review on GitHub"))
                             .on_click(move |_, _, cx| cx.open_url(&url)),
                     )
@@ -687,6 +691,8 @@ impl ReviewPanel {
         let header = h_flex()
             .w_full()
             .gap_2()
+            .flex_wrap()
+            .justify_end()
             .child(
                 div()
                     .size_7()
@@ -701,11 +707,11 @@ impl ReviewPanel {
             .child(
                 v_flex()
                     .flex_1()
-                    .min_w_0()
-                    .child(Label::new(format!("Verify round {}", round.number)).weight(FontWeight::SEMIBOLD))
-                    .child(Label::new(summary).size(LabelSize::XSmall).color(Color::Muted).truncate()),
+                    .min_w(px(96.))
+                    .child(Label::new(format!("Verify round {}", round.number)).weight(FontWeight::SEMIBOLD).truncate())
+                    .child(Label::new(summary).size(LabelSize::Small).color(Color::Muted).truncate()),
             )
-            .when(running, |row| row.child(SpinnerLabel::new().size(LabelSize::XSmall).color(Color::Accent)))
+            .when(running, |row| row.child(SpinnerLabel::new().size(LabelSize::Small).color(Color::Accent)))
             .when_some(button, |row, (label, filled)| {
                 row.child(
                     Button::new("verify-start", label)
@@ -746,7 +752,7 @@ impl ReviewPanel {
                     .min_w_0()
                     .gap_0p5()
                     .child(div().h(px(3.)).w_full().rounded_sm().bg(bar))
-                    .child(Label::new(step).size(LabelSize::XSmall).color(Color::Muted).truncate())
+                    .child(Label::new(step).size(LabelSize::Small).color(Color::Muted).truncate())
             }))
         });
         let chips = results.filter(|_| matches!(state, VerifyState::Done | VerifyState::Stale)).map(|results| {
@@ -815,6 +821,16 @@ impl ReviewPanel {
                 item.include = include;
             }
         });
+    }
+
+    pub(crate) fn set_item_text(&mut self, key: &str, title: Option<String>, body: String, cx: &mut Context<Self>) {
+        self.edit_draft(cx, |round| {
+            round.edit_item(key, title, body);
+        });
+    }
+
+    pub(crate) fn undo_item_edit(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.edit_draft(cx, |round| round.undo_edit(key));
     }
 
     pub(crate) fn set_item_must_fix(&mut self, key: &str, must_fix: bool, cx: &mut Context<Self>) {
@@ -971,7 +987,7 @@ impl ReviewPanel {
                     h_flex()
                         .w_full()
                         .gap_2()
-                        .child(div().flex_1().min_w_0().child(Label::new(label).size(LabelSize::XSmall).color(Color::Muted).truncate()))
+                        .child(div().flex_1().min_w_0().child(Label::new(label).size(LabelSize::Small).color(Color::Muted).truncate()))
                         .child(
                             Button::new("open-draft-tab", "Open draft")
                                 .style(ButtonStyle::Outlined)
@@ -1001,7 +1017,7 @@ impl ReviewPanel {
                             .rounded_sm()
                             .border_1()
                             .border_color(colors.border_variant)
-                            .child(Label::new("Thread").size(LabelSize::XSmall).color(Color::Muted))
+                            .child(Label::new("Thread").size(LabelSize::Small).color(Color::Muted))
                             .child(Label::new(format!("New: Fix round {number}")).size(LabelSize::Small)),
                     )
                 })
@@ -1024,12 +1040,12 @@ impl ReviewPanel {
                             "The PR moved since you drafted. Comments point at {}.",
                             short(&round.as_ref().map(|round| round.sha.clone()).unwrap_or_default())
                         ))
-                        .size(LabelSize::XSmall)
+                        .size(LabelSize::Small)
                         .color(Color::Warning),
                     )
                 })
                 .when_some(error, |composer, error| {
-                    composer.child(Label::new(error).size(LabelSize::XSmall).color(Color::Error))
+                    composer.child(Label::new(error).size(LabelSize::Small).color(Color::Error))
                 })
                 .child(
                     h_flex()
@@ -1055,7 +1071,7 @@ impl ReviewPanel {
                         Destination::GitHub => "One GitHub review: inline comments, the summary, and the manual test cases.",
                         Destination::Agent => "A new Claude thread fixes the items and answers each one.",
                     })
-                    .size(LabelSize::XSmall)
+                    .size(LabelSize::Small)
                     .color(Color::Muted),
                 )
                 .into_any_element(),

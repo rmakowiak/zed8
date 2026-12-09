@@ -52,7 +52,7 @@ fn telemetry_env(_settings: &Settings) -> Vec<EnvVar> {
 }
 
 const SANDBOX_COMPOSE: &str = include_str!("../templates/sandbox-compose.yml");
-const SANDBOX_PROJECT: &str = "n8n-wt-shared-sandbox";
+pub const SANDBOX_PROJECT: &str = "n8n-wt-shared-sandbox";
 const TELEMETRY_REPO: &str = "github:rmakowiak/telemetry-inspector";
 
 /// The state of one shared service.
@@ -230,6 +230,7 @@ impl crate::Manager {
         let dir = settings.shared_dir("sandbox");
         let tls = settings.shared_dir("sandbox-tls");
         crate::store::write_atomic(&dir.join("docker-compose.yml"), SANDBOX_COMPOSE)?;
+        self.start_docker()?;
         let env = format!(
             "COMPOSE_PROJECT_NAME={SANDBOX_PROJECT}\nSHARED_SANDBOX_PORT={SANDBOX_PORT}\nSANDBOX_TLS_DIR={}\nSANDBOX_API_IMAGE={}\nSANDBOX_RUNNER_IMAGE={}\nSANDBOX_SANDBOX_IMAGE={}\nSANDBOX_API_KEY={}\nSANDBOX_RUNNER_API_KEY={}\nSANDBOX_REGISTRATION_TOKEN={}\n",
             tls.display(),

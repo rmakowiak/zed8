@@ -116,3 +116,39 @@ fn changed_paths(porcelain: &str) -> String {
     }
     text
 }
+
+/// The merged worktrees that the automatic cleanup tears down: the safe
+/// ones, except the worktree that you have in front.
+pub fn to_clean_up<'a>(merged: &'a [MergedWorktree], in_front: Option<&str>) -> Vec<&'a MergedWorktree> {
+    merged
+        .iter()
+        .filter(|worktree| worktree.skip.is_none() && Some(worktree.name.as_str()) != in_front)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn merged(name: &str, skip: Option<&str>) -> MergedWorktree {
+        MergedWorktree {
+            name: name.to_string(),
+            branch: format!("{name}-branch"),
+            pr: 1,
+            url: String::new(),
+            skip: skip.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn cleanup_takes_the_safe_worktrees_but_not_the_one_in_front() {
+        let worktrees = [
+            merged("context-444", None),
+            merged("pr-43011", Some("uncommitted changes: dev-be.log")),
+            merged("context-430", None),
+        ];
+        let names: Vec<&str> =
+            to_clean_up(&worktrees, Some("context-430")).into_iter().map(|worktree| worktree.name.as_str()).collect();
+        assert_eq!(names, ["context-444"]);
+    }
+}

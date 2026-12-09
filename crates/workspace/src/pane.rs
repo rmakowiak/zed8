@@ -1453,6 +1453,25 @@ impl Pane {
     }
 
     pub fn toggle_zoom(&mut self, _: &ToggleZoom, window: &mut Window, cx: &mut Context<Self>) {
+        if self.in_center_group
+            && !self.zoomed
+            && let Some(workspace) = self.workspace.upgrade()
+        {
+            let pane = cx.entity();
+            window.defer(cx, move |window, cx| {
+                let toggled = workspace.update(cx, |workspace, cx| {
+                    workspace.toggle_panel_stacked_with_center(window, cx)
+                });
+                if !toggled {
+                    pane.update(cx, |pane, cx| pane.toggle_pane_zoom(window, cx));
+                }
+            });
+            return;
+        }
+        self.toggle_pane_zoom(window, cx);
+    }
+
+    fn toggle_pane_zoom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_toggle_zoom {
             cx.propagate();
         } else if self.zoomed {
@@ -3605,6 +3624,43 @@ impl Pane {
         }
     }
 
+    fn render_stacked_panel_tab(
+        &self,
+        window: &Window,
+        cx: &mut Context<Pane>,
+    ) -> Option<AnyElement> {
+        if !self.in_center_group {
+            return None;
+        }
+        let workspace = self.workspace.upgrade()?;
+        let tab = workspace
+            .read(cx)
+            .stacked_panel_tab(&cx.entity(), window, cx)?;
+        let hover_background = cx.theme().colors().ghost_element_hover;
+        Some(
+            h_flex()
+                .id("stacked-panel-tab")
+                .max_w(rems(16.))
+                .gap_1()
+                .px_1()
+                .rounded_sm()
+                .cursor_pointer()
+                .hover(move |style| style.bg(hover_background))
+                .children(
+                    tab.icon
+                        .map(|icon| Icon::new(icon).size(IconSize::Small).color(Color::Muted)),
+                )
+                .child(Label::new(tab.label).color(Color::Muted).truncate())
+                .tooltip(Tooltip::text("Show Panel"))
+                .on_click(move |_, window, cx| {
+                    workspace.update(cx, |workspace, cx| {
+                        workspace.show_stacked_panel(window, cx);
+                    });
+                })
+                .into_any_element(),
+        )
+    }
+
     fn configure_tab_bar_start(
         &mut self,
         tab_bar: TabBar,
@@ -3614,6 +3670,9 @@ impl Pane {
         cx: &mut Context<Pane>,
     ) -> TabBar {
         tab_bar
+            .when_some(self.render_stacked_panel_tab(window, cx), |tab_bar, tab| {
+                tab_bar.start_child(tab)
+            })
             .when(
                 self.display_nav_history_buttons.unwrap_or_default(),
                 |tab_bar| {

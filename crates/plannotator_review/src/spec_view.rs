@@ -102,6 +102,8 @@ pub struct SpecReviewView {
     notes_open: HashSet<String>,
     /// What went to Claude, shown while Claude works on the next round.
     sent: Option<(Vec<SpecComment>, HashMap<String, Answer>)>,
+    /// Approve came from the Review panel before the document loaded.
+    approve_on_load: bool,
     _subscriptions: Vec<Subscription>,
     _load: Task<()>,
 }
@@ -143,6 +145,7 @@ impl SpecReviewView {
             avatar,
             notes_open: HashSet::default(),
             sent: None,
+            approve_on_load: false,
             _subscriptions: Vec::new(),
             _load: load,
         }
@@ -251,7 +254,21 @@ impl SpecReviewView {
             inputs,
         });
         self.status = Status::Ready;
+        if std::mem::take(&mut self.approve_on_load) {
+            self.approve(cx);
+        }
         cx.notify();
+    }
+
+    /// Approve from the card in the Review panel, for a tab that it just
+    /// opened. The document loads first, because the approval route and the
+    /// drafts on disk come with it.
+    pub(crate) fn approve_when_loaded(&mut self, cx: &mut Context<Self>) {
+        match self.status {
+            Status::Ready => self.approve(cx),
+            Status::Loading => self.approve_on_load = true,
+            Status::Failed(_) | Status::Done { .. } => {}
+        }
     }
 
     fn set_field(&mut self, key: &str, field: Field, value: String, cx: &mut Context<Self>) {
@@ -598,7 +615,7 @@ impl SpecReviewView {
                                 .child(div().text_sm().text_color(colors.text).child(previous.comment.text.clone()))
                                 .child(
                                     Label::new(spec_doc::excerpt(&previous.comment.original_text))
-                                        .size(LabelSize::XSmall)
+                                        .size(LabelSize::Small)
                                         .color(Color::Muted)
                                         .truncate(),
                                 ),
@@ -943,7 +960,7 @@ impl SpecReviewView {
             )
             .child(
                 div()
-                    .text_size(px(15.))
+                    .text_size(rems_from_px(15_f32))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(colors.text)
                     .child(question.prompt.clone()),
@@ -1032,15 +1049,29 @@ impl SpecReviewView {
         let controls = ReviewControls::new(format!("spec-{}", self.session.pid), summary)
             .on_send(send)
             .on_approve(approve)
-            .approve_tooltip("Tell Claude the spec is approved");
+            .approve_tooltip(APPROVE_TOOLTIP);
         match &self.status {
-            Status::Ready => controls.status("Waits on you", Color::Warning),
-            Status::Done { approved: true, .. } => controls.status("Approved", Color::Success),
-            Status::Done { approved: false, .. } => controls.status("Sent", Color::Accent),
+            Status::Ready => controls.gate_status(None),
+            Status::Done { approved, .. } => controls.gate_status(Some(*approved)),
             _ => controls,
         }
     }
+
+    /// The same controls for a spec whose tab is not open. Feedback needs
+    /// the tab, Approve does not.
+    pub(crate) fn unopened_controls(
+        session_pid: i32,
+        approve: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> ReviewControls {
+        ReviewControls::new(format!("spec-{session_pid}"), "Not opened yet")
+            .on_approve(Some(approve))
+            .send_tooltip("Open the document to comment and answer")
+            .approve_tooltip(APPROVE_TOOLTIP)
+            .gate_status(None)
+    }
 }
+
+const APPROVE_TOOLTIP: &str = "Tell Claude the spec is approved";
 
 #[derive(Clone, Copy)]
 enum Tone {
@@ -1072,7 +1103,7 @@ fn pill(text: impl Into<SharedString>, tone: Tone, colors: &ThemeColors) -> AnyE
         .when(!matches!(tone, Tone::Dashed), |tag| {
             tag.border_color(gpui::transparent_black()).bg(background)
         })
-        .text_size(px(10.5))
+        .text_size(rems_from_px(10.5_f32))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(foreground)
         .child(text.into())
@@ -1082,7 +1113,7 @@ fn pill(text: impl Into<SharedString>, tone: Tone, colors: &ThemeColors) -> AnyE
 /// The small upper-case label over a card or a field.
 fn eyebrow(text: &str) -> impl IntoElement {
     Label::new(text.to_uppercase())
-        .size(LabelSize::XSmall)
+        .size(LabelSize::Small)
         .weight(FontWeight::SEMIBOLD)
         .color(Color::Muted)
 }
@@ -1113,7 +1144,7 @@ pub(crate) fn control(kind: QuestionKind, selected: bool, other: bool, colors: &
     } else if other {
         mark.border_dashed()
             .border_color(colors.border)
-            .text_size(px(11.))
+            .text_size(rems_from_px(11_f32))
             .text_color(colors.text_muted)
             .child("+")
             .into_any_element()
@@ -1262,7 +1293,7 @@ impl Render for SpecReviewView {
                     .id("spec-review-body")
                     .flex_1()
                     .overflow_y_scroll()
-                    .child(div().max_w(px(900.)).px_4().py_4().child(body)),
+                    .child(div().w_full().max_w(px(900.)).mx_auto().px_4().py_4().child(body)),
             )
     }
 }

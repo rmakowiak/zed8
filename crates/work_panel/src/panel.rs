@@ -157,7 +157,8 @@ impl WorkPanel {
                 }
             }),
         ];
-        let refresh_task = cx.spawn(async move |this, cx| {
+        let refresh_task = cx.spawn_in(window, async move |this, cx| {
+            util::shell_env_loaded().await;
             let (manager, rows, reviews, entries) = cx
                 .background_spawn(async move {
                     let manager = Arc::new(Manager::new(Settings::load(), Arc::new(RealSystem)));
@@ -189,6 +190,12 @@ impl WorkPanel {
                     return;
                 };
                 task.await;
+                this.update_in(cx, |panel, window, cx| {
+                    if let Some(manager) = panel.manager.clone() {
+                        crate::cleanup::clean_up_merged(panel.workspace.clone(), manager, window, cx);
+                    }
+                })
+                .log_err();
                 cx.background_executor().timer(REFRESH_INTERVAL).await;
             }
         });
@@ -829,24 +836,6 @@ impl WorkPanel {
                     panel.deploy_actions(event.position, window, cx);
                 }),
             )
-            .child(
-                div()
-                    .absolute()
-                    .top_1p5()
-                    .right_2()
-                    .invisible()
-                    .group_hover("work-panel-row", |style| style.visible())
-                    .child(
-                        Button::new(("work-panel-row-worktree", ix), worktree_label(row))
-                            .label_size(LabelSize::XSmall)
-                            .style(ButtonStyle::Filled)
-                            .on_click(cx.listener(move |panel, _, window, cx| {
-                                panel.selected = Some(button_key.clone());
-                                panel.start_work(&StartWork, window, cx);
-                                cx.stop_propagation();
-                            })),
-                    ),
-            )
             .when(selected, |this| {
                 this.child(
                     canvas(
@@ -862,7 +851,7 @@ impl WorkPanel {
                     .gap_2()
                     .child(
                         Label::new(key)
-                            .size(LabelSize::XSmall)
+                            .size(LabelSize::Small)
                             .color(Color::Muted)
                             .buffer_font(cx),
                     )
@@ -872,12 +861,33 @@ impl WorkPanel {
             )
             .child(
                 Label::new(row.issue.title.clone())
-                    .size(LabelSize::Small)
                     .when(finished, |label| label.color(Color::Muted)),
             )
-            .when(!chips.is_empty(), |this| {
-                this.child(h_flex().gap_1p5().flex_wrap().children(chips))
-            })
+            // The button stays in the layout while hidden, so the row does not
+            // change height when the pointer enters it.
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .items_end()
+                    .child(h_flex().gap_1p5().flex_wrap().children(chips))
+                    .child(
+                        div()
+                            .ml_auto()
+                            .flex_none()
+                            .invisible()
+                            .group_hover("work-panel-row", |style| style.visible())
+                            .child(
+                                Button::new(("work-panel-row-worktree", ix), worktree_label(row))
+                                    .label_size(LabelSize::Small)
+                                    .style(ButtonStyle::Filled)
+                                    .on_click(cx.listener(move |panel, _, window, cx| {
+                                        panel.selected = Some(button_key.clone());
+                                        panel.start_work(&StartWork, window, cx);
+                                        cx.stop_propagation();
+                                    })),
+                            ),
+                    ),
+            )
             .into_any_element()
     }
 
@@ -900,7 +910,7 @@ impl WorkPanel {
                         .pb_1p5()
                         .child(
                             Label::new(format!("Nothing {}", status.to_lowercase()))
-                                .size(LabelSize::XSmall)
+                                .size(LabelSize::Small)
                                 .color(Color::Muted),
                         )
                         .into_any_element(),
@@ -945,7 +955,7 @@ impl WorkPanel {
                 .child(
                     Checkbox::new("work-panel-show-finished", ToggleState::from(self.show_finished))
                         .label("Show finished issues")
-                        .label_size(LabelSize::XSmall)
+                        .label_size(LabelSize::Small)
                         .on_click(cx.listener(|panel, state: &ToggleState, _, cx| {
                             panel.show_finished = state.selected();
                             cx.notify();
@@ -979,11 +989,11 @@ impl WorkPanel {
                 .bg(cx.theme().colors().editor_background)
                 .cursor_pointer()
                 .on_click(cx.listener(|panel, _, window, cx| panel.toggle_picker(window, cx)))
-                .child(Label::new(format!("▣ {name}")).size(LabelSize::Small))
+                .child(Label::new(format!("▣ {name}")))
                 .child(
                     div()
                         .ml_auto()
-                        .child(Label::new("▾").size(LabelSize::Small).color(Color::Muted)),
+                        .child(Label::new("▾").color(Color::Muted)),
                 ),
         )
     }
@@ -1021,11 +1031,11 @@ impl WorkPanel {
                         panel.select_project(project_id.clone(), true, cx);
                         window.focus(&panel.focus_handle, cx);
                     }))
-                    .child(Label::new(format!("▣ {}", project.name)).size(LabelSize::Small))
+                    .child(Label::new(format!("▣ {}", project.name)))
                     .child(
                         div()
                             .ml_auto()
-                            .child(Label::new(note).size(LabelSize::XSmall).color(Color::Muted)),
+                            .child(Label::new(note).size(LabelSize::Small).color(Color::Muted)),
                     )
                     .into_any_element()
             })
@@ -1059,7 +1069,7 @@ impl WorkPanel {
                     None => list.push(
                         div()
                             .px_3()
-                            .child(Label::new("Loading…").size(LabelSize::XSmall).color(Color::Muted))
+                            .child(Label::new("Loading…").size(LabelSize::Small).color(Color::Muted))
                             .into_any_element(),
                     ),
                 }
@@ -1082,7 +1092,7 @@ impl WorkPanel {
                 .child(
                     div().px_3().pt_1p5().child(
                         Label::new("My projects come first. Typing searches all projects of the workspace.")
-                            .size(LabelSize::XSmall)
+                            .size(LabelSize::Small)
                             .color(Color::Muted),
                     ),
                 ),
@@ -1091,7 +1101,7 @@ impl WorkPanel {
     }
 
     fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let hint = |text: &'static str| Label::new(text).size(LabelSize::XSmall).color(Color::Muted);
+        let hint = |text: &'static str| Label::new(text).size(LabelSize::Small).color(Color::Muted);
         h_flex()
             .px_3()
             .py_2()

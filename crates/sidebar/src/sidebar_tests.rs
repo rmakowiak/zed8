@@ -2288,6 +2288,57 @@ async fn test_agent_panel_terminals_appear_in_sidebar_and_search(cx: &mut TestAp
 }
 
 #[gpui::test]
+async fn test_close_all_threads_of_a_folded_worktree(cx: &mut TestAppContext) {
+    let project = init_test_project_with_agent_panel("/my-project", cx).await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let (sidebar, panel) = setup_sidebar_with_agent_panel(&multi_workspace, cx);
+
+    let terminal_ids: Vec<_> = ["Dev Server", "Claude"]
+        .into_iter()
+        .map(|title| {
+            panel
+                .update_in(cx, |panel, window, cx| {
+                    panel.insert_test_terminal(title, true, window, cx)
+                })
+                .expect("test terminal should be inserted")
+        })
+        .collect();
+    cx.run_until_parked();
+
+    // A folded heading keeps only one row in the list, and close-all still
+    // closes both.
+    let heading_ix = sidebar.update_in(cx, |sidebar, _window, cx| {
+        let (heading_ix, heading) = sidebar
+            .contents
+            .worktree_headings
+            .iter()
+            .next()
+            .map(|(ix, heading)| (*ix, heading.clone()))
+            .expect("the terminals should have a worktree heading");
+        assert_eq!(heading.count, 2);
+        sidebar.toggle_worktree_collapse(&heading.full_path, cx);
+        heading_ix
+    });
+    cx.run_until_parked();
+    sidebar.update_in(cx, |sidebar, window, cx| {
+        sidebar.close_worktree_threads(heading_ix, window, cx);
+    });
+    cx.run_until_parked();
+
+    panel.read_with(cx, |panel, _cx| {
+        for terminal_id in &terminal_ids {
+            assert!(!panel.has_terminal(*terminal_id));
+        }
+    });
+    // The panel falls back to its empty draft, as after a single close.
+    assert_eq!(
+        visible_entries_as_strings(&sidebar, cx),
+        vec!["v [my-project]", "  New Zed Agent Thread"]
+    );
+}
+
+#[gpui::test]
 async fn test_closing_last_agent_panel_terminal_restores_empty_header(cx: &mut TestAppContext) {
     let project = init_test_project_with_agent_panel("/my-project", cx).await;
     let (multi_workspace, cx) =
@@ -7651,6 +7702,67 @@ async fn test_threads_are_grouped_by_worktree(cx: &mut TestAppContext) {
             (3, "wt-feature-b".to_string())
         ]
     );
+
+    // Zed8: a heading shows the issue title of its worktree, and a click folds it.
+    sidebar.update_in(cx, |sidebar, _window, cx| {
+        sidebar.worktree_titles = vec![(PathBuf::from("/wt-feature-a"), "Faster list".into())];
+        let full_path = sidebar.contents.worktree_headings[&1].full_path.clone();
+        sidebar.toggle_worktree_collapse(&full_path, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        worktree_outline(&sidebar, cx),
+        vec!["[project]", "> Faster list (2)", "v wt-feature-b (1)"]
+    );
+
+    // Enter on a folded heading unfolds it.
+    sidebar.update_in(cx, |sidebar, window, cx| {
+        sidebar.selection = Some(1);
+        sidebar.confirm(&Confirm, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        worktree_outline(&sidebar, cx),
+        vec![
+            "[project]",
+            "v Faster list (2)",
+            "  A old",
+            "v wt-feature-b (1)"
+        ]
+    );
+}
+
+/// The project headers, the worktree headings (folded `>` or open `v`, with
+/// the title and the count) and the rows that have no heading of their own.
+fn worktree_outline(sidebar: &Entity<Sidebar>, cx: &mut VisualTestContext) -> Vec<String> {
+    sidebar.read_with(cx, |sidebar, _| {
+        sidebar
+            .contents
+            .entries
+            .iter()
+            .enumerate()
+            .map(
+                |(ix, entry)| match (sidebar.contents.worktree_headings.get(&ix), entry) {
+                    (Some(heading), _) => format!(
+                        "{} {} ({})",
+                        if heading.collapsed { ">" } else { "v" },
+                        heading
+                            .title
+                            .clone()
+                            .unwrap_or_else(|| heading.name.clone()),
+                        heading.count
+                    ),
+                    (None, ListEntry::ProjectHeader { label, .. }) => format!("[{label}]"),
+                    (None, ListEntry::Thread(thread)) => {
+                        format!("  {}", thread.metadata.display_title())
+                    }
+                    (None, ListEntry::Terminal(terminal)) => {
+                        format!("  {}", terminal.metadata.display_title())
+                    }
+                },
+            )
+            .collect()
+    })
 }
 
 fn worktree_heading_names(

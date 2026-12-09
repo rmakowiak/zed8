@@ -144,6 +144,31 @@ pub fn message(inline: &[ExportedReviewComment], general: &[String], worktree: &
     output
 }
 
+/// The message of Done at gate 2: `message` behind the note that stops
+/// `pr-review` from posting.
+pub fn approval(message: &str) -> String {
+    format!("{ZED8_DRAFT_NOTE}\n\n{message}")
+}
+
+/// The message for an Approve with no findings tab open: every finding as
+/// the session has it, in the shape that the tab sends.
+pub fn untouched_message(annotations: &[ExternalAnnotation], changed_files: &[String], worktree: &str) -> String {
+    let (diffs, general) = split(annotations, changed_files);
+    let inline: Vec<ExportedReviewComment> = diffs
+        .iter()
+        .flat_map(|diff| {
+            diff.notes.iter().map(|note| ExportedReviewComment {
+                file_path: diff.file.clone(),
+                line_start: note.line_start,
+                line_end: note.line_end,
+                text: note.text.clone(),
+            })
+        })
+        .collect();
+    let general: Vec<String> = general.iter().map(|annotation| general_note(annotation).text).collect();
+    message(&inline, &general, worktree)
+}
+
 /// The findings that `pr-review` saved in `findings-merged.json`, as the
 /// annotations of a gate 2 session, so the card shows them after the session.
 pub fn saved_findings(json: &str) -> anyhow::Result<Vec<ExternalAnnotation>> {
@@ -156,15 +181,51 @@ pub fn saved_findings(json: &str) -> anyhow::Result<Vec<ExternalAnnotation>> {
         }
         .filter(|line| *line > 0)
     }
+    // The skill writes this file by hand, so key names change between runs.
+    fn first<'a>(finding: &'a serde_json::Value, keys: &[&str]) -> Option<&'a serde_json::Value> {
+        keys.iter().find_map(|key| finding.get(*key).filter(|value| !value.is_null()))
+    }
+    fn first_text(finding: &serde_json::Value, keys: &[&str]) -> String {
+        keys.iter()
+            .filter_map(|key| finding.get(*key)?.as_str())
+            .map(str::trim)
+            .find(|text| !text.is_empty())
+            .unwrap_or_default()
+            .to_string()
+    }
+    fn is_anchored(finding: &serde_json::Value) -> bool {
+        let flag = |key: &str| finding.get(key).and_then(|value| value.as_bool());
+        if [flag("anchor"), flag("anchorable"), flag("inline")].contains(&Some(false)) {
+            return false;
+        }
+        let off_diff = |key: &str| {
+            finding
+                .get(key)
+                .and_then(|value| value.as_str())
+                .is_some_and(|scope| matches!(scope, "body" | "file" | "general" | "pr-comment"))
+        };
+        !off_diff("anchor") && !off_diff("scope")
+    }
     let findings: Vec<serde_json::Value> = serde_json::from_str(json)?;
     Ok(findings
         .iter()
         .map(|finding| {
-            let text = |key: &str| finding.get(key).and_then(|value| value.as_str()).unwrap_or_default().to_string();
-            let file = Some(text("file")).filter(|file| !file.is_empty());
-            let line_start = file.as_ref().and(finding.get("line").and_then(line));
+            let file = Some(first_text(finding, &["file"])).filter(|file| !file.is_empty());
+            let line_start = file
+                .as_ref()
+                .filter(|_| is_anchored(finding))
+                .and(first(finding, &["line"]).and_then(line));
+            let mut text = first_text(finding, &["comment", "text", "posted_text"]);
+            if text.is_empty() {
+                text = ["what", "why", "fix"]
+                    .iter()
+                    .map(|key| first_text(finding, &[key]))
+                    .filter(|part| !part.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+            }
             ExternalAnnotation {
-                id: text("id"),
+                id: first_text(finding, &["id"]),
                 source: Some("pr-review".to_string()),
                 scope: Some(match (&file, line_start) {
                     (Some(_), Some(_)) => "line",
@@ -173,12 +234,13 @@ pub fn saved_findings(json: &str) -> anyhow::Result<Vec<ExternalAnnotation>> {
                 }
                 .to_string()),
                 line_start,
-                line_end: line_start.and(finding.get("end_line").and_then(line)).or(line_start),
+                line_end: line_start.and(first(finding, &["end_line", "end"]).and_then(line)).or(line_start),
                 file_path: file,
                 side: Some("new".to_string()),
-                text: text("comment"),
-                suggested_code: None,
-                severity: Some(text("severity")).filter(|severity| !severity.is_empty()),
+                text,
+                suggested_code: Some(first_text(finding, &["suggestedCode", "suggested", "code"]))
+                    .filter(|code| !code.is_empty()),
+                severity: Some(first_text(finding, &["severity", "sev"])).filter(|severity| !severity.is_empty()),
             }
         })
         .collect())
@@ -281,6 +343,21 @@ mod tests {
     }
 
     #[test]
+    fn an_approve_without_the_tab_sends_every_finding() {
+        let annotations = vec![
+            annotation(r#"{"id":"1","scope":"line","filePath":"a.ts","lineStart":4,"lineEnd":5,"text":"Loop"}"#),
+            annotation(r#"{"id":"2","scope":"general","text":"Review body: Good."}"#),
+            annotation(r#"{"id":"3","scope":"file","filePath":"b.ts","text":"Owners"}"#),
+        ];
+        let message = untouched_message(&annotations, &["a.ts".into(), "b.ts".into()], "/worktree");
+        assert!(message.contains("a.ts"));
+        assert!(message.contains("Loop"));
+        assert!(message.contains("## General\n\nReview body: Good.\n\nb.ts: Owners"));
+        assert!(approval(&message).starts_with(ZED8_DRAFT_NOTE));
+        assert!(approval(&message).ends_with(&message));
+    }
+
+    #[test]
     fn findings_keep_their_severity() {
         let annotations = vec![
             annotation(r#"{"id":"1","scope":"line","filePath":"a.ts","lineStart":4,"severity":"High","text":"Loop"}"#),
@@ -313,6 +390,27 @@ mod tests {
         let (diffs, general) = split(&findings, &["a.vue".into(), "b.ts".into()]);
         assert_eq!(diffs.len(), 2);
         assert_eq!(general.len(), 1);
+    }
+
+    #[test]
+    fn saved_findings_read_the_other_key_names() {
+        let json = r#"[
+            {"id":"tg-01","sev":"High","file":"a.ts","line":901,"end":902,"anchor":true,"text":"Make it async.","suggested":"async () => {"},
+            {"id":"if-01","sev":"High","file":"b.ts","line":20,"end":37,"anchor":false,"text":"Not on a diff line: b.ts:20-37."},
+            {"id":"c","severity":"Low","file":"a.ts","line":3,"anchor":"general","what":"What.","why":"Why."},
+            {"id":"d","severity":"Low","file":"a.ts","line":4,"anchorable":false,"posted_text":"Posted."}
+        ]"#;
+        let findings = saved_findings(json).unwrap();
+        assert_eq!(findings[0].severity.as_deref(), Some("High"));
+        assert_eq!((findings[0].line_start, findings[0].line_end), (Some(901), Some(902)));
+        assert_eq!(findings[0].full_text(), "Make it async.\n\n```suggestion\nasync () => {\n```");
+        assert_eq!(findings[1].scope.as_deref(), Some("file"));
+        assert_eq!(findings[1].line_start, None);
+        assert_eq!(general_note(&findings[1]).text, "Not on a diff line: b.ts:20-37.");
+        assert_eq!(findings[2].line_start, None);
+        assert_eq!(findings[2].text, "What.\n\nWhy.");
+        assert_eq!(findings[3].line_start, None);
+        assert_eq!(findings[3].text, "Posted.");
     }
 
     #[test]

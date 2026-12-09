@@ -2,8 +2,11 @@
 //! each one. The data comes from the `n8n_worktree_manager` crate, the same
 //! source as the CLI and Raycast Workbench.
 
+mod auto_stop;
+mod cleanup;
 mod panel;
 mod preview;
+mod services_panel;
 mod start;
 
 use gpui::{App, AppContext as _, KeyBinding, transparent_black};
@@ -14,6 +17,7 @@ use n8n_worktree_manager::{
 use ui::{Chip, prelude::*};
 use workspace::Workspace;
 
+pub use services_panel::ServicesPanel;
 pub use panel::{
     AskClaude, CopyBranch, CopyKeyAndTitle, CopyUrl, LinearStatus, OpenInLinear, OpenPreview,
     StartWork, ToggleActions, ToggleFocus, WorkPanel,
@@ -24,6 +28,7 @@ pub use panel::{
 const LIST_CONTEXT: &str = "WorkPanelList";
 
 pub fn init(cx: &mut App) {
+    auto_stop::init(cx);
     cx.bind_keys([
         KeyBinding::new("up", menu::SelectPrevious, Some(LIST_CONTEXT)),
         KeyBinding::new("down", menu::SelectNext, Some(LIST_CONTEXT)),
@@ -36,15 +41,23 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-shift-.", CopyKeyAndTitle, Some(LIST_CONTEXT)),
         KeyBinding::new("cmd-shift-,", CopyUrl, Some(LIST_CONTEXT)),
         KeyBinding::new("enter", StartWork, Some("IssuePreview")),
+        KeyBinding::new("up", menu::SelectPrevious, Some(services_panel::TREE_CONTEXT)),
+        KeyBinding::new("down", menu::SelectNext, Some(services_panel::TREE_CONTEXT)),
+        KeyBinding::new("enter", menu::Confirm, Some(services_panel::TREE_CONTEXT)),
     ]);
     cx.observe_new(|workspace: &mut Workspace, window, cx| {
         workspace.register_action(|workspace, _: &ToggleFocus, window, cx| {
             workspace.toggle_panel_focus::<WorkPanel>(window, cx);
         });
+        workspace.register_action(|workspace, _: &services_panel::ToggleFocus, window, cx| {
+            workspace.toggle_panel_focus::<ServicesPanel>(window, cx);
+        });
         let Some(window) = window else {
             return;
         };
         let handle = cx.entity().downgrade();
+        let services = cx.new(|cx| ServicesPanel::new(handle.clone(), window, cx));
+        workspace.add_panel(services, window, cx);
         let panel = cx.new(|cx| WorkPanel::new(handle, window, cx));
         let status = cx.new(|cx| LinearStatus::new(panel.clone(), cx));
         workspace.add_panel(panel, window, cx);
@@ -115,7 +128,7 @@ pub(crate) fn priority_label(priority: u8) -> &'static str {
 pub(crate) fn section(text: impl Into<String>) -> Div {
     h_flex().px_3().pt_3().pb_1().child(
         Label::new(text.into().to_uppercase())
-            .size(LabelSize::XSmall)
+            .size(LabelSize::Small)
             .weight(gpui::FontWeight::SEMIBOLD)
             .color(Color::Muted),
     )

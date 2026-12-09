@@ -126,7 +126,7 @@ pub fn load_state(roots: Vec<PathBuf>, previous: PanelState) -> PanelState {
     {
         for line in git(&["diff", "--name-status", &merge_base]).unwrap_or_default().lines() {
             let mut parts = line.split('\t');
-            let (Some(status), Some(path)) = (parts.next(), parts.last()) else {
+            let (Some(status), Some(path)) = (parts.next(), parts.next_back()) else {
                 continue;
             };
             file_stats.entry(path.to_string()).or_insert(FileStat::default()).status =
@@ -134,7 +134,7 @@ pub fn load_state(roots: Vec<PathBuf>, previous: PanelState) -> PanelState {
         }
         for line in git(&["diff", "--numstat", &merge_base]).unwrap_or_default().lines() {
             let mut parts = line.split('\t');
-            let (Some(added), Some(removed), Some(path)) = (parts.next(), parts.next(), parts.last())
+            let (Some(added), Some(removed), Some(path)) = (parts.next(), parts.next(), parts.next_back())
             else {
                 continue;
             };
@@ -268,8 +268,9 @@ pub fn load_state(roots: Vec<PathBuf>, previous: PanelState) -> PanelState {
 
 
 
-/// Keeps the manual items of the open round equal to the flagged cases. A
-/// flagged case starts round 1 when no round is open.
+/// Keeps the manual items of the open round equal to the flagged cases that
+/// no sent round took yet. Such a case starts the next round when no round
+/// is open.
 fn sync_manual_items(
     dir: &std::path::Path,
     pr: &PullRequest,
@@ -277,7 +278,8 @@ fn sync_manual_items(
     results_path: &std::path::Path,
     results: &ManualTestResults,
 ) {
-    let flagged = results.cases.iter().any(|case| case.to_post());
+    let sent = review_send::sent_manual_cases(results, rounds);
+    let flagged = results.cases.iter().any(|case| case.to_post() && !sent.contains(&case.id));
     let open = rounds.last().is_some_and(Round::is_open);
     if !open && !flagged {
         return;
@@ -296,7 +298,9 @@ fn sync_manual_items(
     let results_dir = results_path.parent().unwrap_or(dir);
     let copies = review_send::round_files(dir, round.number);
     let before = round.clone();
-    review_round::sync_manual(round, &review_send::manual_cases(results, results_dir, &copies));
+    let mut waiting = results.clone();
+    waiting.cases.retain(|case| !sent.contains(&case.id));
+    review_round::sync_manual(round, &review_send::manual_cases(&waiting, results_dir, &copies));
     if *round != before {
         review_send::save_round(dir, round).log_err();
     }

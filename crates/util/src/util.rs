@@ -389,6 +389,37 @@ pub fn get_zed_cli_path() -> Result<PathBuf> {
         })
 }
 
+type ShellEnvSignal = (
+    std::sync::Mutex<Option<futures::channel::oneshot::Sender<()>>>,
+    futures::future::Shared<futures::channel::oneshot::Receiver<()>>,
+);
+
+static SHELL_ENV_LOADED: LazyLock<ShellEnvSignal> = LazyLock::new(|| {
+    use futures::FutureExt as _;
+    let (sender, receiver) = futures::channel::oneshot::channel();
+    (std::sync::Mutex::new(Some(sender)), receiver.shared())
+});
+
+/// Called once the process has the environment of the login shell, or when it
+/// never will load it (started from a terminal, it already has it).
+pub fn mark_shell_env_loaded() {
+    let sender = match SHELL_ENV_LOADED.0.lock() {
+        Ok(mut sender) => sender.take(),
+        Err(poisoned) => poisoned.into_inner().take(),
+    };
+    if let Some(sender) = sender {
+        sender.send(()).ok();
+    }
+}
+
+/// Resolves after `mark_shell_env_loaded`. Started from the Dock, Zed has only
+/// the short PATH of launchd until then, so tools from Homebrew (gh, docker)
+/// are not found.
+pub fn shell_env_loaded() -> impl std::future::Future<Output = ()> {
+    use futures::FutureExt as _;
+    SHELL_ENV_LOADED.1.clone().map(|_| ())
+}
+
 #[cfg(unix)]
 pub async fn load_login_shell_environment() -> Result<()> {
     use anyhow::Context as _;

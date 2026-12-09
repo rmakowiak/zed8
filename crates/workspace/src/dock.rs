@@ -70,6 +70,11 @@ pub trait Panel: Focusable + EventEmitter<PanelEvent> + Render + Sized {
     }
     fn icon(&self, window: &Window, cx: &App) -> Option<ui::IconName>;
     fn icon_tooltip(&self, window: &Window, cx: &App) -> Option<&'static str>;
+    /// The label of this panel's tab in the center tab bar while the panel
+    /// is stacked with the center panes.
+    fn stacked_tab_label(&self, _cx: &App) -> Option<SharedString> {
+        None
+    }
     fn toggle_action(&self) -> Box<dyn Action>;
     fn icon_label(&self, _window: &Window, _: &App) -> Option<String> {
         None
@@ -124,6 +129,7 @@ pub trait PanelHandle: Send + Sync {
     fn set_flexible_size(&self, flexible: bool, window: &mut Window, cx: &mut App);
     fn icon(&self, window: &Window, cx: &App) -> Option<ui::IconName>;
     fn icon_tooltip(&self, window: &Window, cx: &App) -> Option<&'static str>;
+    fn stacked_tab_label(&self, cx: &App) -> Option<SharedString>;
     fn toggle_action(&self, window: &Window, cx: &App) -> Box<dyn Action>;
     fn icon_label(&self, window: &Window, cx: &App) -> Option<String>;
     fn panel_focus_handle(&self, cx: &App) -> FocusHandle;
@@ -225,6 +231,10 @@ where
 
     fn set_flexible_size(&self, flexible: bool, window: &mut Window, cx: &mut App) {
         self.update(cx, |this, cx| this.set_flexible_size(flexible, window, cx))
+    }
+
+    fn stacked_tab_label(&self, cx: &App) -> Option<SharedString> {
+        self.read(cx).stacked_tab_label(cx)
     }
 
     fn icon(&self, window: &Window, cx: &App) -> Option<ui::IconName> {
@@ -526,6 +536,19 @@ impl Dock {
         self.panel_entries
             .iter()
             .position(|entry| entry.panel.to_any().downcast::<T>().is_ok())
+    }
+
+    pub fn panel_index_for_key(&self, panel_key: &str) -> Option<usize> {
+        self.panel_entries
+            .iter()
+            .position(|entry| entry.panel.panel_key() == panel_key)
+    }
+
+    pub fn panel_for_key(&self, panel_key: &str) -> Option<&Arc<dyn PanelHandle>> {
+        self.panel_entries
+            .iter()
+            .find(|entry| entry.panel.panel_key() == panel_key)
+            .map(|entry| &entry.panel)
     }
 
     pub fn panel_index_for_persistent_name(&self, ui_name: &str, _cx: &App) -> Option<usize> {

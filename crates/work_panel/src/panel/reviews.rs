@@ -150,7 +150,7 @@ impl WorkPanel {
                 .child(Icon::new(IconName::PullRequest).size(IconSize::XSmall).color(Color::Custom(purple())))
                 .child(
                     Label::new(format!("REVIEW REQUESTED · {}", entries.len()))
-                        .size(LabelSize::XSmall)
+                        .size(LabelSize::Small)
                         .weight(gpui::FontWeight::SEMIBOLD)
                         .color(Color::Custom(purple())),
                 )
@@ -174,7 +174,7 @@ impl WorkPanel {
                     .bg(Color::Error.color(cx).opacity(0.12))
                     .child(
                         Label::new(format!("{error}.{from} Fix it, then refresh."))
-                            .size(LabelSize::XSmall)
+                            .size(LabelSize::Small)
                             .color(Color::Error),
                     )
                     .into_any_element(),
@@ -185,7 +185,7 @@ impl WorkPanel {
                 div()
                     .px_3()
                     .pb_1p5()
-                    .child(Label::new("No review waits on you.").size(LabelSize::XSmall).color(Color::Muted))
+                    .child(Label::new("No review waits on you.").size(LabelSize::Small).color(Color::Muted))
                     .into_any_element(),
             );
         }
@@ -307,24 +307,6 @@ impl WorkPanel {
                     panel.deploy_actions(event.position, window, cx);
                 }),
             )
-            .child(
-                div()
-                    .absolute()
-                    .top_1p5()
-                    .right_2()
-                    .invisible()
-                    .group_hover("work-panel-row", |style| style.visible())
-                    .child(
-                        Button::new(("work-panel-review-start", ix), entry.start_label())
-                            .label_size(LabelSize::XSmall)
-                            .style(ButtonStyle::Filled)
-                            .on_click(cx.listener(move |panel, _, window, cx| {
-                                panel.selected = Some(button_id.clone());
-                                panel.start_work(&StartWork, window, cx);
-                                cx.stop_propagation();
-                            })),
-                    ),
-            )
             .when(selected, |this| {
                 this.child(
                     gpui::canvas(move |row_bounds, _, _| bounds.set(Some(row_bounds)), |_, _, _, _| {})
@@ -335,16 +317,40 @@ impl WorkPanel {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(Label::new(id).size(LabelSize::XSmall).color(Color::Muted).buffer_font(cx))
+                    .child(Label::new(id).size(LabelSize::Small).color(Color::Muted).buffer_font(cx))
                     .when_some(team, |this, team| {
-                        this.child(Label::new(format!("· {team}")).size(LabelSize::XSmall).color(Color::Muted))
+                        this.child(Label::new(format!("· {team}")).size(LabelSize::Small).color(Color::Muted))
                     })
                     .child(div().ml_auto().child(tag)),
             )
-            .child(Label::new(review.title()).size(LabelSize::Small))
-            .child(h_flex().gap_1p5().flex_wrap().children(chips))
+            .child(Label::new(review.title()))
+            // The button stays in the layout while hidden, so the row does not
+            // change height when the pointer enters it.
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .items_end()
+                    .child(h_flex().gap_1p5().flex_wrap().children(chips))
+                    .child(
+                        div()
+                            .ml_auto()
+                            .flex_none()
+                            .invisible()
+                            .group_hover("work-panel-row", |style| style.visible())
+                            .child(
+                                Button::new(("work-panel-review-start", ix), entry.start_label())
+                                    .label_size(LabelSize::Small)
+                                    .style(ButtonStyle::Filled)
+                                    .on_click(cx.listener(move |panel, _, window, cx| {
+                                        panel.selected = Some(button_id.clone());
+                                        panel.start_work(&StartWork, window, cx);
+                                        cx.stop_propagation();
+                                    })),
+                            ),
+                    ),
+            )
             .when_some(meta, |this, meta| {
-                this.child(Label::new(meta).size(LabelSize::XSmall).color(Color::Muted))
+                this.child(Label::new(meta).size(LabelSize::Small).color(Color::Muted))
             })
             .into_any_element()
     }

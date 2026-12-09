@@ -17,17 +17,17 @@ use workspace::{
     item::{Item, ItemEvent},
 };
 
-/// A 15 px heading, like the mockups' `h2`.
+/// A 15 px heading at the default UI scale, like the mockups' `h2`.
 fn heading(text: &'static str) -> Div {
     div()
-        .text_size(px(15.))
+        .text_size(rems_from_px(15_f32))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .child(text)
 }
 
 fn title(text: String) -> Div {
     div()
-        .text_size(px(24.))
+        .text_size(rems_from_px(24_f32))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .child(text)
 }
@@ -201,6 +201,7 @@ impl IssuePreview {
             None => "Create worktree ↵",
         };
         h_flex()
+            .flex_wrap()
             .gap_2()
             .child(
                 Button::new("issue-preview-start", start_label)
@@ -341,7 +342,7 @@ impl IssuePreview {
                         .bg(cx.theme().colors().element_background)
                         .child(
                             Label::new(format!("{author} · {at}"))
-                                .size(LabelSize::XSmall)
+                                .size(LabelSize::Small)
                                 .color(Color::Muted),
                         )
                         .child(MarkdownElement::new(body.clone(), style.clone()))
@@ -390,7 +391,7 @@ impl IssuePreview {
                         .when(!project_line.is_empty(), |this| {
                             this.child(
                                 Label::new(project_line.join(" · "))
-                                    .size(LabelSize::XSmall)
+                                    .size(LabelSize::Small)
                                     .color(Color::Muted),
                             )
                         })
@@ -743,7 +744,7 @@ impl Render for ProjectPreview {
                                                 .gap_1()
                                                 .child(
                                                     Label::new(format!("{} · {}", update.author, age(&update.created_at)))
-                                                        .size(LabelSize::XSmall)
+                                                        .size(LabelSize::Small)
                                                         .color(Color::Muted),
                                                 )
                                                 .child(MarkdownElement::new(body, style.clone()))

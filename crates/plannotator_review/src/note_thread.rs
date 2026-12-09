@@ -303,7 +303,7 @@ impl NoteThread {
             )
             .child(if sent {
                 Label::new("sent")
-                    .size(LabelSize::XSmall)
+                    .size(LabelSize::Small)
                     .color(Color::Muted)
                     .into_any_element()
             } else {
@@ -384,7 +384,7 @@ impl Render for NoteThread {
             .when(!collapsed, |header| {
                 header
                     .child(div().flex_1())
-                    .child(Label::new(self.lines.clone()).size(LabelSize::XSmall).color(Color::Muted))
+                    .child(Label::new(self.lines.clone()).size(LabelSize::Small).color(Color::Muted))
             })
             .when(collapsed, |header| {
                 header
@@ -397,11 +397,11 @@ impl Render for NoteThread {
                             .text_color(text_muted)
                             .child(self.text.clone()),
                     )
-                    .child(Label::new(self.lines.clone()).size(LabelSize::XSmall).color(Color::Muted))
+                    .child(Label::new(self.lines.clone()).size(LabelSize::Small).color(Color::Muted))
                     .when(reply_count > 0, |header| {
                         header.child(
                             Label::new(format!("{reply_count} replies"))
-                                .size(LabelSize::XSmall)
+                                .size(LabelSize::Small)
                                 .color(Color::Muted),
                         )
                     })
@@ -425,7 +425,7 @@ impl Render for NoteThread {
                     row.child(
                         Button::new("edit-finding", "Edit")
                             .style(ButtonStyle::Subtle)
-                            .label_size(LabelSize::XSmall)
+                            .label_size(LabelSize::Small)
                             .on_click(cx.listener(|this, _, window, cx| this.start_edit(window, cx))),
                     )
                 })
@@ -433,7 +433,7 @@ impl Render for NoteThread {
                     row.child(
                         Button::new("delete-finding", if finding.deleted { "Restore" } else { "Delete" })
                             .style(ButtonStyle::Subtle)
-                            .label_size(LabelSize::XSmall)
+                            .label_size(LabelSize::Small)
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_deleted(cx))),
                     )
                 })
@@ -473,7 +473,7 @@ impl Render for NoteThread {
                     .children(tick)
                     .child(div().flex_1().min_w_0().child(header))
                     .when(in_draft, |row| {
-                        row.child(Label::new("in draft").size(LabelSize::XSmall).color(Color::Accent))
+                        row.child(Label::new("in draft").size(LabelSize::Small).color(Color::Accent))
                     }),
             )
             .when(!collapsed, |thread| {

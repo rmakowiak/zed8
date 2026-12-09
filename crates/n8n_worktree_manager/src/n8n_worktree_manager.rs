@@ -1,4 +1,6 @@
 pub mod github;
+pub mod health;
+pub mod idle;
 pub mod linear;
 pub mod model;
 mod provision;
@@ -12,7 +14,7 @@ pub mod system;
 
 use anyhow::{Context as _, Result, bail};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use model::{Meta, Ports, Setup};
 use settings::Settings;
@@ -76,6 +78,8 @@ pub struct Manager {
     settings: Settings,
     store: Store,
     system: Arc<dyn System>,
+    /// The compose command that worked, once one did.
+    detected_compose: Mutex<Option<Vec<String>>>,
 }
 
 impl Manager {
@@ -85,18 +89,51 @@ impl Manager {
             settings,
             store,
             system,
+            detected_compose: Mutex::new(None),
         }
     }
 
-    /// `docker compose` or `docker-compose`, from the settings.
+    /// `docker compose` or `docker-compose`, as a command to add arguments to.
     pub fn compose(&self) -> Command {
-        let (program, args) = self
-            .settings
-            .compose_command
+        let compose = self.compose_command();
+        let (program, args) = compose
             .split_first()
             .map(|(program, args)| (program.as_str(), args))
             .unwrap_or(("docker", &[]));
         Command::new(program).args(args.iter().cloned())
+    }
+
+    /// The compose command from the settings, or else the one that works on
+    /// this Mac. Zed8 starts with a short PATH and loads the PATH of the login
+    /// shell later, so the check waits for the first use and keeps its answer
+    /// only when `docker compose` or `docker-compose` worked.
+    pub fn compose_command(&self) -> Vec<String> {
+        if !self.settings.compose_command.is_empty() {
+            return self.settings.compose_command.clone();
+        }
+        let mut detected = match self.detected_compose.lock() {
+            Ok(detected) => detected,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(compose) = detected.as_ref() {
+            return compose.clone();
+        }
+        let works = |command: Command| {
+            self.system
+                .run(&command)
+                .is_ok_and(|output| output.success)
+        };
+        let plugin = vec!["docker".to_string(), "compose".to_string()];
+        if works(Command::new("docker").args(["compose", "version"])) {
+            *detected = Some(plugin.clone());
+            return plugin;
+        }
+        if works(Command::new("docker-compose").arg("version")) {
+            let standalone = vec!["docker-compose".to_string()];
+            *detected = Some(standalone.clone());
+            return standalone;
+        }
+        plugin
     }
 
     pub fn settings(&self) -> &Settings {
@@ -583,6 +620,44 @@ impl Manager {
             bail!("{} failed: {}", command.line(), output.stderr.trim());
         }
         Ok(output.stdout)
+    }
+
+    /// Runs a command that needs the Docker daemon. When it fails and Colima
+    /// is the stopped daemon, starts Colima and runs the command once more.
+    /// The check comes after the failure, so a running Docker costs nothing.
+    pub(crate) fn run_docker(&self, command: &Command) -> Result<String> {
+        match self.run(command) {
+            Ok(stdout) => Ok(stdout),
+            Err(error) => {
+                if !self.start_docker()? {
+                    return Err(error);
+                }
+                self.run(command)
+            }
+        }
+    }
+
+    /// Starts Colima when Docker does not answer and Colima is installed and
+    /// stopped. True when it started Colima.
+    pub fn start_docker(&self) -> Result<bool> {
+        let docker_answers = self
+            .system
+            .run(&Command::new("docker").arg("info"))
+            .is_ok_and(|output| output.success);
+        if docker_answers {
+            return Ok(false);
+        }
+        // An error here means that Colima is not installed.
+        let Ok(status) = self.system.run(&Command::new("colima").arg("status")) else {
+            return Ok(false);
+        };
+        if status.success {
+            return Ok(false);
+        }
+        eprintln!("Docker does not answer and Colima is stopped. Starting Colima.");
+        self.run(&Command::new("colima").arg("start"))
+            .context("starting Colima")?;
+        Ok(true)
     }
 }
 

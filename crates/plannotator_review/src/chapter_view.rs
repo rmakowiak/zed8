@@ -104,6 +104,8 @@ pub enum ChapterNavEvent {
     SendFeedback,
     Approve,
     Draft(DraftChange),
+    /// Gate 2 of the agent review got its answer from this tab.
+    FindingsSent { session: Session, approved: bool },
 }
 
 /// A change to the review draft from a tab.
@@ -477,9 +479,9 @@ impl ChapterDiffView {
         let count = inline.len() + general.len();
         let message = findings::message(&inline, &general, &findings.worktree);
         // The review draft posts now, so the skill stops after gate 2.
-        let message = if approved { format!("{}\n\n{message}", findings::ZED8_DRAFT_NOTE) } else { message };
+        let message = if approved { findings::approval(&message) } else { message };
         let http = findings.http.clone();
-        let Some(session) = &findings.session else {
+        let Some(session) = findings.session.clone() else {
             return;
         };
         let url = format!("{}/api/feedback", session.url);
@@ -497,6 +499,7 @@ impl ChapterDiffView {
                     if let Some(findings) = this.findings.as_mut() {
                         findings.sent = Some(approved);
                     }
+                    cx.emit(ChapterNavEvent::FindingsSent { session, approved });
                     cx.notify();
                 })
                 .log_err();
@@ -598,7 +601,7 @@ impl ChapterDiffView {
                 .gap_1()
                 .child(
                     Label::new("INDEX · ⌥1–⌥9 JUMP · ⌥] NEXT · ⌥[ PREVIOUS")
-                        .size(LabelSize::XSmall)
+                        .size(LabelSize::Small)
                         .color(Color::Muted),
                 )
                 .child(h_flex().flex_wrap().gap_1().children(chips)),
@@ -630,11 +633,6 @@ impl ChapterDiffView {
             self.finding_threads().filter(|thread| thread.read(cx).finding().is_some()).collect();
         let ticked = threads.iter().filter(|thread| thread.read(cx).in_draft()).count();
         Some((threads.len(), ticked))
-    }
-
-    /// Whether gate 2 is answered, and how.
-    pub(crate) fn findings_sent(&self) -> Option<bool> {
-        self.findings.as_ref()?.sent
     }
 
     /// Ticks every finding of Medium or higher that is not ticked yet.
@@ -827,7 +825,7 @@ impl ChapterDiffView {
                             .overflow_y_scroll()
                             .child(
                                 Label::new("REVIEW BODY AND COMMENTS NOT ON A DIFF LINE")
-                                    .size(LabelSize::XSmall)
+                                    .size(LabelSize::Small)
                                     .color(Color::Muted),
                             )
                             .children(findings.general.iter().cloned()),
@@ -916,7 +914,7 @@ impl ChapterDiffView {
                                     self.intro.index + 1,
                                     self.intro.count
                                 ))
-                                .size(LabelSize::XSmall)
+                                .size(LabelSize::Small)
                                 .color(Color::Muted),
                             )
                             .child(

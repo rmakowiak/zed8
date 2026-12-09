@@ -72,15 +72,37 @@ pub fn manual_cases(results: &ManualTestResults, results_dir: &Path, copies: &Pa
             } else {
                 Vec::new()
             };
-            ManualCase {
-                id: case.id.clone(),
-                title: format!("{} · {}", case.id, case.title),
-                include: case.include,
-                posted: !case.posted_at.is_empty(),
-                body: case_body(case),
-                attachments,
-            }
+            manual_case(case, attachments)
         })
+        .collect()
+}
+
+fn manual_case(case: &crate::manual_test_view::TestCase, attachments: Vec<PathBuf>) -> ManualCase {
+    ManualCase {
+        id: case.id.clone(),
+        title: format!("{} · {}", case.id, case.title),
+        status: case.status.clone(),
+        include: case.include,
+        posted: !case.posted_at.is_empty(),
+        body: case_body(case),
+        attachments,
+    }
+}
+
+/// The ids of the cases that a sent round already took as they are now.
+/// They wait on nobody, and they stay out of the next draft. Your edit of
+/// the item in the open draft is new input, so that case still waits.
+pub fn sent_manual_cases(results: &ManualTestResults, rounds: &[Round]) -> Vec<String> {
+    let draft = rounds.last().filter(|round| round.is_open());
+    results
+        .cases
+        .iter()
+        .filter(|case| {
+            let key = format!("manual:{}", case.id);
+            let edited_in_draft = draft.is_some_and(|round| round.items.iter().any(|item| item.edited && item.key == key));
+            !edited_in_draft && review_round::manual_case_sent(rounds, &manual_case(case, Vec::new()))
+        })
+        .map(|case| case.id.clone())
         .collect()
 }
 

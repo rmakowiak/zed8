@@ -44,6 +44,16 @@ impl ReviewControls {
         self
     }
 
+    /// The status of a gate, in the same words for every gate: `None` while
+    /// it waits, `Some(approved)` after your answer went to Claude.
+    pub fn gate_status(self, answered: Option<bool>) -> Self {
+        match answered {
+            None => self.status("Waits on you", Color::Warning),
+            Some(true) => self.status("Approved", Color::Success),
+            Some(false) => self.status("Sent", Color::Accent),
+        }
+    }
+
     /// Without a handler, the button shows disabled.
     pub fn on_send(mut self, handler: Option<impl Fn(&ClickEvent, &mut Window, &mut App) + 'static>) -> Self {
         self.send = handler.map(|handler| Box::new(handler) as Handler);
@@ -97,6 +107,8 @@ impl RenderOnce for ReviewControls {
         h_flex()
             .w_full()
             .gap_2()
+            // A narrow panel moves the buttons to the next line.
+            .when(self.in_card, |row| row.flex_wrap())
             .when(!self.in_card, |bar| {
                 bar.px_3()
                     .py_2()

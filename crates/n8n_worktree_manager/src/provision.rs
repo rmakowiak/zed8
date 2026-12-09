@@ -124,7 +124,7 @@ impl Manager {
         if meta.queue {
             command = command.args(["--profile", "queue"]);
         }
-        self.run(
+        self.run_docker(
             &command
                 .args(["up", "-d"])
                 .cwd(self.worktree_dir(&meta.name)),

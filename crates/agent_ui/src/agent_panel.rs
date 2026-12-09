@@ -101,7 +101,7 @@ use workspace::{
     CollaboratorId, DraggedSelection, DraggedTab, MultiWorkspace, PathList, SerializedPathList,
     ToggleWorkspaceSidebar, ToggleZoom, ToolbarItemView, Workspace, WorkspaceId,
     dock::{DockPosition, Panel, PanelEvent},
-    item::{ItemEvent, ItemHandle},
+    item::{ItemEvent, ItemHandle, TabContentParams},
 };
 
 const AGENT_PANEL_KEY: &str = "agent_panel";
@@ -367,7 +367,8 @@ struct SerializedActiveThread {
 
 pub fn init(cx: &mut App) {
     cx.observe_new(
-        |workspace: &mut Workspace, _window, _cx: &mut Context<Workspace>| {
+        |workspace: &mut Workspace, _window, cx: &mut Context<Workspace>| {
+            workspace.set_stackable_panel(AGENT_PANEL_KEY, cx);
             workspace
                 .register_action(|workspace, _: &NewThread, window, cx| {
                     if let Some(panel) = workspace.panel::<AgentPanel>(cx) {
@@ -3808,6 +3809,90 @@ impl AgentPanel {
         }
     }
 
+    fn toggle_stacked_with_editor(
+        &mut self,
+        _: &ToggleZoom,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.zoomed {
+            cx.emit(PanelEvent::ZoomOut);
+            return;
+        }
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        // The workspace opens or closes this panel's dock, which updates this
+        // panel, so the toggle must run after the current update.
+        window.defer(cx, move |window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.toggle_panel_stacked_with_center(window, cx);
+            });
+        });
+    }
+
+    fn render_center_tabs(
+        &self,
+        pane: &Entity<workspace::Pane>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let items = pane
+            .read(cx)
+            .items()
+            .map(|item| item.boxed_clone())
+            .collect::<Vec<_>>();
+        if items.is_empty() {
+            return None;
+        }
+        let border_color = cx.theme().colors().border;
+        let hover_background = cx.theme().colors().ghost_element_hover;
+        Some(
+            h_flex()
+                .id("agent-panel-center-tabs")
+                .h_full()
+                .flex_1()
+                .min_w_0()
+                .overflow_x_scroll()
+                .children(items.into_iter().enumerate().map(|(index, item)| {
+                    let content = item.tab_content(
+                        TabContentParams {
+                            detail: Some(0),
+                            selected: false,
+                            preview: false,
+                            deemphasized: true,
+                            max_title_len: None,
+                            truncate_title_middle: false,
+                        },
+                        window,
+                        cx,
+                    );
+                    let pane = pane.clone();
+                    h_flex()
+                        .id(("agent-panel-center-tab", index))
+                        .h_full()
+                        .flex_none()
+                        .gap_1()
+                        .px_2()
+                        .border_l_1()
+                        .border_color(border_color)
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(hover_background))
+                        .children(
+                            item.tab_icon(window, cx)
+                                .map(|icon| icon.size(IconSize::Small).color(Color::Muted)),
+                        )
+                        .child(content)
+                        .on_click(move |_, window, cx| {
+                            pane.update(cx, |pane, cx| {
+                                pane.activate_item(index, true, true, window, cx);
+                            });
+                        })
+                }))
+                .into_any_element(),
+        )
+    }
+
     pub(crate) fn open_configuration(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.dispatch_action(
             Box::new(zed_actions::OpenSettingsPage {
@@ -5137,6 +5222,18 @@ impl Panel for AgentPanel {
         }
     }
 
+    fn stacked_tab_label(&self, cx: &App) -> Option<SharedString> {
+        Some(match self.visible_surface() {
+            VisibleSurface::AgentThread(conversation_view) => conversation_view.read(cx).title(cx),
+            VisibleSurface::Terminal(_) => self
+                .active_terminal_id()
+                .and_then(|terminal_id| self.terminals.get(&terminal_id))
+                .map(|terminal| terminal.title(cx))
+                .unwrap_or_else(|| "Terminal".into()),
+            VisibleSurface::Uninitialized => "Agent".into(),
+        })
+    }
+
     fn position(&self, _window: &Window, cx: &App) -> DockPosition {
         agent_panel_dock_position(cx)
     }
@@ -6237,17 +6334,34 @@ impl AgentPanel {
         };
 
         let is_full_screen = self.is_zoomed(window, cx);
+        let (is_stacked, stacked_center_pane) = self
+            .workspace
+            .upgrade()
+            .map(|workspace| {
+                let workspace = workspace.read(cx);
+                (
+                    workspace.is_panel_stacked_with_center(),
+                    workspace.stacked_center_pane(),
+                )
+            })
+            .unwrap_or_default();
+        let center_tabs = stacked_center_pane
+            .filter(|_| !is_full_screen)
+            .and_then(|pane| self.render_center_tabs(&pane, window, cx));
+        let has_center_tabs = center_tabs.is_some();
         let (icon_name, tooltip_text) = if is_full_screen {
             (IconName::Minimize, "Disable Full Screen")
+        } else if is_stacked {
+            (IconName::Split, "Show Beside Editor")
         } else {
-            (IconName::Maximize, "Enable Full Screen")
+            (IconName::Maximize, "Share Space With Editor")
         };
         let full_screen_button = IconButton::new("toggle-full-screen", icon_name)
             .icon_size(IconSize::Small)
             .toggle_state(is_full_screen)
             .tooltip(move |_, cx| Tooltip::for_action(tooltip_text, &ToggleZoom, cx))
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.toggle_zoom(&ToggleZoom, window, cx);
+                this.toggle_stacked_with_editor(&ToggleZoom, window, cx);
             }));
 
         let max_content_width = AgentSettings::get_global(cx).max_content_width;
@@ -6300,7 +6414,13 @@ impl AgentPanel {
                     h_flex()
                         .relative()
                         .h_full()
-                        .flex_1()
+                        .map(|this| {
+                            if has_center_tabs {
+                                this.flex_none().w(rems(18.))
+                            } else {
+                                this.flex_1()
+                            }
+                        })
                         .min_w_0()
                         .overflow_hidden()
                         .gap(DynamicSpacing::Base04.rems(cx))
@@ -6311,6 +6431,7 @@ impl AgentPanel {
                             None => self.render_title_view(window, cx),
                         }),
                 )
+                .children(center_tabs)
                 .child(
                     h_flex()
                         .px_1()
@@ -6722,7 +6843,7 @@ impl Render for AgentPanel {
             .on_action(cx.listener(Self::increase_font_size))
             .on_action(cx.listener(Self::decrease_font_size))
             .on_action(cx.listener(Self::reset_font_size))
-            .on_action(cx.listener(Self::toggle_zoom))
+            .on_action(cx.listener(Self::toggle_stacked_with_editor))
             .on_action(cx.listener(Self::toggle_terminal_thread_search))
             .on_action(cx.listener(|this, _: &ReauthenticateAgent, window, cx| {
                 if let Some(conversation_view) = this.active_conversation_view() {

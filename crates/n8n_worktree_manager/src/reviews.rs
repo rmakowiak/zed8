@@ -494,6 +494,56 @@ impl Linear {
     }
 }
 
+/// The title to show for each worktree, by worktree name: the title of its
+/// Linear issue, else the title of the PR on its branch.
+pub fn worktree_titles(
+    worktrees: &[Meta],
+    issues: &[IssueSummary],
+    prs: &[ReviewPr],
+) -> BTreeMap<String, String> {
+    worktrees
+        .iter()
+        .filter_map(|worktree| {
+            let issue_title = worktree
+                .issue
+                .clone()
+                .or_else(|| issue_key_from_branch(&worktree.branch))
+                .and_then(|key| issues.iter().find(|issue| issue.identifier == key))
+                .map(|issue| issue.title.clone());
+            let pr_title = || {
+                prs.iter()
+                    .find(|pr| {
+                        pr.head_ref == worktree.branch
+                            || worktree.name == format!("pr-{}", pr.number)
+                    })
+                    .map(|pr| display_title(&pr.title))
+            };
+            let title = issue_title.or_else(pr_title)?;
+            Some((worktree.name.clone(), title))
+        })
+        .collect()
+}
+
+/// `worktree_titles` from the worktrees on disk and the Linear and review
+/// caches, by worktree folder.
+pub fn load_worktree_titles(settings: &crate::settings::Settings) -> Vec<(PathBuf, String)> {
+    let worktrees = crate::store::Store::new(settings.wt_home.clone())
+        .list()
+        .unwrap_or_default();
+    let mut issues = crate::linear::read_cache(&settings.wt_home);
+    let prs = match read_cache(&settings.wt_home) {
+        Some(cache) => {
+            issues.extend(cache.issues);
+            cache.prs
+        }
+        None => Vec::new(),
+    };
+    worktree_titles(&worktrees, &issues, &prs)
+        .into_iter()
+        .map(|(name, title)| (settings.worktree_dir(&name), title))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -547,6 +597,32 @@ mod tests {
 
     fn ids(rows: &[ReviewRow]) -> Vec<&str> {
         rows.iter().map(|row| row.id.as_str()).collect()
+    }
+
+    #[test]
+    fn a_worktree_shows_its_issue_title_then_its_pr_title() {
+        let mut keyed = meta("context-430", "roman/some-branch");
+        keyed.issue = Some("CONTEXT-430".to_string());
+        let worktrees = [
+            keyed,
+            meta("ado-12", "roman/ado-12-faster-list"),
+            meta("pr-44017", "alex/unrelated"),
+            meta("review-head", "alex/branch-43846"),
+            meta("scratch", "roman/scratch"),
+        ];
+        let issues = [issue("CONTEXT-430"), issue("ADO-12")];
+        let mut first = pr(44017);
+        first.title = "fix(core): Stop the crash (no-changelog)".to_string();
+        let titles = worktree_titles(&worktrees, &issues, &[first, pr(43846)]);
+        assert_eq!(
+            titles,
+            BTreeMap::from([
+                ("ado-12".to_string(), "Issue ADO-12".to_string()),
+                ("context-430".to_string(), "Issue CONTEXT-430".to_string()),
+                ("pr-44017".to_string(), "Stop the crash".to_string()),
+                ("review-head".to_string(), "PR 43846".to_string()),
+            ])
+        );
     }
 
     #[test]

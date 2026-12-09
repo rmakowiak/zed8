@@ -50,6 +50,16 @@ enum Commands {
         #[arg(long)]
         all: bool,
     },
+    /// What runs for every worktree: containers, n8n processes, and their
+    /// health.
+    Health(JsonFlag),
+    /// Stop the dev servers and containers of the worktrees with no Claude
+    /// Code activity for 30 minutes. The data of the containers stays.
+    IdleStop {
+        /// Only list what would stop.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Focus the Zed window of the worktree, or open a new window.
     Open { name: String },
     /// Tear down the worktrees whose PR is merged. Skips a worktree with
@@ -478,6 +488,76 @@ fn run(manager: &Manager, command: Commands) -> Result<()> {
             }
             Ok(())
         }
+        Commands::Health(flag) => {
+            let health = manager.health()?;
+            if flag.json {
+                return print_json(&json!({ "schema_version": SCHEMA_VERSION, "health": health }));
+            }
+            if let Some(error) = &health.docker_error {
+                eprintln!("Docker did not answer: {error}");
+            }
+            let print_service = |service: &n8n_worktree_manager::health::ServiceHealth| {
+                let port = service
+                    .port
+                    .map(|port| format!(":{port}"))
+                    .unwrap_or_default();
+                println!(
+                    "  {:<20} {:<10} {:<8} {}",
+                    service.name,
+                    service.state.label(),
+                    port,
+                    service.detail
+                );
+            };
+            for worktree in &health.worktrees {
+                println!(
+                    "{} [{}] {}",
+                    worktree.name,
+                    worktree.state.label(),
+                    worktree.summary
+                );
+                worktree.services.iter().for_each(print_service);
+            }
+            println!("shared");
+            health.shared.iter().for_each(print_service);
+            for group in &health.other {
+                let project = if group.project.is_empty() {
+                    "no compose project"
+                } else {
+                    &group.project
+                };
+                println!("other: {project}");
+                group.services.iter().for_each(print_service);
+            }
+            Ok(())
+        }
+        Commands::IdleStop { dry_run } => {
+            let claude_dir = PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".claude");
+            let now = std::time::SystemTime::now();
+            let idle = manager.idle_worktrees(now, &Default::default(), &claude_dir)?;
+            let mut failed = 0;
+            for worktree in idle.iter().filter(|worktree| worktree.runs_something()) {
+                let since = worktree
+                    .last_activity
+                    .and_then(|last| now.duration_since(last).ok())
+                    .map(|elapsed| format!("idle {} min", elapsed.as_secs() / 60))
+                    .unwrap_or_else(|| "no Claude activity".to_string());
+                let containers = if worktree.containers { ", containers" } else { "" };
+                println!(
+                    "{} ({since}): {} dev server processes{containers}",
+                    worktree.name,
+                    worktree.processes.len()
+                );
+                if !dry_run && let Err(error) = manager.stop_idle(worktree) {
+                    eprintln!("  stop failed: {error:#}");
+                    failed += 1;
+                }
+            }
+            if failed > 0 {
+                bail!("{failed} stop(s) failed");
+            }
+            Ok(())
+        }
         Commands::Open { name } => open(manager, &name),
         Commands::Teardown {
             name,
@@ -675,7 +755,7 @@ fn telemetry_tail(manager: &Manager, name: Option<String>) -> Result<()> {
     ]);
     if let Some(name) = name {
         let meta = manager.show(&name)?;
-        let compose = &manager.settings().compose_command;
+        let compose = manager.compose_command();
         let (program, compose_args) = compose
             .split_first()
             .context("no compose command in the settings")?;

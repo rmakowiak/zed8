@@ -447,10 +447,12 @@ fn main() {
             .spawn(async {
                 #[cfg(unix)]
                 util::load_login_shell_environment().await.log_err();
+                util::mark_shell_env_loaded();
                 shell_env_loaded_tx.send(()).ok();
             })
             .detach();
     } else {
+        util::mark_shell_env_loaded();
         drop(shell_env_loaded_tx)
     }
 

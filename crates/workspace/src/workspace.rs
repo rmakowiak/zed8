@@ -1645,6 +1645,13 @@ struct DispatchingKeystrokes {
     task: Option<Shared<Task<()>>>,
 }
 
+const STACK_PANEL_WITH_CENTER_KEY: &str = "zed8_stack_panel_with_center";
+
+pub struct StackedPanelTab {
+    pub label: SharedString,
+    pub icon: Option<IconName>,
+}
+
 /// Collects everything project-related for a certain window opened.
 /// In some way, is a counterpart of a window, as the [`WindowHandle`] could be downcast into `Workspace`.
 ///
@@ -1657,6 +1664,8 @@ pub struct Workspace {
     zoomed: Option<AnyWeakView>,
     previous_dock_drag_coordinates: Option<Point<Pixels>>,
     zoomed_position: Option<DockPosition>,
+    stackable_panel_key: Option<&'static str>,
+    stack_panel_with_center: bool,
     maximized_pane: Option<WeakEntity<Pane>>,
     center: PaneGroup,
     left_dock: Entity<Dock>,
@@ -2165,6 +2174,8 @@ impl Workspace {
             weak_self: weak_handle.clone(),
             zoomed: None,
             zoomed_position: None,
+            stackable_panel_key: None,
+            stack_panel_with_center: false,
             maximized_pane: None,
             previous_dock_drag_coordinates: None,
             center,
@@ -2716,6 +2727,169 @@ impl Workspace {
             DockPosition::Left => &self.left_dock,
             DockPosition::Bottom => &self.bottom_dock,
             DockPosition::Right => &self.right_dock,
+        }
+    }
+
+    /// Registers the panel that can share the center area with the panes.
+    /// While the mode is on, the open panel covers the center panes, and a
+    /// focused center pane closes the panel's dock, so only one of the two
+    /// is visible.
+    pub fn set_stackable_panel(&mut self, panel_key: &'static str, cx: &mut Context<Self>) {
+        self.stackable_panel_key = Some(panel_key);
+        // Tests of other features expect the panel beside the center panes.
+        self.stack_panel_with_center = !cfg!(any(test, feature = "test-support"))
+            && db::kvp::KeyValueStore::global(cx)
+                .read_kvp(STACK_PANEL_WITH_CENTER_KEY)
+                .log_err()
+                .flatten()
+                .is_none_or(|value| value == "true");
+        cx.notify();
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_panel_stacked_with_center(&mut self, stacked: bool, cx: &mut Context<Self>) {
+        self.stack_panel_with_center = stacked;
+        cx.notify();
+    }
+
+    pub fn has_stackable_panel(&self) -> bool {
+        self.stackable_panel_key.is_some()
+    }
+
+    pub fn is_panel_stacked_with_center(&self) -> bool {
+        self.stackable_panel_key.is_some() && self.stack_panel_with_center
+    }
+
+    fn stackable_panel_dock(&self, cx: &App) -> Option<Entity<Dock>> {
+        let panel_key = self.stackable_panel_key?;
+        [&self.left_dock, &self.right_dock]
+            .into_iter()
+            .find(|dock| dock.read(cx).panel_index_for_key(panel_key).is_some())
+            .cloned()
+    }
+
+    fn stacked_dock_position(&self, cx: &App) -> Option<DockPosition> {
+        if !self.stack_panel_with_center {
+            return None;
+        }
+        let panel_key = self.stackable_panel_key?;
+        [&self.left_dock, &self.right_dock]
+            .into_iter()
+            .find_map(|dock| {
+                let dock = dock.read(cx);
+                let panel = dock.visible_panel()?;
+                (panel.panel_key() == panel_key && self.zoomed_position != Some(dock.position()))
+                    .then(|| dock.position())
+            })
+    }
+
+    /// The tab that stands for the stacked panel in the center tab bar.
+    pub fn stacked_panel_tab(
+        &self,
+        pane: &Entity<Pane>,
+        window: &Window,
+        cx: &App,
+    ) -> Option<StackedPanelTab> {
+        if !self.stack_panel_with_center || self.center.first_pane() != *pane {
+            return None;
+        }
+        let panel_key = self.stackable_panel_key?;
+        let dock = self.stackable_panel_dock(cx)?;
+        let panel = dock.read(cx).panel_for_key(panel_key)?.clone();
+        Some(StackedPanelTab {
+            label: panel.stacked_tab_label(cx)?,
+            icon: panel.icon(window, cx),
+        })
+    }
+
+    /// The center pane whose tabs the stacked panel shows in its toolbar.
+    pub fn stacked_center_pane(&self) -> Option<Entity<Pane>> {
+        if !self.is_panel_stacked_with_center() {
+            return None;
+        }
+        self.last_active_center_pane
+            .as_ref()
+            .and_then(|pane| pane.upgrade())
+            .filter(|pane| self.panes.contains(pane))
+            .or_else(|| self.panes.first().cloned())
+    }
+
+    pub fn show_stacked_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel_key) = self.stackable_panel_key else {
+            return;
+        };
+        let Some(dock) = self.stackable_panel_dock(cx) else {
+            return;
+        };
+        dock.update(cx, |dock, cx| {
+            if let Some(panel_index) = dock.panel_index_for_key(panel_key) {
+                dock.activate_panel(panel_index, window, cx);
+            }
+            dock.set_open(true, window, cx);
+            if let Some(panel) = dock.active_panel() {
+                panel.activation_focus_handle(cx).focus(window, cx);
+            }
+        });
+        self.serialize_workspace(window, cx);
+        cx.notify();
+    }
+
+    /// Switches between one-at-a-time and side-by-side for the stackable
+    /// panel and the center panes. Returns false if no panel is registered.
+    pub fn toggle_panel_stacked_with_center(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(panel_key) = self.stackable_panel_key else {
+            return false;
+        };
+        let Some(dock) = self.stackable_panel_dock(cx) else {
+            return false;
+        };
+        self.stack_panel_with_center = !self.stack_panel_with_center;
+        if self.stack_panel_with_center {
+            let panel_is_visible_without_focus =
+                dock.read(cx).visible_panel().is_some_and(|panel| {
+                    panel.panel_key() == panel_key
+                        && !panel.panel_focus_handle(cx).contains_focused(window, cx)
+                });
+            if panel_is_visible_without_focus {
+                dock.update(cx, |dock, cx| dock.set_open(false, window, cx));
+            }
+        } else {
+            dock.update(cx, |dock, cx| {
+                if let Some(panel_index) = dock.panel_index_for_key(panel_key) {
+                    dock.activate_panel(panel_index, window, cx);
+                }
+                dock.set_open(true, window, cx);
+            });
+        }
+
+        let kvp = db::kvp::KeyValueStore::global(cx);
+        let value = self.stack_panel_with_center.to_string();
+        cx.background_spawn(async move {
+            kvp.write_kvp(STACK_PANEL_WITH_CENTER_KEY.to_string(), value)
+                .await
+                .log_err();
+        })
+        .detach();
+
+        self.serialize_workspace(window, cx);
+        cx.notify();
+        true
+    }
+
+    fn hide_stacked_panel_for_center(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(position) = self.stacked_dock_position(cx) else {
+            return;
+        };
+        let dock = self.dock_at_position(position).clone();
+        let panel_has_focus = dock.read(cx).active_panel().is_some_and(|panel| {
+            panel.panel_focus_handle(cx).contains_focused(window, cx)
+        });
+        if !panel_has_focus {
+            dock.update(cx, |dock, cx| dock.set_open(false, window, cx));
         }
     }
 
@@ -6335,6 +6509,10 @@ impl Workspace {
             }
         }
 
+        if self.panes.contains(&pane) {
+            self.hide_stacked_panel_for_center(window, cx);
+        }
+
         self.dismiss_zoomed_items_to_reveal(dock_to_preserve, window, cx);
         if pane.read(cx).is_zoomed() {
             self.zoomed = Some(pane.downgrade().into());
@@ -6478,6 +6656,15 @@ impl Workspace {
                 cx.emit(Event::ItemRemoved {
                     item_id: item.item_id(),
                 });
+                if self.is_panel_stacked_with_center()
+                    && self.panes.contains(pane)
+                    && self
+                        .panes
+                        .iter()
+                        .all(|pane| pane.read(cx).items_len() == 0)
+                {
+                    self.show_stacked_panel(window, cx);
+                }
             }
             pane::Event::Focus => {
                 window.invalidate_character_coordinates();
@@ -8987,7 +9174,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Stateful<Div>> {
-        if self.zoomed_position == Some(position) {
+        if self.zoomed_position == Some(position) || self.stacked_dock_position(cx) == Some(position)
+        {
             return None;
         }
 
@@ -9231,6 +9419,7 @@ impl Workspace {
                 this.track_focus(&self.region_focus_handles.editor)
             })
             .size_full()
+            .relative()
             .child(self.center.render(
                 self.zoomed.as_ref(),
                 self.maximized_pane.as_ref(),
@@ -9238,6 +9427,15 @@ impl Workspace {
                 window,
                 cx,
             ))
+            .children(self.stacked_dock_position(cx).map(|position| {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .overflow_hidden()
+                    .occlude()
+                    .child(self.dock_at_position(position).clone())
+            }))
     }
 
     pub fn for_window(window: &Window, cx: &App) -> Option<Entity<Workspace>> {
@@ -16146,6 +16344,186 @@ mod tests {
             (None, None),
             "a zoomed dock should not receive centered layout padding"
         );
+    }
+
+    #[gpui::test]
+    async fn test_stacked_panel_swaps_with_center(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, None, cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+
+        add_an_item_to_active_pane(cx, &workspace, 1);
+        workspace.update_in(cx, |workspace, window, cx| {
+            let panel = cx.new(|cx| TestPanel::new(DockPosition::Left, 100, cx));
+            workspace.add_panel(panel, window, cx);
+            workspace.set_stackable_panel(TestPanel::panel_key(), cx);
+            workspace.set_panel_stacked_with_center(true, cx);
+            workspace.show_stacked_panel(window, cx);
+        });
+        cx.run_until_parked();
+
+        workspace.read_with(cx, |workspace, cx| {
+            assert!(workspace.left_dock().read(cx).is_open());
+            assert_eq!(
+                workspace.stacked_dock_position(cx),
+                Some(DockPosition::Left),
+                "the open panel should cover the center panes"
+            );
+        });
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.focus_center_pane(window, cx);
+        });
+        cx.run_until_parked();
+
+        workspace.read_with(cx, |workspace, cx| {
+            assert!(
+                !workspace.left_dock().read(cx).is_open(),
+                "focusing the center should hide the stacked panel"
+            );
+            assert_eq!(workspace.stacked_dock_position(cx), None);
+        });
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            assert!(workspace.toggle_panel_stacked_with_center(window, cx));
+        });
+        cx.run_until_parked();
+
+        workspace.read_with(cx, |workspace, cx| {
+            assert!(!workspace.is_panel_stacked_with_center());
+            assert!(
+                workspace.left_dock().read(cx).is_open(),
+                "leaving the stacked mode should show the panel beside the center"
+            );
+            assert_eq!(workspace.stacked_dock_position(cx), None);
+        });
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.focus_center_pane(window, cx);
+        });
+        cx.run_until_parked();
+
+        workspace.read_with(cx, |workspace, cx| {
+            assert!(
+                workspace.left_dock().read(cx).is_open(),
+                "side by side, focusing the center should keep the panel open"
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn test_stacked_panel_hides_when_item_opens_from_panel(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, None, cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+
+        let first_item = add_an_item_to_active_pane(cx, &workspace, 1);
+        workspace.update_in(cx, |workspace, window, cx| {
+            let panel = cx.new(|cx| TestPanel::new(DockPosition::Left, 100, cx));
+            workspace.add_panel(panel, window, cx);
+            workspace.set_stackable_panel(TestPanel::panel_key(), cx);
+            workspace.set_panel_stacked_with_center(true, cx);
+            workspace.show_stacked_panel(window, cx);
+        });
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(workspace.stacked_dock_position(cx), Some(DockPosition::Left));
+        });
+
+        let second_item = cx.new(|cx| {
+            TestItem::new(cx).with_project_items(&[TestProjectItem::new(2, "item2.txt", cx)])
+        });
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.add_item_to_active_pane(Box::new(second_item), None, true, window, cx);
+        });
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(
+                workspace.stacked_dock_position(cx),
+                None,
+                "a newly opened item should replace the stacked panel"
+            );
+        });
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.show_stacked_panel(window, cx);
+            window.blur(cx);
+        });
+        cx.run_until_parked();
+        let third_item = cx.new(|cx| {
+            TestItem::new(cx).with_project_items(&[TestProjectItem::new(3, "item3.txt", cx)])
+        });
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.add_item_to_active_pane(Box::new(third_item), None, false, window, cx);
+        });
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(
+                workspace.stacked_dock_position(cx),
+                None,
+                "an item that opens without focus, for example from the project panel, \
+                 should replace the stacked panel"
+            );
+        });
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.show_stacked_panel(window, cx);
+        });
+        cx.run_until_parked();
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.activate_item(&first_item, true, true, window, cx);
+        });
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(
+                workspace.stacked_dock_position(cx),
+                None,
+                "an item that opens again should replace the stacked panel"
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn test_stacked_panel_shows_when_last_center_item_closes(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, None, cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+
+        add_an_item_to_active_pane(cx, &workspace, 1);
+        workspace.update_in(cx, |workspace, window, cx| {
+            let panel = cx.new(|cx| TestPanel::new(DockPosition::Left, 100, cx));
+            workspace.add_panel(panel, window, cx);
+            workspace.set_stackable_panel(TestPanel::panel_key(), cx);
+            workspace.set_panel_stacked_with_center(true, cx);
+            workspace.focus_center_pane(window, cx);
+        });
+        cx.run_until_parked();
+
+        workspace.read_with(cx, |workspace, cx| {
+            assert!(!workspace.left_dock().read(cx).is_open());
+        });
+
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        pane.update_in(cx, |pane, window, cx| {
+            pane.close_active_item(&Default::default(), window, cx)
+        })
+        .await
+        .unwrap();
+        cx.run_until_parked();
+
+        workspace.read_with(cx, |workspace, cx| {
+            assert_eq!(
+                workspace.stacked_dock_position(cx),
+                Some(DockPosition::Left),
+                "an empty center should give its place to the stacked panel"
+            );
+        });
     }
 
     fn zoomed_padding_bounds(

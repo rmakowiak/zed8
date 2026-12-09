@@ -54,9 +54,16 @@ const SAVED_FINDINGS: i32 = -1;
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// How long a new thread may take before Claude runs in it.
 const CLAUDE_START_TIME: Duration = Duration::from_secs(20);
+/// The `target` of the `GateResult` of the agent review's gate 2.
+const FINDINGS_TARGET: &str = "agent-review-findings";
+
+/// An answer that went to Claude at a gate: Approve or Send feedback.
 #[derive(Clone)]
-struct SpecResult {
+struct GateResult {
+    /// The file of a spec, or `FINDINGS_TARGET`.
     target: String,
+    /// The name in the card, such as `charter.md`.
+    name: String,
     /// The session that got the answer. It finds the Claude thread.
     session: Session,
     approved: bool,
@@ -158,8 +165,8 @@ pub struct ReviewPanel {
     collapsed_cards: HashSet<ReviewAction>,
     /// Unsent inline comments in the open chapter tab.
     comment_count: usize,
-    /// Specs that went back to Claude, until their next round opens.
-    spec_results: Vec<SpecResult>,
+    /// Gates that went back to Claude, until their next round opens.
+    gate_results: Vec<GateResult>,
     /// Code review feedback sent from Zed, until the next session starts.
     code_sent: Option<CodeSent>,
     /// The review session picked in the panel, by pid. Without a pick, or
@@ -188,6 +195,8 @@ pub struct ReviewPanel {
     agent_files: Option<AgentFiles>,
     /// Loads `agent_files` for the session with this pid.
     _agent_files_load: Option<(i32, Task<()>)>,
+    /// Approve of gate 2 from the card, for the session with this pid.
+    _findings_approve: Option<(i32, Task<()>)>,
     /// The review draft: composer, Verify and the header tools.
     draft: draft::DraftUi,
     _poll: Task<()>,
@@ -298,7 +307,7 @@ impl ReviewPanel {
             collapsed_cards: HashSet::default(),
             comment_count: 0,
             overviews: HashMap::default(),
-            spec_results: Vec::new(),
+            gate_results: Vec::new(),
             code_sent: None,
             chosen_session: None,
             chosen_thread: None,
@@ -311,6 +320,7 @@ impl ReviewPanel {
             _results_subscription: None,
             agent_files: None,
             _agent_files_load: None,
+            _findings_approve: None,
             draft: Default::default(),
             pending_open: None,
             _poll: poll,
@@ -520,19 +530,108 @@ impl ReviewPanel {
         let Some(view) = opened else {
             return;
         };
-        self.spec_results.retain(|result| result.target != target);
+        self.gate_results.retain(|result| result.target != target);
         self._spec_subscriptions.push(cx.subscribe(&view, move |this, _, event, cx| {
             let SpecViewEvent::Finished { approved } = event;
-            this.spec_results.retain(|result| result.target != target);
-            this.spec_results.push(SpecResult {
-                target: target.clone(),
-                session: session.clone(),
-                approved: *approved,
-                at: chrono::Local::now().format("%H:%M").to_string(),
-            });
-            cx.notify();
+            let name = Path::new(&target).file_name().and_then(|name| name.to_str()).unwrap_or("spec").to_string();
+            this.record_gate_result(target.clone(), name, session.clone(), *approved, cx);
         }));
         cx.notify();
+    }
+
+    /// Approve on the card for a spec whose tab is not open: the tab opens
+    /// and approves, so the drafts on disk go with the approval.
+    fn approve_unopened_spec(&mut self, spec: Session, window: &mut Window, cx: &mut Context<Self>) {
+        let pid = spec.pid;
+        self.open_spec(spec, false, window, cx);
+        let view = self.workspace.upgrade().and_then(|workspace| {
+            workspace.read(cx).items_of_type::<SpecReviewView>(cx).find(|view| view.read(cx).session_pid() == pid)
+        });
+        if let Some(view) = view {
+            view.update(cx, |view, cx| view.approve_when_loaded(cx));
+        }
+    }
+
+    /// Your answer at a gate, for the card. It replaces the earlier answer
+    /// for the same target.
+    fn record_gate_result(
+        &mut self,
+        target: String,
+        name: String,
+        session: Session,
+        approved: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.gate_results.retain(|result| result.target != target);
+        self.gate_results.push(GateResult {
+            target,
+            name,
+            session,
+            approved,
+            at: chrono::Local::now().format("%H:%M").to_string(),
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn record_findings_result(&mut self, session: Session, approved: bool, cx: &mut Context<Self>) {
+        self.record_gate_result(FINDINGS_TARGET.to_string(), "Findings".to_string(), session, approved, cx);
+    }
+
+    /// Approve of gate 2 on the card. The open findings tab sends, so your
+    /// edits go with it. Without the tab, the findings go back as the
+    /// session has them.
+    fn approve_findings(&mut self, session: Session, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = self.findings_view(&session, cx) {
+            view.update(cx, |view, cx| view.send_findings(true, window, cx));
+            return;
+        }
+        let Some(root) = self.state.roots.first().cloned() else {
+            return;
+        };
+        let base = self.findings_base();
+        let http = self.http.clone();
+        let pid = session.pid;
+        let task = cx.spawn(async move |this, cx| {
+            let result = async {
+                let url = format!("{}/api/external-annotations", session.url);
+                let annotations = crate::client::get_json::<AnnotationsResponse>(&http, &url).await?.annotations;
+                let worktree = root.display().to_string();
+                let files = cx
+                    .background_executor()
+                    .spawn(async move { findings::changed_files(&root, &base) })
+                    .await?;
+                let message = findings::approval(&findings::untouched_message(&annotations, &files, &worktree));
+                let body = serde_json::json!({ "approved": true, "feedback": message, "annotations": [] });
+                crate::client::send_json(&http, Method::POST, &format!("{}/api/feedback", session.url), &body).await
+            }
+            .await;
+            this.update(cx, |this, cx| {
+                this._findings_approve = None;
+                match result {
+                    Ok(()) => {
+                        this.record_findings_result(session, true, cx);
+                        this.toast("Gate 2 done. The agent review saves its findings and posts nothing.", cx);
+                    }
+                    Err(error) => this.toast(format!("Approve failed: {error:#}"), cx),
+                }
+                cx.notify();
+            })
+            .log_err();
+        });
+        self._findings_approve = Some((pid, task));
+        cx.notify();
+    }
+
+    /// One gate that waits on you in a card: its row, the Claude thread that
+    /// waits, and Send feedback and Approve. Every gate goes through here,
+    /// so the cards show them the same.
+    fn render_gate(row: impl IntoElement, thread: AnyElement, controls: ReviewControls) -> AnyElement {
+        v_flex()
+            .w_full()
+            .child(row)
+            .child(div().pl_6().child(thread))
+            .child(div().pl_6().pt_1().child(controls.in_card()))
+            .into_any_element()
     }
 
     /// Code review feedback left Zed. The panel shows it until a new session.
@@ -576,7 +675,7 @@ impl ReviewPanel {
     ) -> AnyElement {
         let Some(owner) = owner.cloned() else {
             return Label::new("Thread not open in this window")
-                .size(LabelSize::XSmall)
+                .size(LabelSize::Small)
                 .color(Color::Muted)
                 .into_any_element();
         };
@@ -591,9 +690,9 @@ impl ReviewPanel {
             .hover(move |style| style.bg(hover))
             .tooltip(Tooltip::text("Open this Claude thread"))
             .child(Icon::new(IconName::Terminal).size(IconSize::XSmall).color(Color::Muted))
-            .child(Label::new(owner.title.clone()).size(LabelSize::XSmall).color(Color::Muted).truncate())
+            .child(Label::new(owner.title.clone()).size(LabelSize::Small).color(Color::Muted).truncate())
             .when(owner.busy, |row| {
-                row.child(Label::new("working").size(LabelSize::XSmall).color(Color::Accent))
+                row.child(Label::new("working").size(LabelSize::Small).color(Color::Accent))
             })
             .on_click(cx.listener(move |this, _, window, cx| this.open_thread(&owner, window, cx)))
             .into_any_element()
@@ -603,16 +702,18 @@ impl ReviewPanel {
     /// of a visible action card shows in that card. The rest shows under
     /// "Needs you".
     fn needs_you_items(&self, cx: &mut Context<Self>) -> Vec<NeedsYou> {
-        let results: Vec<SpecResult> = self
-            .spec_results
+        let unseen = self.unseen_results();
+        let gate2 = self.findings_session(&self.claude_terminals(cx));
+        // While its gate is open, the answer shows as the status of the gate.
+        let results: Vec<GateResult> = self
+            .gate_results
             .iter()
             .filter(|result| {
                 !self.state.specs.iter().any(|spec| spec.target.as_deref() == Some(&result.target))
+                    && !(result.target == FINDINGS_TARGET && gate2.is_some())
             })
             .cloned()
             .collect();
-        let unseen = self.unseen_results();
-        let gate2 = self.findings_session(&self.claude_terminals(cx));
         if self.state.specs.is_empty() && results.is_empty() && unseen.is_none() && gate2.is_none() {
             return Vec::new();
         }
@@ -651,6 +752,7 @@ impl ReviewPanel {
                 let thread = Self::render_thread_label(("spec-thread", spec.pid as usize), owner.as_ref(), cx);
                 let pid = spec.pid;
                 let spec = spec.clone();
+                let unopened = spec.clone();
                 let row = h_flex()
                     .id(("spec", pid as usize))
                     .w_full()
@@ -665,30 +767,27 @@ impl ReviewPanel {
                         this.open_spec(spec.clone(), true, window, cx)
                     }))
                     .child(Icon::new(IconName::FileMarkdown).size(IconSize::Small).color(Color::Accent))
-                    .child(Label::new(name).size(LabelSize::Small))
+                    .child(Label::new(name))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(Label::new(dir).size(LabelSize::XSmall).color(Color::Muted).truncate_start()),
+                            .child(Label::new(dir).size(LabelSize::Small).color(Color::Muted).truncate_start()),
                     )
-                    .child(Label::new(waited).size(LabelSize::XSmall).color(Color::Warning));
-                // The spec tab opens when Claude starts the review, so its
-                // bar can repeat here.
-                let controls = spec_views
-                    .iter()
-                    .find(|view| view.read(cx).session_pid() == pid)
-                    .map(|view| view.read(cx).controls(view.downgrade()).in_card());
-                NeedsYou {
-                    action,
-                    waits: true,
-                    element: v_flex()
-                        .w_full()
-                        .child(row)
-                        .child(div().pl_6().child(thread))
-                        .children(controls.map(|controls| div().pl_6().pt_1().child(controls)))
-                        .into_any_element(),
-                }
+                    .child(Label::new(waited).size(LabelSize::Small).color(Color::Warning));
+                // The open spec tab repeats its bar here. A tab is not open
+                // for a gate of another thread, or one that waited when Zed
+                // started.
+                let controls = match spec_views.iter().find(|view| view.read(cx).session_pid() == pid) {
+                    Some(view) => view.read(cx).controls(view.downgrade()),
+                    None => SpecReviewView::unopened_controls(
+                        pid,
+                        cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.approve_unopened_spec(unopened.clone(), window, cx)
+                        }),
+                    ),
+                };
+                NeedsYou { action, waits: true, element: Self::render_gate(row, thread, controls) }
             })
             .collect();
         if let Some((total, failed)) = unseen {
@@ -705,14 +804,14 @@ impl ReviewPanel {
                     .hover(move |style| style.bg(hover))
                     .on_click(cx.listener(|this, _, window, cx| this.open_results(window, cx)))
                     .child(Icon::new(IconName::PlayFilled).size(IconSize::Small).color(Color::Accent))
-                    .child(div().flex_1().min_w_0().child(Label::new("Manual test results").size(LabelSize::Small)))
+                    .child(div().flex_1().min_w_0().child(Label::new("Manual test results").size(LabelSize::Small).truncate()))
                     .child(
                         Label::new(if failed > 0 {
                             format!("{failed} of {total} failed")
                         } else {
                             format!("{total} passed")
                         })
-                        .size(LabelSize::XSmall)
+                        .size(LabelSize::Small)
                         .color(if failed > 0 { Color::Error } else { Color::Success }),
                     )
                     .into_any_element()),
@@ -720,9 +819,40 @@ impl ReviewPanel {
         }
         if let Some(session) = gate2 {
             let waited = waited_label(&session.started_at);
-            rows.insert(
-                0,
-                NeedsYou::of(ReviewAction::AgentReview, h_flex()
+            let pid = session.pid;
+            let thread = Self::render_thread_label(("findings-thread", pid as usize), owner(&session).as_ref(), cx);
+            let answered = self
+                .gate_results
+                .iter()
+                .find(|result| result.target == FINDINGS_TARGET && result.session.pid == pid)
+                .map(|result| result.approved);
+            let approving = self._findings_approve.as_ref().is_some_and(|(approving, _)| *approving == pid);
+            let summary = match self.agent_files.as_ref().filter(|files| files.pid == pid) {
+                Some(files) => {
+                    let total = files.diffs.iter().map(|diff| diff.notes.len()).sum::<usize>() + files.general;
+                    format!("{total} finding{}", if total == 1 { "" } else { "s" })
+                }
+                None => "Loading the findings".to_string(),
+            };
+            // Feedback is your edits of the findings, and those are in the tab.
+            let send = self.findings_view(&session, cx).filter(|_| answered.is_none()).map(|view| {
+                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    view.update(cx, |view, cx| view.send_findings(false, window, cx));
+                }
+            });
+            let approve = (answered.is_none() && !approving).then(|| {
+                let session = session.clone();
+                cx.listener(move |this, _: &ClickEvent, window, cx| this.approve_findings(session.clone(), window, cx))
+            });
+            let controls = ReviewControls::new(format!("findings-{pid}"), summary)
+                .on_send(send)
+                .on_approve(approve)
+                .send_tooltip("Sends your edits and comments to the agent review. Open the findings to edit them.")
+                .approve_tooltip(
+                    "Ends gate 2. The agent review saves its findings and posts nothing: the review draft posts.",
+                )
+                .gate_status(answered);
+            let row = h_flex()
                     .id("gate2-findings")
                     .w_full()
                     .px_1()
@@ -737,14 +867,13 @@ impl ReviewPanel {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(Label::new("Agent review · review the findings").size(LabelSize::Small)),
+                            .child(Label::new("Agent review · review the findings").size(LabelSize::Small).truncate()),
                     )
-                    .child(Label::new(waited).size(LabelSize::XSmall).color(Color::Warning))
-                    .into_any_element()),
-            );
+                    .child(Label::new(waited).size(LabelSize::Small).color(Color::Warning));
+            rows.insert(0, NeedsYou::of(ReviewAction::AgentReview, Self::render_gate(row, thread, controls)));
         }
         for result in results {
-            let (name, _) = name_and_dir(&result.target);
+            let name = result.name.clone();
             let busy = owner(&result.session).is_some_and(|owner| owner.busy);
             let (mark, text, color): (AnyElement, String, Color) = if result.approved {
                 (
@@ -776,15 +905,15 @@ impl ReviewPanel {
                     .py_0p5()
                     .gap_1p5()
                     .child(mark)
-                    .child(Label::new(name).size(LabelSize::Small))
-                    .child(div().flex_1().min_w_0().child(Label::new(text).size(LabelSize::XSmall).color(color).truncate()))
+                    .child(Label::new(name))
+                    .child(div().flex_1().min_w_0().child(Label::new(text).size(LabelSize::Small).color(color).truncate()))
                     .child(
                         IconButton::new(SharedString::from(format!("dismiss-{target}")), IconName::Close)
                             .icon_size(IconSize::XSmall)
                             .icon_color(Color::Muted)
                             .tooltip(Tooltip::text("Hide"))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.spec_results.retain(|result| result.target != target);
+                                this.gate_results.retain(|result| result.target != target);
                                 cx.notify();
                             })),
                     )
@@ -829,8 +958,8 @@ impl ReviewPanel {
                 ChapterNavEvent::ToggleReviewed(chapter) => this.toggle_reviewed(*chapter, cx),
                 ChapterNavEvent::SendFeedback => window.dispatch_action(SendReviewToAgent.boxed_clone(), cx),
                 ChapterNavEvent::Approve => this.approve(window, cx),
-                // Every tab's draft events go through `watch_draft_tabs`.
-                ChapterNavEvent::Draft(_) => {}
+                // Every tab's draft and findings events go through `watch_draft_tabs`.
+                ChapterNavEvent::Draft(_) | ChapterNavEvent::FindingsSent { .. } => {}
             }),
         ];
         let panel = cx.entity();
@@ -858,6 +987,17 @@ impl ReviewPanel {
             .cloned()
     }
 
+    /// Claude asked in the thread of the action and still waits. The manual
+    /// test thread does not see a round that takes its cases to GitHub or
+    /// to the fix thread, so that send counts as your answer.
+    fn waits_in_thread(&self, action: ReviewAction) -> bool {
+        let answered_at = match action {
+            ReviewAction::ManualTest => crate::review_round::manual_cases_sent_at(&self.state.rounds),
+            _ => None,
+        };
+        self.state.progress.get(&action).is_some_and(|progress| progress.waits(answered_at))
+    }
+
     fn action_status(&self, action: ReviewAction, terminal: Option<&start::ClaudeTerminal>) -> ActionStatus {
         if self.state.actions.thread(action).is_none() {
             return ActionStatus::NotStarted;
@@ -866,7 +1006,7 @@ impl ReviewPanel {
         let owns_gate = terminal.is_some_and(|terminal| {
             self.state.specs.iter().chain(&self.state.sessions).any(|session| terminal.owns(session))
         });
-        if owns_gate || progress.is_some_and(|progress| progress.waiting) {
+        if owns_gate || self.waits_in_thread(action) {
             ActionStatus::Waiting
         } else if progress.is_some_and(|progress| progress.done) {
             ActionStatus::Done
@@ -991,7 +1131,7 @@ impl ReviewPanel {
             });
         }
         for (action, progress) in &self.state.progress {
-            if progress.waiting {
+            if self.waits_in_thread(*action) {
                 gates.push(Gate {
                     key: format!("question:{}:{}", action.key(), progress.summary.clone().unwrap_or_default()),
                     owner: self.action_terminal(*action, &terminals).and_then(|terminal| terminal.thread_id),
@@ -1090,7 +1230,7 @@ impl ReviewPanel {
             None => "Findings".to_string(),
         };
         let http = self.http.clone();
-        cx.spawn_in(window, async move |_, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let url = format!("{}/api/external-annotations", session.url);
             let annotations = crate::client::get_json::<AnnotationsResponse>(&http, &url).await?.annotations;
             let files = cx
@@ -1119,6 +1259,8 @@ impl ReviewPanel {
                 view.set_findings(Some(session), http, worktree, general, window, cx);
                 apply_findings_then(view, then, window, cx);
             })?;
+            // The poll would subscribe too late for an answer in its first seconds.
+            this.update_in(cx, |this, window, cx| this.watch_draft_tabs(window, cx))?;
             anyhow::Ok(())
         })
         .detach_and_log_err(cx);
@@ -1296,11 +1438,11 @@ impl ReviewPanel {
         }
     }
 
-    /// The Agent review card while gate 2 waits: Send feedback and Approve,
+    /// The findings in the Agent review card: how many are in the draft,
     /// then every changed file with its findings. A file opens the findings
-    /// tab at that file.
+    /// tab at that file. Send feedback and Approve of gate 2 are in the
+    /// gate of the card, from `needs_you_items`.
     fn render_agent_findings(&self, session: Option<&Session>, cx: &mut Context<Self>) -> AnyElement {
-        let view = session.and_then(|session| self.findings_view(session, cx));
         let total = self
             .agent_files
             .as_ref()
@@ -1310,18 +1452,14 @@ impl ReviewPanel {
             .open_round()
             .map(|round| round.included().filter(|item| item.key.starts_with("agent:")).count())
             .unwrap_or_default();
-        let sent = view.as_ref().and_then(|view| view.read(cx).findings_sent());
-        let (status, color) = match (session.is_some(), sent) {
-            (false, _) => ("Saved review", Color::Muted),
-            (_, Some(true)) => ("Gate 2 done", Color::Success),
-            (_, Some(false)) => ("Sent to the agent review", Color::Accent),
-            (_, None) => ("Gate 2 · waits on you", Color::Warning),
-        };
         let controls = h_flex()
             .w_full()
             .gap_2()
-            .child(Icon::new(IconName::Circle).size(IconSize::XSmall).color(color))
-            .child(Label::new(status).size(LabelSize::Small).color(color))
+            .flex_wrap()
+            .when(session.is_none(), |row| {
+                row.child(Icon::new(IconName::Circle).size(IconSize::XSmall).color(Color::Muted))
+                    .child(Label::new("Saved review").size(LabelSize::Small).color(Color::Muted))
+            })
             .child(
                 div()
                     .flex_1()
@@ -1345,7 +1483,7 @@ impl ReviewPanel {
             v_flex()
                 .w_full()
                 .gap_1()
-                .child(Label::new("SUMMARY").size(LabelSize::XSmall).color(Color::Muted))
+                .child(Label::new("SUMMARY").size(LabelSize::Small).color(Color::Muted))
                 .children(summary.split("\n\n").map(|paragraph| {
                     div()
                         .text_sm()
@@ -1399,14 +1537,14 @@ impl ReviewPanel {
                     } else {
                         "FILES WITH COMMENTS".to_string()
                     })
-                    .size(LabelSize::XSmall)
+                    .size(LabelSize::Small)
                     .color(Color::Muted),
                 )
                 .child(v_flex().w_full().gap_0p5().children(rows))
                 .when(without_comments > 0, |list| {
                     list.child(
                         Label::new(format!("{without_comments} more changed files without comments"))
-                            .size(LabelSize::XSmall)
+                            .size(LabelSize::Small)
                             .color(Color::Muted),
                     )
                 })
@@ -1505,7 +1643,7 @@ impl ReviewPanel {
         .detach();
     }
 
-    fn refresh_results_tab(&self, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_results_tab(&self, cx: &mut Context<Self>) {
         let Some((path, results)) = self.state.manual_results.clone() else {
             return;
         };
@@ -1517,9 +1655,53 @@ impl ReviewPanel {
             .items_of_type::<ManualTestView>(cx)
             .filter(|view| view.read(cx).path() == path.as_path())
             .collect();
+        let edited: Vec<String> = self
+            .open_round()
+            .map(|round| {
+                round
+                    .items
+                    .iter()
+                    .filter(|item| item.edited && item.key.starts_with("manual:"))
+                    .map(|item| item.key.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let sent = crate::review_send::sent_manual_cases(&results, &self.state.rounds);
         for view in views {
-            view.update(cx, |view, cx| view.set_results(results.clone(), cx));
+            view.update(cx, |view, cx| {
+                view.set_results(results.clone(), cx);
+                view.set_edited_in_draft(edited.clone(), cx);
+                view.set_sent_in_round(sent.clone(), cx);
+            });
         }
+    }
+
+    /// Opens the Manual test tab to report your own case. Before the first
+    /// test run, it makes an empty `results.json`.
+    fn report_case(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = actions::review_target(self.state.pr.as_ref().map(|pr| pr.number), self.state.branch.as_deref())
+        else {
+            self.toast("Report a case needs a branch or a PR.", cx);
+            return;
+        };
+        let path = crate::paths::reviews_dir().join(&target).join("manual-test").join("results.json");
+        let sha = self
+            .state
+            .pr
+            .as_ref()
+            .map(|pr| pr.head_ref_oid.clone())
+            .or_else(|| self.state.head.clone())
+            .unwrap_or_default();
+        if let Err(error) = crate::manual_test_view::ensure_results_file(&path, &target, &sha) {
+            self.toast(format!("Cannot make {}: {error:#}", path.display()), cx);
+            return;
+        }
+        let Some(results) = crate::manual_test_view::load_results(&path) else {
+            self.toast(format!("Cannot read {}", path.display()), cx);
+            return;
+        };
+        self.state.manual_results = Some((path, results));
+        self.open_results(window, cx);
     }
 
     fn set_hidden(&mut self, action: ReviewAction, hidden: bool, cx: &mut Context<Self>) {
@@ -1557,14 +1739,14 @@ impl ReviewPanel {
                 .child(
                     div().flex_1().child(
                         Label::new(format!("{} is hidden for this PR", action.title()))
-                            .size(LabelSize::XSmall)
+                            .size(LabelSize::Small)
                             .color(Color::Muted),
                     ),
                 )
                 .child(
                     Button::new(SharedString::from(format!("show-{}", action.key())), "Show")
                         .style(ButtonStyle::Subtle)
-                        .label_size(LabelSize::XSmall)
+                        .label_size(LabelSize::Small)
                         .on_click(cx.listener(move |this, _, _, cx| this.set_hidden(action, false, cx))),
                 )
                 .into_any_element()
@@ -1626,6 +1808,10 @@ impl ReviewPanel {
         let header = h_flex()
             .w_full()
             .gap_2()
+            // The buttons do not shrink, so a narrow panel moves them to the
+            // next line, at the right edge like on the first line.
+            .flex_wrap()
+            .justify_end()
             .child(
                 div()
                     .size_7()
@@ -1646,7 +1832,7 @@ impl ReviewPanel {
                     .flex_1()
                     .min_w(px(96.))
                     .child(Label::new(action.title()).weight(FontWeight::SEMIBOLD).truncate())
-                    .child(Label::new(summary).size(LabelSize::XSmall).color(Color::Muted).truncate()),
+                    .child(Label::new(summary).size(LabelSize::Small).color(Color::Muted).truncate()),
             )
             .when_some(pill, |row, (text, color)| {
                 row.child(
@@ -1654,12 +1840,12 @@ impl ReviewPanel {
                         .gap_1()
                         .flex_none()
                         .when(status == ActionStatus::Working, |pill| {
-                            pill.child(SpinnerLabel::new().size(LabelSize::XSmall).color(Color::Accent))
+                            pill.child(SpinnerLabel::new().size(LabelSize::Small).color(Color::Accent))
                         })
                         .when(status != ActionStatus::Working, |pill| {
                             pill.child(Icon::new(IconName::Circle).size(IconSize::XSmall).color(color))
                         })
-                        .child(Label::new(text).size(LabelSize::XSmall).color(color)),
+                        .child(Label::new(text).size(LabelSize::Small).color(color)),
                 )
             })
             .when_some(chapters_pill, |row, text| {
@@ -1711,10 +1897,19 @@ impl ReviewPanel {
                     )
                 },
             )
+            .when(action == ReviewAction::ManualTest, |row| {
+                row.child(
+                    Button::new("report-manual-case", "Report a case")
+                        .style(ButtonStyle::Subtle)
+                        .label_size(LabelSize::Small)
+                        .tooltip(Tooltip::text("Your own case, with steps or with a screenshot and your text"))
+                        .on_click(cx.listener(|this, _, window, cx| this.report_case(window, cx))),
+                )
+            })
             .when(action == ReviewAction::ManualTest && self.state.manual_results.is_some(), |row| {
                 row.child(
                     Button::new("open-manual-results", "Results")
-                        .style(ButtonStyle::Outlined)
+                        .style(ButtonStyle::Filled)
                         .label_size(LabelSize::Small)
                         .tooltip(Tooltip::text("Opens every test case with its proof"))
                         .on_click(cx.listener(|this, _, window, cx| this.open_results(window, cx))),
@@ -1775,7 +1970,7 @@ impl ReviewPanel {
                     .child(div().h(px(3.)).w_full().rounded_sm().bg(bar))
                     .child(
                         Label::new(label)
-                            .size(LabelSize::XSmall)
+                            .size(LabelSize::Small)
                             .color(if is_current { Color::Default } else { Color::Muted })
                             .truncate(),
                     )
@@ -1792,16 +1987,24 @@ impl ReviewPanel {
             .then(|| self.state.manual_results.clone())
             .flatten()
             .and_then(|(_, results)| {
-                let flagged = results.cases.iter().filter(|case| case.to_post()).count();
+                let sent = crate::review_send::sent_manual_cases(&results, &self.state.rounds);
+                let flagged = results.cases.iter().filter(|case| case.to_post() && !sent.contains(&case.id)).count();
                 (flagged > 0).then(|| {
                     h_flex()
                         .w_full()
                         .gap_2()
+                        .flex_wrap()
                         .pt_1p5()
                         .border_t_1()
                         .border_color(colors.border_variant)
-                        .child(Label::new(format!("{flagged} cases in the review draft")).size(LabelSize::Small).color(Color::Accent))
-                        .child(div().flex_1())
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                Label::new(format!("{flagged} cases in the review draft"))
+                                    .size(LabelSize::Small)
+                                    .color(Color::Accent)
+                                    .truncate(),
+                            ),
+                        )
                         .child(
                             Button::new("card-open-results", "Edit")
                                 .style(ButtonStyle::Subtle)
@@ -2062,7 +2265,7 @@ impl ReviewPanel {
                 .child(Label::new("No pull request for this branch").weight(FontWeight::SEMIBOLD))
                 .child(
                     Label::new("Agent review and Guided review need a PR on GitHub. Manual test runs on the local branch.")
-                        .size(LabelSize::XSmall)
+                        .size(LabelSize::Small)
                         .color(Color::Muted),
                 )
                 .child(
@@ -2072,7 +2275,7 @@ impl ReviewPanel {
                         .rounded_sm()
                         .bg(colors.element_background)
                         .child(Label::new(branch).size(LabelSize::Small).buffer_font(cx))
-                        .child(Label::new(meta).size(LabelSize::XSmall).color(Color::Muted)),
+                        .child(Label::new(meta).size(LabelSize::Small).color(Color::Muted)),
                 )
                 .map(|card| match thread {
                     Some(thread) => card.child(Self::render_thread_label("create-pr-thread", Some(&thread), cx)),
@@ -2116,8 +2319,8 @@ impl ReviewPanel {
                     v_flex()
                         .flex_1()
                         .min_w_0()
-                        .child(Label::new(name.to_string()).size(LabelSize::Small))
-                        .child(Label::new(state).size(LabelSize::XSmall).color(color).truncate()),
+                        .child(Label::new(name.to_string()))
+                        .child(Label::new(state).size(LabelSize::Small).color(color).truncate()),
                 )
         };
 
@@ -2190,8 +2393,8 @@ impl ReviewPanel {
                 .w_full()
                 .pl_6()
                 .gap_2()
-                .child(div().flex_1().min_w_0().child(Label::new(label.clone()).size(LabelSize::XSmall).buffer_font(cx).truncate()))
-                .child(Label::new(text).size(LabelSize::XSmall).color(color))
+                .child(div().flex_1().min_w_0().child(Label::new(label.clone()).size(LabelSize::Small).buffer_font(cx).truncate()))
+                .child(Label::new(text).size(LabelSize::Small).color(color))
                 .child(
                     IconButton::new(SharedString::from(format!("remove-{label}")), IconName::Close)
                         .icon_size(IconSize::XSmall)
@@ -2314,7 +2517,7 @@ impl ReviewPanel {
                             move |this, _, _, cx| this.toggle_flag(flag.clone(), cx)
                         })),
                 )
-                .child(Label::new(flag).size(LabelSize::XSmall).buffer_font(cx))
+                .child(Label::new(flag).size(LabelSize::Small).buffer_font(cx))
                 .into_any_element()
         });
         let confirm = picker.confirm.clone();
@@ -2352,12 +2555,12 @@ impl ReviewPanel {
                         .child(picker.query.clone()),
                 )
                 .when(picker.loading, |list| {
-                    list.child(Label::new("Loading flags…").size(LabelSize::XSmall).color(Color::Muted))
+                    list.child(Label::new("Loading flags…").size(LabelSize::Small).color(Color::Muted))
                 })
                 .children(rows)
                 .child(
                     Label::new("Newest first, disabled flags too. Type key=false or key=variant by hand.")
-                        .size(LabelSize::XSmall)
+                        .size(LabelSize::Small)
                         .color(Color::Muted),
                 )
                 .when_some(confirm_text, |list, text| {
@@ -2366,7 +2569,7 @@ impl ReviewPanel {
                             .p_1p5()
                             .rounded_sm()
                             .bg(colors.element_selected)
-                            .child(Label::new(text).size(LabelSize::XSmall)),
+                            .child(Label::new(text).size(LabelSize::Small)),
                     )
                 })
                 .child(
@@ -2403,7 +2606,7 @@ impl ReviewPanel {
             .border_color(cx.theme().colors().border_variant)
             .child(
                 Label::new(label.to_uppercase())
-                    .size(LabelSize::XSmall)
+                    .size(LabelSize::Small)
                     .color(Color::Muted),
             )
     }
@@ -2582,7 +2785,7 @@ impl ReviewPanel {
             .trigger_with_tooltip(
                 Button::new("claude-thread-chip", chip_label)
                     .style(ButtonStyle::Subtle)
-                    .label_size(LabelSize::XSmall)
+                    .label_size(LabelSize::Small)
                     .truncate(true)
                     .start_icon(
                         Icon::new(if busy { IconName::LoadCircle } else { IconName::Terminal })
@@ -2610,14 +2813,14 @@ impl ReviewPanel {
                     .w_full()
                     .gap_1p5()
                     .child(if busy && code_sent.is_some() {
-                        SpinnerLabel::new().size(LabelSize::XSmall).color(Color::Accent).into_any_element()
+                        SpinnerLabel::new().size(LabelSize::Small).color(Color::Accent).into_any_element()
                     } else {
                         Icon::new(IconName::Circle).size(IconSize::XSmall).color(status_color).into_any_element()
                     })
                     .child(
                         div().flex_1().min_w_0().child(
                             Label::new(status)
-                                .size(LabelSize::XSmall)
+                                .size(LabelSize::Small)
                                 .color(if status_color == Color::Muted { Color::Muted } else { status_color })
                                 .truncate(),
                         ),

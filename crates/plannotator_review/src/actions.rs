@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -153,6 +154,21 @@ pub struct ActionProgress {
     /// The action is finished.
     #[serde(default)]
     pub done: bool,
+    /// When the skill wrote the file. Zed reads it from the file itself.
+    #[serde(skip)]
+    pub written_at: Option<SystemTime>,
+}
+
+impl ActionProgress {
+    /// Claude still waits for an answer. Only the skill rewrites the file,
+    /// so an answer that left Zed after the skill wrote it ends the wait.
+    pub fn waits(&self, answered_at: Option<SystemTime>) -> bool {
+        let answered = match (self.written_at, answered_at) {
+            (Some(written), Some(answered)) => answered >= written,
+            _ => false,
+        };
+        self.waiting && !answered
+    }
 }
 
 /// The thread key of Create PR in `ActionStore::threads`. It is not a card.
@@ -239,10 +255,12 @@ pub fn load_progress(dir: &Path, root: &Path) -> BTreeMap<ReviewAction, ActionPr
     ReviewAction::TRACKED
         .into_iter()
         .filter_map(|action| {
-            let bytes = std::fs::read(progress_path(dir, root, action)).ok()?;
-            let progress = serde_json::from_slice(&bytes)
+            let path = progress_path(dir, root, action);
+            let bytes = std::fs::read(&path).ok()?;
+            let mut progress: ActionProgress = serde_json::from_slice(&bytes)
                 .map_err(|error| log::warn!("plannotator: bad progress of {}: {error}", action.key()))
                 .ok()?;
+            progress.written_at = std::fs::metadata(&path).and_then(|metadata| metadata.modified()).ok();
             Some((action, progress))
         })
         .collect()
@@ -284,7 +302,26 @@ mod tests {
         let manual = &progress[&ReviewAction::ManualTest];
         assert_eq!(manual.step, Some(2));
         assert_eq!(manual.detail.as_deref(), Some("Run 3/8"));
+        assert!(manual.written_at.is_some());
         assert!(!progress.contains_key(&ReviewAction::AgentReview));
+    }
+
+    #[test]
+    fn an_answer_after_the_progress_was_written_ends_the_wait() {
+        let written = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(100);
+        let earlier = written - std::time::Duration::from_secs(10);
+        let later = written + std::time::Duration::from_secs(10);
+        let asked = ActionProgress { waiting: true, written_at: Some(written), ..Default::default() };
+        assert!(asked.waits(None));
+        assert!(asked.waits(Some(earlier)));
+        assert!(!asked.waits(Some(later)));
+
+        // Claude asked again after the answer: the new question shows.
+        let asked_again = ActionProgress { written_at: Some(later + std::time::Duration::from_secs(10)), ..asked };
+        assert!(asked_again.waits(Some(later)));
+
+        let working = ActionProgress { written_at: Some(written), ..Default::default() };
+        assert!(!working.waits(None));
     }
 
     #[test]

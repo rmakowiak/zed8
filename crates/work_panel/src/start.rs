@@ -245,6 +245,36 @@ pub(crate) fn open_worktree(
                 cx.update(|window, cx| {
                     opened.update(cx, |workspace, cx| plannotator_review::open_review(workspace, target, window, cx))
                 })?;
+                // A review gets a Claude thread, so the worktree shows in the
+                // thread dock. Run agent review and Run manual test start
+                // their own thread.
+                let starts_own_thread = matches!(target, OpenReview::RunAgentReview | OpenReview::RunManualTest);
+                let has_thread = cx.update(|_, cx| {
+                    agent_ui::terminal_thread_metadata_store::TerminalThreadMetadataStore::try_global(cx)
+                        .is_some_and(|store| {
+                            let paths = PathList::new(&[checkout.clone()]);
+                            let store = store.read(cx);
+                            store.entries_for_path(&paths, None).next().is_some()
+                                || store.entries_for_main_worktree_path(&paths, None).next().is_some()
+                        })
+                })?;
+                if !starts_own_thread && !has_thread {
+                    // A new workspace loads its panels after it opens.
+                    for _ in 0..50 {
+                        if cx.update(|_, cx| opened.read(cx).panel::<agent_ui::AgentPanel>(cx).is_some())? {
+                            break;
+                        }
+                        cx.background_executor().timer(Duration::from_millis(100)).await;
+                    }
+                    let title = format!("Review {}", name.to_uppercase());
+                    cx.update(|window, cx| spawn_claude(&opened, title, Some(checkout.clone()), None, window, cx))?;
+                    // The Review panel stays in front: it is where the review starts.
+                    cx.update(|window, cx| {
+                        opened.update(cx, |workspace, cx| {
+                            plannotator_review::open_review(workspace, OpenReview::Panel, window, cx)
+                        })
+                    })?;
+                }
             }
             if !provision {
                 return Ok(());
@@ -311,7 +341,7 @@ fn manager_binary() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("n8n-worktree-manager"))
 }
 
-fn toast(workspace: &WeakEntity<Workspace>, message: impl Into<String>, cx: &mut App) {
+pub(crate) fn toast(workspace: &WeakEntity<Workspace>, message: impl Into<String>, cx: &mut App) {
     let message = message.into();
     workspace
         .update(cx, |workspace, cx| {
@@ -398,7 +428,7 @@ impl Render for StartWorkModal {
                     )
                     .child(
                         div()
-                            .text_size(px(17.))
+                            .text_size(rems_from_px(17_f32))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(format!("Create a worktree for “{}”", issue.title)),
                     ),

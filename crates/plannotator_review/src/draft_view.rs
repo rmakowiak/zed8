@@ -5,9 +5,10 @@ use crate::{
     panel::ReviewPanel,
     review_round::{ItemResult, Round, RoundState, Source},
 };
+use editor::Editor;
 use gpui::{
-    App, Context, EventEmitter, FocusHandle, Focusable, FontWeight, IntoElement, ObjectFit, Render, SharedString,
-    WeakEntity, Window, img, px,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, IntoElement, KeyDownEvent,
+    ObjectFit, Render, SharedString, WeakEntity, Window, img, px,
 };
 use ui::{Checkbox, ToggleState, Tooltip, prelude::*};
 use workspace::{Item, item::ItemEvent};
@@ -18,17 +19,118 @@ pub struct DraftView {
     /// The round on screen, by number. `None` shows the newest.
     shown: Option<u32>,
     panel: WeakEntity<ReviewPanel>,
+    /// The item whose text you are changing.
+    editing: Option<ItemEdit>,
     focus_handle: FocusHandle,
+}
+
+struct ItemEdit {
+    key: String,
+    /// Only a manual test case has a title that you can change.
+    title: Option<Entity<Editor>>,
+    body: Entity<Editor>,
 }
 
 impl DraftView {
     pub fn new(pr: u64, rounds: Vec<Round>, panel: WeakEntity<ReviewPanel>, cx: &mut Context<Self>) -> Self {
-        Self { pr, rounds, shown: None, panel, focus_handle: cx.focus_handle() }
+        Self { pr, rounds, shown: None, panel, editing: None, focus_handle: cx.focus_handle() }
+    }
+
+    fn start_edit(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = self.shown_round().and_then(|round| round.items.iter().find(|item| item.key == key)).cloned()
+        else {
+            return;
+        };
+        let title = (item.source == Source::Manual).then(|| {
+            let text = item.title.clone().unwrap_or_default();
+            cx.new(|cx| {
+                let mut editor = Editor::single_line(window, cx);
+                editor.set_text(text, window, cx);
+                editor
+            })
+        });
+        let body = cx.new(|cx| {
+            let mut editor = Editor::auto_height(2, 24, window, cx);
+            editor.set_text(item.body.clone(), window, cx);
+            editor
+        });
+        window.focus(&body.focus_handle(cx), cx);
+        self.editing = Some(ItemEdit { key: item.key, title, body });
+        cx.notify();
+    }
+
+    fn save_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = self.editing.take() else {
+            return;
+        };
+        let title = edit.title.map(|title| title.read(cx).text(cx).trim().to_string());
+        let body = edit.body.read(cx).text(cx);
+        self.panel.update(cx, |panel, cx| panel.set_item_text(&edit.key, title, body, cx)).ok();
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editing = None;
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn render_editor(&self, edit: &ItemEdit, cx: &mut Context<Self>) -> AnyElement {
+        let colors = cx.theme().colors().clone();
+        let field = |editor: Entity<Editor>| {
+            div()
+                .w_full()
+                .px_2()
+                .py_1p5()
+                .rounded_md()
+                .border_1()
+                .border_color(colors.border_focused)
+                .bg(colors.editor_background)
+                .child(editor)
+        };
+        v_flex()
+            .pl_6()
+            .gap_1p5()
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let keystroke = &event.keystroke;
+                if keystroke.key == "escape" {
+                    this.cancel_edit(window, cx);
+                    cx.stop_propagation();
+                } else if keystroke.key == "enter" && keystroke.modifiers.platform {
+                    this.save_edit(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .children(edit.title.clone().map(field))
+            .child(field(edit.body.clone()))
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(
+                        Button::new("save-item-edit", "Save")
+                            .style(ButtonStyle::Filled)
+                            .label_size(LabelSize::Small)
+                            .tooltip(Tooltip::text("⌘Enter"))
+                            .on_click(cx.listener(|this, _, window, cx| this.save_edit(window, cx))),
+                    )
+                    .child(
+                        Button::new("cancel-item-edit", "Cancel")
+                            .style(ButtonStyle::Subtle)
+                            .label_size(LabelSize::Small)
+                            .tooltip(Tooltip::text("Esc"))
+                            .on_click(cx.listener(|this, _, window, cx| this.cancel_edit(window, cx))),
+                    ),
+            )
+            .into_any_element()
     }
 
     pub fn set_rounds(&mut self, rounds: Vec<Round>, cx: &mut Context<Self>) {
         if self.rounds != rounds {
             self.rounds = rounds;
+            if !self.shown_round().is_some_and(Round::is_open) {
+                self.editing = None;
+            }
             cx.notify();
         }
     }
@@ -44,6 +146,7 @@ impl DraftView {
         let item = &round.items[ix];
         let colors = cx.theme().colors().clone();
         let editable = round.is_open();
+        let is_editing = self.editing.as_ref().is_some_and(|edit| edit.key == item.key);
         let key = item.key.clone();
         let source = match item.source {
             Source::Agent => "agent",
@@ -86,7 +189,7 @@ impl DraftView {
             let must = item.must_fix;
             Button::new(("must-fix", ix), if must { "Must fix" } else { "Agent decides" })
                 .style(if must { ButtonStyle::Tinted(ui::TintColor::Error) } else { ButtonStyle::Subtle })
-                .label_size(LabelSize::XSmall)
+                .label_size(LabelSize::Small)
                 .disabled(!editable)
                 .tooltip(Tooltip::text("For a coding agent: must fix, or the agent decides and gives a reason"))
                 .on_click(move |_, _, cx| {
@@ -114,34 +217,62 @@ impl DraftView {
                     .gap_2()
                     .child(checkbox)
                     .children(item.severity.as_deref().map(|severity| crate::controls::severity_chip(severity, cx)))
-                    .child(Label::new(source).size(LabelSize::XSmall).color(Color::Muted))
+                    .child(Label::new(source).size(LabelSize::Small).color(Color::Muted))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(Label::new(item.title.clone().unwrap_or(place)).size(LabelSize::Small).buffer_font(cx).truncate()),
+                            .child(Label::new(item.title.clone().unwrap_or(place)).buffer_font(cx).truncate()),
                     )
                     .children(result_chip)
                     .when(round.destination == Some(crate::review_round::Destination::Agent), |row| row.child(must_fix))
+                    .when(item.edited, |row| {
+                        row.child(Label::new("Edited").size(LabelSize::Small).color(Color::Accent))
+                    })
+                    .when(editable && item.edited && !is_editing, |row| {
+                        let panel = self.panel.clone();
+                        let key = item.key.clone();
+                        row.child(
+                            Button::new(("undo-edit", ix), "Undo edit")
+                                .style(ButtonStyle::Subtle)
+                                .label_size(LabelSize::Small)
+                                .tooltip(Tooltip::text("Puts back the text from the source"))
+                                .on_click(move |_, _, cx| {
+                                    panel.update(cx, |panel, cx| panel.undo_item_edit(&key, cx)).ok();
+                                }),
+                        )
+                    })
+                    .when(editable && !is_editing, |row| {
+                        let key = item.key.clone();
+                        row.child(
+                            IconButton::new(("edit-item", ix), IconName::Pencil)
+                                .icon_size(IconSize::Small)
+                                .icon_color(Color::Muted)
+                                .tooltip(Tooltip::text("Change the text"))
+                                .on_click(cx.listener(move |this, _, window, cx| this.start_edit(&key, window, cx))),
+                        )
+                    })
                     .when(item.orphaned, |row| {
-                        row.child(Label::new("source no longer has it").size(LabelSize::XSmall).color(Color::Warning))
+                        row.child(Label::new("source no longer has it").size(LabelSize::Small).color(Color::Warning))
                     })
                     .when_some(comment_url, |row, url| {
                         row.child(
                             Button::new(("view-comment", ix), "On GitHub")
                                 .style(ButtonStyle::Subtle)
-                                .label_size(LabelSize::XSmall)
+                                .label_size(LabelSize::Small)
                                 .on_click(move |_, _, cx| cx.open_url(&url)),
                         )
                     }),
             )
-            .child(
-                div()
+            .child(match self.editing.as_ref().filter(|edit| edit.key == item.key) {
+                Some(edit) => self.render_editor(edit, cx),
+                None => div()
                     .pl_6()
                     .text_sm()
                     .text_color(colors.text)
-                    .child(SharedString::from(item.body.trim().to_string())),
-            )
+                    .child(SharedString::from(item.body.trim().to_string()))
+                    .into_any_element(),
+            })
             .when_some(result.map(|(_, evidence)| evidence).filter(|evidence| !evidence.is_empty()), |card, evidence| {
                 card.child(
                     div()
@@ -231,7 +362,9 @@ impl Render for DraftView {
                     .overflow_y_scroll()
                     .p_4()
                     .gap_3()
+                    .w_full()
                     .max_w(px(980.))
+                    .mx_auto()
                     .when(!round.is_open(), |list| {
                         list.child(
                             Label::new(match round.state {
@@ -246,7 +379,7 @@ impl Render for DraftView {
                     .child(
                         v_flex()
                             .gap_1()
-                            .child(Label::new("SUMMARY").size(LabelSize::XSmall).color(Color::Muted))
+                            .child(Label::new("SUMMARY").size(LabelSize::Small).color(Color::Muted))
                             .child(
                                 div()
                                     .p_2()
@@ -262,7 +395,7 @@ impl Render for DraftView {
                                     })),
                             ),
                     )
-                    .child(Label::new(format!("ITEMS · {}", round.items.len())).size(LabelSize::XSmall).color(Color::Muted))
+                    .child(Label::new(format!("ITEMS · {}", round.items.len())).size(LabelSize::Small).color(Color::Muted))
                     .children(items)
                     .into_any_element()
             }

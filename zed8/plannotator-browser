@@ -41,10 +41,14 @@ def read(path):
 def session_for(url):
     # The session file can appear a moment after the browser call.
     for _ in range(20):
-        for path in glob.glob(f"{HOME}/.plannotator/sessions/*.json"):
-            session = read(path)
-            if session and session.get("url") == url:
-                return session
+        # Review ports are reused, so files of dead sessions carry the same URL.
+        matches = [
+            session
+            for session in map(read, glob.glob(f"{HOME}/.plannotator/sessions/*.json"))
+            if session and session.get("url") == url and alive(session.get("pid", 0))
+        ]
+        if matches:
+            return max(matches, key=lambda session: session.get("startedAt") or "")
         time.sleep(0.1)
     return None
 
