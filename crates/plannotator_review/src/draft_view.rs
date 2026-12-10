@@ -65,7 +65,13 @@ impl DraftView {
         };
         let title = edit.title.map(|title| title.read(cx).text(cx).trim().to_string());
         let body = edit.body.read(cx).text(cx);
-        self.panel.update(cx, |panel, cx| panel.set_item_text(&edit.key, title, body, cx)).ok();
+        // Deferred, because the panel pushes the new rounds back into this view.
+        // An update of this view from inside its own update panics.
+        let panel = self.panel.clone();
+        let key = edit.key;
+        cx.defer(move |cx| {
+            panel.update(cx, |panel, cx| panel.set_item_text(&key, title, body, cx)).ok();
+        });
         window.focus(&self.focus_handle, cx);
         cx.notify();
     }
