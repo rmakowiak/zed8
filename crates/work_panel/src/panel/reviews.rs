@@ -443,7 +443,7 @@ mod tests {
     #[test]
     fn enter_opens_the_view_that_the_chip_names() {
         assert_eq!(entry(Some("Agent review · 14 findings")).target(), OpenReview::Findings);
-        assert_eq!(entry(Some("Agent review · gate 1")).target(), OpenReview::Panel);
+        assert_eq!(entry(Some("Agent review · running")).target(), OpenReview::Panel);
         assert_eq!(entry(Some("Draft · 5 items")).target(), OpenReview::Draft);
         assert_eq!(entry(Some("Pending on GitHub")).target(), OpenReview::Draft);
         assert_eq!(entry(Some("Verify ready")).target(), OpenReview::Panel);

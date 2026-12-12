@@ -792,7 +792,7 @@ pub fn up_next_chip(
             None => "Agent review · findings".into(),
         });
     }
-    Some("Agent review · gate 1".into())
+    Some("Agent review · running".into())
 }
 
 /// What the Verify thread writes to `round-<n>.verify.json`.
@@ -884,7 +884,7 @@ mod tests {
     #[test]
     fn up_next_chip_follows_the_spec_order() {
         assert_eq!(up_next_chip(&[], &pr_now("a"), None, None), None);
-        assert_eq!(up_next_chip(&[], &pr_now("a"), Some(&progress(0, false)), None).as_deref(), Some("Agent review · gate 1"));
+        assert_eq!(up_next_chip(&[], &pr_now("a"), Some(&progress(0, false)), None).as_deref(), Some("Agent review · running"));
         assert_eq!(up_next_chip(&[], &pr_now("a"), Some(&progress(2, false)), Some(14)).as_deref(), Some("Agent review · 14 findings"));
         assert_eq!(up_next_chip(&[], &pr_now("a"), Some(&progress(3, true)), Some(14)), None);
 

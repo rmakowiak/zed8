@@ -60,7 +60,7 @@ impl OpenReview {
     /// The view that a review chip of Up next names.
     pub fn for_chip(chip: Option<&str>) -> Self {
         match chip {
-            Some(chip) if chip.starts_with("Agent review · ") && chip != "Agent review · gate 1" => Self::Findings,
+            Some(chip) if chip.starts_with("Agent review · ") && chip != "Agent review · running" => Self::Findings,
             Some(chip) if chip.starts_with("Draft") || chip == "Pending on GitHub" => Self::Draft,
             _ => Self::Panel,
         }

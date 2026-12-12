@@ -52,7 +52,7 @@ Review state chip, first match wins:
 | The latest round is Pending on GitHub | `Pending on GitHub` |
 | The draft has items | `Draft · N items` |
 | Gate 2 waits | `Agent review · N findings` |
-| The agent review runs | `Agent review · gate 1` |
+| The agent review runs | `Agent review · running` |
 | A worktree exists | none |
 | No worktree | `No worktree` (dashed) |
 

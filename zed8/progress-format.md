@@ -17,7 +17,7 @@ One JSON object. Every field is optional. Write the whole object each time, with
   "steps": ["Plan", "Lenses", "Findings", "Post"],
   "step": 1,
   "detail": "Lenses 2/4",
-  "summary": "Plan approved 14:06 with 3 answers",
+  "summary": "Running 6 lenses",
   "waiting": false,
   "done": false
 }
@@ -44,6 +44,6 @@ Write the file with one shell command, for example:
 
 ```bash
 cat > "$STATE" <<'EOF'
-{"steps":["Plan","Lenses","Findings","Post"],"step":1,"detail":"Lenses 0/4","summary":"Plan approved"}
+{"steps":["Plan","Lenses","Findings","Post"],"step":1,"detail":"Lenses 0/4","summary":"Running 4 lenses"}
 EOF
 ```
