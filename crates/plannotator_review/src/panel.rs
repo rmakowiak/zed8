@@ -1026,6 +1026,10 @@ impl ReviewPanel {
 
     /// Starts the action in a new Claude thread with the action's name.
     fn start_action(&mut self, action: ReviewAction, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_action_with_focus(action, true, window, cx);
+    }
+
+    fn start_action_with_focus(&mut self, action: ReviewAction, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.state.roots.first().cloned() else {
             return;
         };
@@ -1041,7 +1045,7 @@ impl ReviewPanel {
             std::fs::create_dir_all(parent).log_err();
         }
         let command = format!("claude {}", shell_quote(&action.command(&progress_file)));
-        self.start_thread(action, command, window, cx);
+        self.start_thread_with_focus(action, command, focus, window, cx);
     }
 
     /// Runs `command` in a new terminal thread named after `action`, and
@@ -1427,6 +1431,13 @@ impl ReviewPanel {
             crate::OpenReview::Draft => self.open_draft_tab(window, cx),
             crate::OpenReview::RunAgentReview => self.start_action(ReviewAction::AgentReview, window, cx),
             crate::OpenReview::RunManualTest => self.start_action(ReviewAction::ManualTest, window, cx),
+            crate::OpenReview::RunAll => {
+                // The agent review starts last, so its thread is the one in front.
+                for action in [ReviewAction::ManualTest, ReviewAction::GuidedReview] {
+                    self.start_action_with_focus(action, false, window, cx);
+                }
+                self.start_action(ReviewAction::AgentReview, window, cx);
+            }
             crate::OpenReview::Panel => {}
         }
     }

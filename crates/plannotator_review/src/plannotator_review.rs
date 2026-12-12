@@ -54,6 +54,9 @@ pub enum OpenReview {
     Draft,
     RunAgentReview,
     RunManualTest,
+    /// A new review: the agent review, the manual test and the guided
+    /// review start together.
+    RunAll,
 }
 
 impl OpenReview {

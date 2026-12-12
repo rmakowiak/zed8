@@ -246,9 +246,9 @@ pub(crate) fn open_worktree(
                     opened.update(cx, |workspace, cx| plannotator_review::open_review(workspace, target, window, cx))
                 })?;
                 // A review gets a Claude thread, so the worktree shows in the
-                // thread dock. Run agent review and Run manual test start
-                // their own thread.
-                let starts_own_thread = matches!(target, OpenReview::RunAgentReview | OpenReview::RunManualTest);
+                // thread dock. Run agent review, Run manual test and a new
+                // review start their own threads.
+                let starts_own_thread = matches!(target, OpenReview::RunAgentReview | OpenReview::RunManualTest | OpenReview::RunAll);
                 let has_thread = cx.update(|_, cx| {
                     agent_ui::terminal_thread_metadata_store::TerminalThreadMetadataStore::try_global(cx)
                         .is_some_and(|store| {
