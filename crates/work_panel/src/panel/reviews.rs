@@ -30,8 +30,12 @@ impl ReviewEntry {
         self.review.prs.iter().find(|pr| pr.requested).or_else(|| self.review.prs.first())
     }
 
-    /// What Enter opens in the Review panel.
+    /// What Enter opens in the Review panel. A review with no worktree yet
+    /// starts the agent review, the manual test and the guided review.
     pub fn target(&self) -> OpenReview {
+        if self.row.worktree.is_none() {
+            return OpenReview::RunAll;
+        }
         OpenReview::for_chip(self.chip.as_deref())
     }
 
@@ -440,14 +444,26 @@ mod tests {
         assert!(!entry.matches("vite"));
     }
 
+    fn with_worktree(chip: Option<&str>) -> ReviewEntry {
+        let mut entry = entry(chip);
+        entry.row.worktree = Some("context-430".to_string());
+        entry
+    }
+
     #[test]
     fn enter_opens_the_view_that_the_chip_names() {
-        assert_eq!(entry(Some("Agent review · 14 findings")).target(), OpenReview::Findings);
-        assert_eq!(entry(Some("Agent review · gate 1")).target(), OpenReview::Panel);
-        assert_eq!(entry(Some("Draft · 5 items")).target(), OpenReview::Draft);
-        assert_eq!(entry(Some("Pending on GitHub")).target(), OpenReview::Draft);
-        assert_eq!(entry(Some("Verify ready")).target(), OpenReview::Panel);
-        assert_eq!(entry(None).target(), OpenReview::Panel);
+        assert_eq!(with_worktree(Some("Agent review · 14 findings")).target(), OpenReview::Findings);
+        assert_eq!(with_worktree(Some("Agent review · gate 1")).target(), OpenReview::Panel);
+        assert_eq!(with_worktree(Some("Draft · 5 items")).target(), OpenReview::Draft);
+        assert_eq!(with_worktree(Some("Pending on GitHub")).target(), OpenReview::Draft);
+        assert_eq!(with_worktree(Some("Verify ready")).target(), OpenReview::Panel);
+        assert_eq!(with_worktree(None).target(), OpenReview::Panel);
+        assert_eq!(with_worktree(None).start_label(), "Open review");
+    }
+
+    #[test]
+    fn a_new_review_starts_all_three_reviews() {
+        assert_eq!(entry(None).target(), OpenReview::RunAll);
         assert_eq!(entry(None).start_label(), "Start review");
     }
 }
