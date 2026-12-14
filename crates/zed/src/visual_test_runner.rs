@@ -3962,6 +3962,16 @@ fn run_review_cycle_workspace_cases(
             })
         });
         settle(cx);
+        // Without a mouse move the hovered line comes from wherever the
+        // window last saw the pointer, which changes with the code of the
+        // cases before. Point at line 11 so the "+" button shows there.
+        cx.simulate_mouse_move(
+            window.into(),
+            point(px(600.), px(370.)),
+            None,
+            Modifiers::default(),
+        );
+        settle(cx);
         counts.record("review_cycle_spec", capture("review_cycle_spec", cx));
     }
 
