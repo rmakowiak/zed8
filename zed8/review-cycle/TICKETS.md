@@ -215,13 +215,24 @@ Notes (rc/t08):
 
 **Blocked by:** 03, 08
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] The summary and the four facts show for PR 47233.
-- [ ] The findings above the floor are High or Critical only, each with its own tick.
-- [ ] No "Tick Medium and up", "Ask Claude" or "Discuss with Claude" shows.
-- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [x] The summary and the four facts show for PR 47233.
+- [x] The findings above the floor are High or Critical only, each with its own tick.
+- [x] No "Tick Medium and up", "Ask Claude" or "Discuss with Claude" shows.
+- [x] The visual baselines changed only for the views this ticket changes, on purpose.
 - [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+Notes (rc/t09):
+
+- Seam 1: `review_state::findings_overview(state)` (and `saved_findings_overview(saved)`) gives the summary, the four facts and the findings above the floor. `panel_state` now also loads `findings-below-floor.json`, the blast radius (from `review.md`, or `findings/blast-radius-level.json` when there is no `review.md`) and the requirements (the status counts of the "Requirements" table, or its first line, such as "No ticket"). PR 47233: "Blast radius high · the High finding br-01 only", "Requirements 10 met · 4 partial", "Below the floor 4 Medium · 1 Low", "For you: guided review needed"; findings br-01, gr-01, gr-02. PR 47461: no findings, "Requirements No ticket", "Below the floor 1 Medium · 1 Low".
+- Above the floor = Critical and High (`review_state::above_the_floor`), in the saved findings tab and in an older gate 2 session tab. The "For you" flag (severity "Look") is a fact now, not a finding card.
+- The index is a list of rows as on the board: tick, number, severity, the first line of the finding, `file:line`, the ⌥n key. A tick on the row and the tick on the card both go through `NoteThread::toggle_in_draft`. The saved findings tab now subscribes the Review panel to its draft events as soon as it opens, so a first tick is not lost before the next poll.
+- Removed from the findings tab: "Tick Medium and up", "Ask Claude", and the gate 2 send path behind Ask Claude (`send_findings`, `findings::message`, `findings::approval`, `ZED8_DRAFT_NOTE`, `NoteThread::finding_export`). A comment card already had only Edit and Delete (Restore after a delete); no "Discuss with Claude" existed. The guide chapter bar keeps Ask Claude and Done (tickets 20 and 21).
+- Seam 2: `panel::result_tab_tests::the_findings_tab_shows_the_summary_the_facts_and_each_high_finding_with_its_tick` (click the agent review row, check the summary, the four fact labels, 3 findings, tick 1 -> `agent:br-01` in the draft, untick).
+- Visual: baselines of `review_cycle_findings` and `review_cycle_open_agent_review` updated on purpose; the nine other `review_cycle_*` cases match (sidebar cases 787 pixels off, under the threshold, as before). Screenshots: `fixtures/built/t09-findings.png`, `t09-open-agent-review.png`. The runner needs `--features visual-tests,gpui_platform/runtime_shaders` on this Mac (no `metal` compiler).
+- Compared with `AgentReview`: same layout (status bar, summary with the facts column of 210 px, index rows with ticks, then the diff with the finding cards). In a narrow pane the facts wrap under the summary. Left as is: the board shows hand-written short finding titles and "only from br-01" / "a guided review adds little here"; the build shows the first line of each finding, the first sentence of the blast radius reason and of the "For you" note (full text in the tooltip), because the skill writes no short title or short note. The board's "1 of 4 in draft" is "0 of 3 in draft" here (three findings, none ticked).
+- Not done: the "Built" board on the claude.ai canvas (this run has no write access to the canvas).
 
 ### 10: The review dock holds only the PR and the draft
 

@@ -800,6 +800,7 @@ impl ReviewPanel {
                     async move { findings::changed_files(&root, &base) }
                 })
                 .await?;
+            let annotations = crate::review_state::above_the_floor(&annotations);
             let (diffs, general) = findings::split(&annotations, &files);
             let key = ChapterKey { guide_id: format!("findings-{}", session.pid), chapter: 0 };
             let intro = ChapterIntro {
@@ -813,9 +814,8 @@ impl ReviewPanel {
                 ChapterDiffView::open(key, title, intro, root.clone(), base, diffs, workspace, window, cx)
             })?;
             let view = task.await?;
-            let worktree = root.display().to_string();
             view.update_in(cx, |view, window, cx| {
-                view.set_findings(Some(session), http, worktree, general, window, cx);
+                view.set_findings(Some(session), http, None, Vec::new(), general, window, cx);
             })?;
             // The poll would subscribe too late for an answer in its first seconds.
             this.update_in(cx, |this, window, cx| this.watch_draft_tabs(window, cx))?;
@@ -932,7 +932,7 @@ impl ReviewPanel {
         let base = self.findings_base();
         let title = format!("Findings · PR #{pr}");
         let http = self.http.clone();
-        cx.spawn_in(window, async move |_, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let files = cx
                 .background_executor()
                 .spawn({
@@ -941,16 +941,18 @@ impl ReviewPanel {
                     async move { findings::changed_files(&root, &base) }
                 })
                 .await?;
-            let (diffs, general) = findings::split(&saved.findings, &files);
+            let overview = crate::review_state::saved_findings_overview(&saved);
+            let (diffs, general) = findings::split(&overview.findings, &files);
             let intro = ChapterIntro { index: 0, count: 1, title: title.clone(), overview: String::new(), reviewed: false };
             let task = workspace.update_in(cx, |workspace, window, cx| {
                 ChapterDiffView::open(key, title, intro, root.clone(), base, diffs, workspace, window, cx)
             })?;
             let view = task.await?;
-            let worktree = root.display().to_string();
             view.update_in(cx, |view, window, cx| {
-                view.set_findings(None, http, worktree, general, window, cx);
+                view.set_findings(None, http, overview.summary, overview.facts, general, window, cx);
             })?;
+            // A tick right after the tab opens must reach the draft, before the next poll.
+            this.update_in(cx, |this, window, cx| this.watch_draft_tabs(window, cx))?;
             anyhow::Ok(())
         })
         .detach_and_log_err(cx);
@@ -1418,6 +1420,67 @@ mod result_tab_tests {
         let workspace = workspace.downgrade();
         cx.update(|_, cx| thread_board::open_review_result(workspace, terminal_id, cx));
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn the_findings_tab_shows_the_summary_the_facts_and_each_high_finding_with_its_tick(
+        cx: &mut TestAppContext,
+    ) {
+        let Some(review) = FixtureReview::load("pr-47233").unwrap() else {
+            eprintln!("skipped: zed8/review-cycle/fixtures is missing");
+            return;
+        };
+        review.set_action_thread(ReviewAction::AgentReview, AGENT_REVIEW).unwrap();
+        let _data = review.use_data();
+        cx.update(|cx| {
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+            cx.set_global(GlobalGitHub(Arc::new(review.github())));
+        });
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(&review.worktree, serde_json::json!({})).await;
+        let project = Project::test(fs, [review.worktree.as_path()], cx).await;
+        let (workspace, cx) = cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        let panel = workspace.update_in(cx, |workspace, window, cx| add_review_panel(workspace, window, cx));
+        cx.run_until_parked();
+
+        click_row(&workspace, AGENT_REVIEW, cx);
+        let view = workspace
+            .read_with(cx, |workspace, cx| workspace.active_item(cx)?.downcast::<ChapterDiffView>())
+            .expect("the findings tab");
+        let (has_summary, labels) = view.read_with(cx, |view, _| {
+            let (has_summary, facts) = view.findings_overview().expect("findings mode");
+            (has_summary, facts.iter().map(|fact| fact.label).collect::<Vec<_>>())
+        });
+        assert!(has_summary, "the review summary shows on top");
+        assert_eq!(labels, vec!["Blast radius", "Requirements", "Below the floor", "For you"]);
+        // Three High findings: the "For you" note and the Medium ones are not findings here.
+        assert_eq!(view.read_with(cx, |view, cx| view.findings_counts(cx)), Some((3, 0)));
+
+        view.update(cx, |view, cx| view.toggle_finding_in_draft(1, cx));
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |view, cx| view.findings_counts(cx)), Some((3, 1)));
+        let draft_keys = panel.read_with(cx, |panel, _| {
+            panel
+                .open_round()
+                .map(|round| {
+                    round
+                        .items
+                        .iter()
+                        .filter(|item| item.key.starts_with("agent:"))
+                        .map(|item| item.key.clone())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        });
+        // The failed acceptance cases are in the draft by default; no finding is.
+        assert_eq!(draft_keys, vec!["agent:br-01".to_string()], "only the ticked finding is in the draft");
+
+        view.update(cx, |view, cx| view.toggle_finding_in_draft(1, cx));
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |view, cx| view.findings_counts(cx)), Some((3, 0)));
     }
 
     #[gpui::test]

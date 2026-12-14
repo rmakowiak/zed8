@@ -71,6 +71,11 @@ pub struct PanelState {
 pub struct SavedAgentReview {
     pub summary: Option<String>,
     pub findings: Vec<crate::findings::ExternalAnnotation>,
+    /// None when the review folder has no `findings-below-floor.json`.
+    pub below_floor: Option<Vec<crate::findings::ExternalAnnotation>>,
+    pub blast_radius: Option<crate::findings::BlastRadius>,
+    /// The requirements in a few words, such as "10 met · 4 partial".
+    pub requirements: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -229,10 +234,32 @@ pub fn load_state(github: &dyn crate::github::GitHub, roots: Vec<PathBuf>, previ
                     .ok()
             })
             .unwrap_or_default();
-        let summary = std::fs::read_to_string(dir.join("review.md"))
+        let review_md = std::fs::read_to_string(dir.join("review.md")).ok();
+        let summary = review_md.as_deref().and_then(crate::findings::saved_summary);
+        let below_floor = std::fs::read_to_string(dir.join("findings-below-floor.json"))
             .ok()
-            .and_then(|text| crate::findings::saved_summary(&text));
-        (!findings.is_empty() || summary.is_some()).then_some(SavedAgentReview { summary, findings })
+            .and_then(|json| {
+                crate::findings::saved_findings(&json)
+                    .map_err(|error| log::warn!("plannotator: cannot read findings-below-floor.json: {error:#}"))
+                    .ok()
+            });
+        let blast_radius = review_md
+            .as_deref()
+            .and_then(crate::findings::saved_blast_radius)
+            .or_else(|| {
+                let json = std::fs::read_to_string(dir.join("findings").join("blast-radius-level.json")).ok()?;
+                crate::findings::blast_radius_from_level_json(&json)
+                    .map_err(|error| log::warn!("plannotator: cannot read blast-radius-level.json: {error:#}"))
+                    .ok()
+            });
+        let requirements = review_md.as_deref().and_then(crate::findings::saved_requirements);
+        (!findings.is_empty() || summary.is_some()).then_some(SavedAgentReview {
+            summary,
+            findings,
+            below_floor,
+            blast_radius,
+            requirements,
+        })
     });
     let review_rows = ReviewAction::ALL
         .into_iter()

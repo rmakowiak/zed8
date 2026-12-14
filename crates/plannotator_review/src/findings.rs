@@ -3,18 +3,12 @@
 //!
 //! An older `agent-review` still opens gate 2: it posts the findings into its
 //! Plannotator code review session as external annotations
-//! (`GET /api/external-annotations`) and waits for the message that Approve
-//! and Send feedback send back. The message has the shape of Plannotator's
-//! own export, which that skill reads.
+//! (`GET /api/external-annotations`). Zed shows them, but sends nothing back:
+//! you talk to Claude in the agent terminal.
 
 use crate::guide::{GuideDiff, GuideNote};
-use editor::ExportedReviewComment;
 use serde::Deserialize;
 use std::{collections::BTreeMap, path::Path};
-
-/// The first line of Done at gate 2. `agent-review` reads it and posts nothing,
-/// because the Zed8 review draft posts.
-pub const ZED8_DRAFT_NOTE: &str = "ZED8-DRAFT: Gate 2 is done. The Zed8 review draft posts to GitHub, so do not post anything. Save the findings as step 4 says, mark the run done, and stop.";
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -156,29 +150,6 @@ pub fn result_line<'a>(severities: impl Iterator<Item = &'a str>) -> String {
     }
 }
 
-/// The message for `POST /api/feedback`: the inline comments by file, then
-/// the general comments, in the format of `feedback.rs`.
-pub fn message(inline: &[ExportedReviewComment], general: &[String], worktree: &str) -> String {
-    let mut output = crate::feedback::markdown(inline, worktree);
-    if inline.is_empty() {
-        output = format!("# Code Review Feedback\n\n**Diff:** Branch diff _(worktree: {worktree})_\n\n");
-    }
-    if !general.is_empty() {
-        output.push_str("## General\n\n");
-        for text in general {
-            output.push_str(text);
-            output.push_str("\n\n");
-        }
-    }
-    output
-}
-
-/// The message of Done at gate 2: `message` behind the note that stops
-/// `agent-review` from posting.
-pub fn approval(message: &str) -> String {
-    format!("{ZED8_DRAFT_NOTE}\n\n{message}")
-}
-
 /// The findings that `agent-review` saved in `findings-merged.json`, as the
 /// annotations of a gate 2 session, so the card shows them after the session.
 pub fn saved_findings(json: &str) -> anyhow::Result<Vec<ExternalAnnotation>> {
@@ -284,13 +255,151 @@ pub fn agent_review_dir(reviews: &Path, pr: u64, root: &Path) -> Option<std::pat
         .find(|dir| has_review(dir) && same_pr(dir))
 }
 
+/// The section `heading` of `review.md`, without its heading.
+fn review_section<'a>(review_md: &'a str, heading: &str) -> Option<&'a str> {
+    let marker = format!("\n## {heading}\n");
+    let start = review_md.find(&marker)?;
+    let body = &review_md[start + marker.len() - 1..];
+    let end = body.find("\n## ").unwrap_or(body.len());
+    let section = body[..end].trim();
+    (!section.is_empty()).then_some(section)
+}
+
 /// The "Summary" section of `review.md`, without its heading.
 pub fn saved_summary(review_md: &str) -> Option<String> {
-    let start = review_md.find("\n## Summary")?;
-    let body = &review_md[start + "\n## Summary".len()..];
-    let end = body.find("\n## ").unwrap_or(body.len());
-    let summary = body[..end].trim();
-    (!summary.is_empty()).then(|| summary.to_string())
+    review_section(review_md, "Summary").map(str::to_string)
+}
+
+/// The blast radius level of the agent review and the first reason for it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BlastRadius {
+    pub level: String,
+    pub reason: Option<String>,
+}
+
+fn first_sentence(text: &str) -> &str {
+    let text = text.trim();
+    match text.find(". ") {
+        Some(end) => &text[..end],
+        None => text.trim_end_matches('.'),
+    }
+}
+
+/// The blast radius from the "Blast radius" section of `review.md`, which
+/// starts with "Level: high. Reason: ...".
+pub fn saved_blast_radius(review_md: &str) -> Option<BlastRadius> {
+    let section = review_section(review_md, "Blast radius")?;
+    let rest = section.strip_prefix("Level:")?.trim_start();
+    let (level, rest) = rest.split_once('.').unwrap_or((rest, ""));
+    let reason = rest
+        .trim_start()
+        .strip_prefix("Reasons:")
+        .or_else(|| rest.trim_start().strip_prefix("Reason:"))
+        .map(|reason| first_sentence(reason.lines().next().unwrap_or_default()).to_string())
+        .filter(|reason| !reason.is_empty());
+    Some(BlastRadius { level: level.trim().to_lowercase(), reason })
+}
+
+/// The blast radius from `findings/blast-radius-level.json`, for a review
+/// folder with no `review.md`.
+pub fn blast_radius_from_level_json(json: &str) -> anyhow::Result<BlastRadius> {
+    #[derive(Deserialize)]
+    struct Level {
+        level: String,
+        #[serde(default)]
+        reasons: Vec<String>,
+    }
+    let level: Level = serde_json::from_str(json)?;
+    Ok(BlastRadius {
+        level: level.level.trim().to_lowercase(),
+        reason: level.reasons.first().map(|reason| first_sentence(reason).to_string()),
+    })
+}
+
+/// The requirements of the agent review in a few words: the count of each
+/// status in the table of the "Requirements" section, such as "10 met · 4
+/// partial", or the first line of the section when it has no table.
+pub fn saved_requirements(review_md: &str) -> Option<String> {
+    let section = review_section(review_md, "Requirements")?;
+    let cells = |line: &str| -> Vec<String> {
+        line.trim()
+            .trim_matches('|')
+            .split('|')
+            .map(|cell| cell.trim().to_lowercase())
+            .collect()
+    };
+    let mut rows = section.lines().filter(|line| line.trim_start().starts_with('|'));
+    let status_column = rows
+        .next()
+        .and_then(|header| cells(header).iter().position(|cell| cell == "status"));
+    let Some(status_column) = status_column else {
+        return Some(first_sentence(section.lines().next().unwrap_or_default()).to_string());
+    };
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    for row in rows.filter(|row| !row.contains("---")) {
+        let Some(status) = cells(row).into_iter().nth(status_column).filter(|status| !status.is_empty()) else {
+            continue;
+        };
+        match counts.iter_mut().find(|(name, _)| *name == status) {
+            Some((_, count)) => *count += 1,
+            None => counts.push((status, 1)),
+        }
+    }
+    let order = |status: &str| match status {
+        "met" => 0,
+        "partial" => 1,
+        _ => 2,
+    };
+    counts.sort_by_key(|(status, _)| order(status));
+    Some(
+        counts
+            .iter()
+            .map(|(status, count)| format!("{count} {status}"))
+            .collect::<Vec<_>>()
+            .join(" · "),
+    )
+}
+
+/// The findings below the floor by severity, highest first, such as "4
+/// Medium · 1 Low".
+pub fn severity_counts(findings: &[ExternalAnnotation]) -> String {
+    let mut counts: Vec<(u8, String, usize)> = Vec::new();
+    for severity in findings.iter().filter_map(|finding| finding.severity.as_deref()) {
+        let rank = severity_rank(severity);
+        match counts.iter_mut().find(|(other, _, _)| *other == rank) {
+            Some((_, _, count)) => *count += 1,
+            None => {
+                let mut name = severity.to_lowercase();
+                if let Some(first) = name.get_mut(0..1) {
+                    first.make_ascii_uppercase();
+                }
+                counts.push((rank, name, 1));
+            }
+        }
+    }
+    if counts.is_empty() {
+        return "none".to_string();
+    }
+    counts.sort_by_key(|(rank, _, _)| std::cmp::Reverse(*rank));
+    counts
+        .iter()
+        .map(|(_, name, count)| format!("{count} {name}"))
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// The "For you" note of the agent review: the text of the finding that
+/// starts with "For you:", which is a note and not a finding.
+pub fn for_you_note(findings: &[ExternalAnnotation]) -> Option<String> {
+    findings.iter().find_map(|finding| {
+        let note = finding.text.trim().strip_prefix("For you:")?.trim();
+        (!note.is_empty()).then(|| note.to_string())
+    })
+}
+
+/// The first sentence of the "For you" note, for its short line.
+pub fn for_you_headline(note: &str) -> String {
+    first_sentence(note).to_string()
 }
 
 /// The files that differ between the merge base of HEAD and `base`, in git order.
@@ -456,17 +565,5 @@ mod tests {
             .map(severity_rank)
             .collect();
         assert_eq!(ranked, [1, 2, 3, 4, 5, 0]);
-    }
-
-    #[test]
-    fn message_has_inline_then_general() {
-        let inline = vec![ExportedReviewComment {
-            file_path: "a.ts".into(),
-            line_start: 4,
-            line_end: 4,
-            text: "Loop".into(),
-        }];
-        let text = message(&inline, &["Review body: Good.".into()], "/w");
-        assert!(text.contains("## a.ts\n\n### Line 4 (new)\nLoop\n\n## General\n\nReview body: Good.\n\n"));
     }
 }

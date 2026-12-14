@@ -116,6 +116,16 @@ impl NoteThread {
         }
     }
 
+    /// Ticks or unticks the finding for the review draft.
+    pub fn toggle_in_draft(&mut self, cx: &mut Context<Self>) {
+        if self.finding.as_ref().is_none_or(|finding| finding.deleted) {
+            return;
+        }
+        self.in_draft = !self.in_draft;
+        cx.emit(NoteThreadEvent::DraftToggled { add: self.in_draft });
+        cx.notify();
+    }
+
     pub fn in_draft(&self) -> bool {
         self.in_draft
     }
@@ -165,17 +175,6 @@ impl NoteThread {
             self.collapsed = false;
             cx.notify();
         }
-    }
-
-    /// The finding as you want it sent, or `None` when you deleted it.
-    pub fn finding_export(&self) -> Option<ExportedReviewComment> {
-        let finding = self.finding.as_ref()?;
-        (!finding.deleted).then(|| ExportedReviewComment {
-            file_path: self.file.clone(),
-            line_start: self.note.line_start,
-            line_end: self.note.line_end,
-            text: self.note.text.clone(),
-        })
     }
 
     fn start_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -446,11 +445,7 @@ impl Render for NoteThread {
                 } else {
                     "Add to the review draft"
                 }))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.in_draft = !in_draft;
-                    cx.emit(NoteThreadEvent::DraftToggled { add: !in_draft });
-                    cx.notify();
-                }))
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_in_draft(cx)))
         });
         let border = if in_draft { accent.opacity(0.7) } else { accent.opacity(0.35) };
         v_flex()
