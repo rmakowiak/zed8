@@ -97,6 +97,27 @@ impl FixtureReview {
         self.data_root.join("n8n-reviews").join(&self.target)
     }
 
+    /// The same PR before any review: only its `pr.json` and `diff.patch`
+    /// stay in the review folder, and its guides go.
+    pub fn without_reviews(self) -> Result<Self> {
+        let keep = ["pr.json", "diff.patch"];
+        for entry in std::fs::read_dir(self.review_dir())?.flatten() {
+            if keep.iter().any(|name| entry.file_name() == *name) {
+                continue;
+            }
+            let path = entry.path();
+            if path.is_dir() {
+                std::fs::remove_dir_all(&path)?;
+            } else {
+                std::fs::remove_file(&path)?;
+            }
+        }
+        let guides = self.data_root.join("plannotator-guides");
+        std::fs::remove_dir_all(&guides)?;
+        std::fs::create_dir_all(&guides)?;
+        Ok(self)
+    }
+
     /// Points the review folders of this thread at the copy.
     pub fn use_data(&self) -> DataRootGuard {
         crate::paths::override_data_root(self.data_root.clone())
@@ -452,7 +473,8 @@ impl AgentThreads for FakeAgentThreads {
             command: command.to_string(),
             root: root.to_path_buf(),
         });
-        Some(format!("fake-thread-{}", started.len()))
+        // A terminal id, so the sidebar store takes the rows of these threads.
+        Some(format!("fa4e0000-0000-4000-8000-{:012}", started.len()))
     }
 }
 
@@ -727,7 +749,7 @@ mod tests {
     fn fake_agent_threads_record_what_they_start() {
         let threads = FakeAgentThreads::default();
         let key = threads.start("Fix", "claude /fix", Path::new("/worktree"));
-        assert_eq!(key.as_deref(), Some("fake-thread-1"));
+        assert_eq!(key.as_deref(), Some("fa4e0000-0000-4000-8000-000000000001"));
         assert_eq!(
             threads.started(),
             vec![StartedThread {

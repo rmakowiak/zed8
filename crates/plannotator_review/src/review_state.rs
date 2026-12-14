@@ -39,6 +39,19 @@ pub fn result_target(state: &PanelState, terminal_id: &str) -> Option<crate::Ope
     }
 }
 
+/// The dock shows Start review when the worktree is open, it has a PR, and
+/// no review of the PR started or left a result.
+pub fn shows_start_review(state: &PanelState) -> bool {
+    let started = ReviewAction::ALL
+        .iter()
+        .any(|action| state.actions.thread(*action).is_some());
+    !state.roots.is_empty()
+        && state.pr.is_some()
+        && !started
+        && state.review_rows.is_empty()
+        && state.rounds.is_empty()
+}
+
 /// The PR of the worktree, for its heading in the sidebar.
 pub fn worktree_pr(state: &PanelState) -> Option<WorktreePr> {
     let pr = state.pr.as_ref()?;
@@ -146,6 +159,24 @@ fn running_row(
         }),
         next_action: None,
     }
+}
+
+/// The row of a review whose thread started and wrote no progress yet: its
+/// first step runs.
+pub fn started_row(action: ReviewAction) -> Option<ReviewRow> {
+    let kind = match action {
+        ReviewAction::AgentReview => ThreadKind::AgentReview,
+        ReviewAction::ManualTest => ThreadKind::AcceptanceTest,
+        ReviewAction::GuidedReview => ThreadKind::GuidedReview,
+        ReviewAction::Fix => return None,
+    };
+    let labels = step_labels(action, None);
+    Some(running_row(
+        kind,
+        &labels,
+        &ActionProgress::default(),
+        false,
+    ))
 }
 
 /// The row of the agent review: done when it wrote its findings, else the
@@ -800,6 +831,61 @@ mod tests {
         assert_eq!(
             row.steps.len(),
             ReviewAction::AgentReview.default_steps().len()
+        );
+    }
+
+    fn without_reviews(target: &str) -> Option<FixtureReview> {
+        Some(fixture(target)?.without_reviews().expect("remove the reviews"))
+    }
+
+    #[test]
+    fn the_dock_of_a_pr_with_no_review_shows_start_review() {
+        let Some(review) = without_reviews("pr-47233") else {
+            return;
+        };
+        let github = review.github();
+        assert!(shows_start_review(&review.panel_state(&github)));
+    }
+
+    #[test]
+    fn the_dock_of_a_reviewed_pr_or_of_no_pr_has_no_start_review() {
+        let Some(review) = fixture("pr-47233") else {
+            return;
+        };
+        let github = review.github();
+        assert!(!shows_start_review(&review.panel_state(&github)));
+        assert!(!shows_start_review(&PanelState::default()));
+    }
+
+    #[test]
+    fn a_started_review_hides_start_review_and_shows_its_three_rows_running() {
+        let Some(review) = without_reviews("pr-47233") else {
+            return;
+        };
+        let threads = [
+            (ReviewAction::AgentReview, "6f1c1f0e-0000-4000-8000-000000000001"),
+            (ReviewAction::ManualTest, "6f1c1f0e-0000-4000-8000-000000000002"),
+            (ReviewAction::GuidedReview, "6f1c1f0e-0000-4000-8000-000000000003"),
+        ];
+        for (action, thread) in threads {
+            review
+                .set_action_thread(action, thread)
+                .expect("save the action store");
+        }
+        let github = review.github();
+        let state = review.panel_state(&github);
+        assert!(!shows_start_review(&state));
+        let rows: Vec<_> = review_rows(&state)
+            .into_iter()
+            .map(|(_, row)| (row.kind, row.state, row.line.to_string()))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                (ThreadKind::AgentReview, ThreadState::Running, "Running: Plan".to_string()),
+                (ThreadKind::AcceptanceTest, ThreadState::Running, "Running: Charter".to_string()),
+                (ThreadKind::GuidedReview, ThreadState::Running, "Running: Guide".to_string()),
+            ]
         );
     }
 

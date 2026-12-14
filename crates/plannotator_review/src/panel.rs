@@ -571,6 +571,16 @@ impl ReviewPanel {
         self.state.progress.get(&action).is_some_and(|progress| progress.waits(answered_at))
     }
 
+    /// Start review, from the Work tab and from the dock: the agent review,
+    /// the acceptance test and the guided review, each in its own thread.
+    fn start_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The agent review starts last, so its thread is the one in front.
+        for action in [ReviewAction::ManualTest, ReviewAction::GuidedReview] {
+            self.start_action_with_focus(action, false, window, cx);
+        }
+        self.start_action(ReviewAction::AgentReview, window, cx);
+    }
+
     /// Starts the action in a new Claude thread with the action's name.
     fn start_action(&mut self, action: ReviewAction, window: &mut Window, cx: &mut Context<Self>) {
         self.start_action_with_focus(action, true, window, cx);
@@ -994,13 +1004,7 @@ impl ReviewPanel {
             crate::OpenReview::Draft => self.open_draft_tab(window, cx),
             crate::OpenReview::RunAgentReview => self.start_action(ReviewAction::AgentReview, window, cx),
             crate::OpenReview::RunManualTest => self.start_action(ReviewAction::ManualTest, window, cx),
-            crate::OpenReview::RunAll => {
-                // The agent review starts last, so its thread is the one in front.
-                for action in [ReviewAction::ManualTest, ReviewAction::GuidedReview] {
-                    self.start_action_with_focus(action, false, window, cx);
-                }
-                self.start_action(ReviewAction::AgentReview, window, cx);
-            }
+            crate::OpenReview::RunAll => self.start_review(window, cx),
             crate::OpenReview::Panel => {}
         }
     }
@@ -1222,6 +1226,45 @@ impl ReviewPanel {
         )
     }
 
+    /// The dock of a PR with no review yet: what Start review does, and its
+    /// button.
+    fn render_start_review(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .items_center()
+            .justify_center()
+            .gap(DynamicSpacing::Base12.rems(cx))
+            .px(DynamicSpacing::Base24.rems(cx))
+            .child(
+                Icon::new(IconName::MagnifyingGlass)
+                    .size(IconSize::Custom(rems(2.)))
+                    .color(Color::Placeholder),
+            )
+            .child(Label::new("No review of this PR yet").weight(FontWeight::MEDIUM))
+            .child(
+                div().text_center().child(
+                    Label::new(
+                        "Start review runs the agent review, the acceptance test and the guided review, \
+                         each in its own thread. Their rows show in the sidebar, and their results fill this draft.",
+                    )
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+                ),
+            )
+            .child(
+                div().debug_selector(|| "dock-start-review".into()).child(
+                    Button::new("dock-start-review", "Start review")
+                        .style(ButtonStyle::Tinted(TintColor::Accent))
+                        .size(ButtonSize::Medium)
+                        .start_icon(Icon::new(IconName::PlayFilled).size(IconSize::XSmall))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.request_open(crate::OpenReview::RunAll, window, cx)
+                        })),
+                ),
+            )
+    }
+
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let mismatch = self.head_mismatch().filter(|_| self.state.rounds.is_empty());
         if let Some(header) = crate::review_state::dock_header(&self.state) {
@@ -1282,13 +1325,17 @@ fn shell_quote(text: &str) -> String {
 
 impl Render for ReviewPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let composer = self.render_composer(window, cx);
-        v_flex()
+        let panel = v_flex()
             .key_context("PlannotatorReviewPanel")
             .track_focus(&self.focus_handle)
             .size_full()
             .bg(cx.theme().colors().panel_background)
-            .child(self.render_header(cx))
+            .child(self.render_header(cx));
+        if crate::review_state::shows_start_review(&self.state) {
+            return panel.child(self.render_start_review(cx));
+        }
+        let composer = self.render_composer(window, cx);
+        panel
             .child(
                 v_flex()
                     .id("plannotator-review-body")
@@ -1484,5 +1531,164 @@ mod result_tab_tests {
             DockPosition::Right
         );
         assert_eq!(tab_count(&workspace, cx), 3);
+    }
+}
+
+#[cfg(test)]
+mod start_review_tests {
+    use super::*;
+    use crate::{
+        github::GlobalGitHub,
+        start::GlobalAgentThreads,
+        test_support::{FakeAgentThreads, FixtureReview, StartedThread, add_review_panel},
+    };
+    use agent_ui::TerminalId;
+    use fs::FakeFs;
+    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use project::Project;
+    use settings::SettingsStore;
+    use std::rc::Rc;
+    use thread_board::{ThreadKind, ThreadState};
+
+    struct Dock {
+        workspace: Entity<Workspace>,
+        threads: Rc<FakeAgentThreads>,
+    }
+
+    /// The Review dock of a worktree whose PR has no review yet, open on
+    /// the right, with fake agent threads.
+    async fn open_dock<'a>(
+        review: &FixtureReview,
+        cx: &'a mut TestAppContext,
+    ) -> (Dock, &'a mut VisualTestContext) {
+        let threads = Rc::new(FakeAgentThreads::default());
+        cx.update(|cx| {
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+            cx.set_global(GlobalGitHub(Arc::new(review.github())));
+            cx.set_global(GlobalAgentThreads(threads.clone()));
+        });
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(&review.worktree, serde_json::json!({})).await;
+        let project = Project::test(fs, [review.worktree.as_path()], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        workspace.update_in(cx, |workspace, window, cx| {
+            add_review_panel(workspace, window, cx);
+            workspace.open_panel::<ReviewPanel>(window, cx);
+        });
+        cx.run_until_parked();
+        (
+            Dock {
+                workspace,
+                threads,
+            },
+            cx,
+        )
+    }
+
+    fn start_review_button(cx: &mut VisualTestContext) -> Option<gpui::Bounds<Pixels>> {
+        cx.debug_bounds("dock-start-review")
+    }
+
+    /// Lets the panel read the worktree again, as it does every poll.
+    fn poll(cx: &mut VisualTestContext) {
+        cx.executor().advance_clock(POLL_INTERVAL);
+        cx.run_until_parked();
+    }
+
+    fn titles(started: &[StartedThread]) -> Vec<&str> {
+        started.iter().map(|thread| thread.title.as_str()).collect()
+    }
+
+    #[gpui::test]
+    async fn start_review_in_the_dock_starts_three_threads_with_their_rows(
+        cx: &mut TestAppContext,
+    ) {
+        let Some(review) = FixtureReview::load("pr-47233").unwrap() else {
+            eprintln!("skipped: zed8/review-cycle/fixtures is missing");
+            return;
+        };
+        let review = review.without_reviews().unwrap();
+        let _data = review.use_data();
+        let (dock, cx) = open_dock(&review, cx).await;
+
+        let button = start_review_button(cx).expect("Start review shows in the dock");
+        cx.simulate_click(button.center(), Modifiers::none());
+        cx.run_until_parked();
+
+        let started = dock.threads.started();
+        assert_eq!(
+            titles(&started),
+            ["Acceptance test", "Guided review", "Agent review"]
+        );
+        assert!(started.iter().all(|thread| thread.root == review.worktree));
+
+        poll(cx);
+        assert!(
+            start_review_button(cx).is_none(),
+            "a started review hides Start review"
+        );
+        let rows: Vec<_> = (1..=3)
+            .map(|ix| {
+                let thread = TerminalId::from_key_string(&format!(
+                    "fa4e0000-0000-4000-8000-{ix:012}"
+                ))
+                .unwrap();
+                cx.update(|_, cx| thread_board::review_row(thread, cx))
+                    .map(|row| (row.kind, row.state))
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                Some((ThreadKind::AcceptanceTest, ThreadState::Running)),
+                Some((ThreadKind::GuidedReview, ThreadState::Running)),
+                Some((ThreadKind::AgentReview, ThreadState::Running)),
+            ]
+        );
+    }
+
+    #[gpui::test]
+    async fn start_review_in_the_work_tab_starts_the_same_threads_as_the_dock(
+        cx: &mut TestAppContext,
+    ) {
+        let Some(review) = FixtureReview::load("pr-47233").unwrap() else {
+            eprintln!("skipped: zed8/review-cycle/fixtures is missing");
+            return;
+        };
+        let review = review.without_reviews().unwrap();
+        let _data = review.use_data();
+        let (dock, cx) = open_dock(&review, cx).await;
+
+        let button = start_review_button(cx).expect("Start review shows in the dock");
+        cx.simulate_click(button.center(), Modifiers::none());
+        cx.run_until_parked();
+        let from_dock = dock.threads.started();
+
+        // The Work tab opens the worktree's Review panel on this target.
+        let from_work_tab = Rc::new(FakeAgentThreads::default());
+        cx.update(|_, cx| cx.set_global(GlobalAgentThreads(from_work_tab.clone())));
+        let opened = dock.workspace.update_in(cx, |workspace, window, cx| {
+            crate::open_review(workspace, crate::OpenReview::RunAll, window, cx)
+        });
+        assert!(opened);
+        cx.run_until_parked();
+
+        assert_eq!(from_work_tab.started(), from_dock);
+        assert_eq!(from_dock.len(), 3);
+    }
+
+    #[gpui::test]
+    async fn a_reviewed_pr_has_no_start_review_in_the_dock(cx: &mut TestAppContext) {
+        let Some(review) = FixtureReview::load("pr-47233").unwrap() else {
+            eprintln!("skipped: zed8/review-cycle/fixtures is missing");
+            return;
+        };
+        let _data = review.use_data();
+        let (_dock, cx) = open_dock(&review, cx).await;
+        assert!(start_review_button(cx).is_none());
     }
 }

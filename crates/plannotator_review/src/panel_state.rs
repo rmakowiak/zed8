@@ -252,7 +252,12 @@ pub fn load_state(github: &dyn crate::github::GitHub, roots: Vec<PathBuf>, previ
                     crate::review_state::guided_review_row(guide.as_ref(), action_progress, waits)
                 }
                 ReviewAction::Fix => None,
-            }?;
+            };
+            // A thread that started and has not written its progress yet.
+            let row = row.or_else(|| {
+                actions.thread(action)?;
+                crate::review_state::started_row(action)
+            })?;
             Some((action, row))
         })
         .collect();
