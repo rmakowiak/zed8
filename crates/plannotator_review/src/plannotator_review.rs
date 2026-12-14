@@ -6,6 +6,7 @@
 //! The Review panel shows the saved guide of the branch with its chapters.
 
 mod actions;
+mod case_view;
 mod chapter_view;
 mod client;
 mod controls;

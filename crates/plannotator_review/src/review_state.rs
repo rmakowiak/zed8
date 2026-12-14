@@ -6,9 +6,10 @@ use crate::{
     guide::LoadedGuide,
     manual_test_view::ManualTestResults,
     panel_state::PanelState,
+    review_round::CaseField,
 };
 use agent_ui::TerminalId;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use thread_board::{ReviewRow, ReviewStep, StepState, ThreadKind, ThreadState, WorktreePr};
 use util::ResultExt as _;
 
@@ -260,6 +261,149 @@ pub struct DraftSections {
     pub sections: Vec<DraftSection>,
 }
 
+/// One field of the case tab: your text when you wrote one, else the test's.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CaseFieldText {
+    pub field: CaseField,
+    pub text: String,
+    /// The text is yours: the field has the blue mark.
+    pub yours: bool,
+}
+
+/// A screenshot of the case tab.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CaseShot {
+    /// The evidence path in `results.json`, or the path of your screenshot.
+    pub file: String,
+    pub name: String,
+    pub path: PathBuf,
+    pub caption: String,
+    pub caption_yours: bool,
+    /// The screenshot goes into the post.
+    pub ticked: bool,
+    /// You added it: taken, pasted or dropped.
+    pub yours: bool,
+}
+
+/// An acceptance test case in its own tab.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CaseTab {
+    /// `manual:<case>`.
+    pub key: String,
+    pub id: String,
+    /// "AT5 · Deleted collection is broken…".
+    pub tab_title: String,
+    pub tag: Option<String>,
+    pub ticked: bool,
+    /// Where the case goes: "Goes in the acceptance test post" or "Not in the draft".
+    pub post_line: &'static str,
+    /// The case has your text.
+    pub edited: bool,
+    /// The round is sending or pending, so it takes no edits.
+    pub read_only: bool,
+    pub fields: Vec<CaseFieldText>,
+    pub shots: Vec<CaseShot>,
+    /// "Screenshots · 2 of 3 go".
+    pub shots_meta: String,
+}
+
+const TAB_TITLE_CHARS: usize = 30;
+
+fn short_title(title: &str) -> String {
+    if title.chars().count() <= TAB_TITLE_CHARS {
+        return title.to_string();
+    }
+    let cut: String = title.chars().take(TAB_TITLE_CHARS + 1).collect();
+    let cut = match cut.rfind(' ') {
+        Some(space) => &cut[..space],
+        None => cut.as_str(),
+    };
+    format!("{}…", cut.trim_end())
+}
+
+/// The case tab of acceptance test case `case_id`: the test's text, your
+/// text over it, and the screenshots with their ticks and captions.
+pub fn case_tab(state: &PanelState, case_id: &str) -> Option<CaseTab> {
+    use crate::review_round::RoundState;
+
+    let (results_path, results) = state.manual_results.as_ref()?;
+    let case = results.cases.iter().find(|case| case.id == case_id)?;
+    let results_dir = results_path.parent().unwrap_or(Path::new(""));
+    let key = format!("manual:{case_id}");
+    let last = state.rounds.last();
+    let open_round = last.filter(|round| round.state != RoundState::Sent);
+    let item = open_round.and_then(|round| round.items.iter().find(|item| item.key == key));
+    let source = crate::review_send::case_text(case);
+    let fields: Vec<CaseFieldText> = CaseField::ALL
+        .into_iter()
+        .map(|field| match item.and_then(|item| item.yours.field(field)) {
+            Some(text) => CaseFieldText { field, text: text.to_string(), yours: true },
+            None => CaseFieldText { field, text: source.field(field).to_string(), yours: false },
+        })
+        .collect();
+    let caption = |path: &Path| match item {
+        Some(item) => {
+            let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+            (item.caption(path), item.yours.captions.contains_key(name))
+        }
+        None => (crate::review_round::default_caption(case_id, path), false),
+    };
+    let attached = case.attached();
+    let mut shots: Vec<CaseShot> = case
+        .images()
+        .into_iter()
+        .map(|file| {
+            let path = results_dir.join(file);
+            let (caption, caption_yours) = caption(&path);
+            CaseShot {
+                file: file.to_string(),
+                name: path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
+                ticked: attached.iter().any(|attached| attached == file),
+                path,
+                caption,
+                caption_yours,
+                yours: false,
+            }
+        })
+        .collect();
+    for shot in item.into_iter().flat_map(|item| item.yours.shots.iter()) {
+        let (caption, caption_yours) = caption(&shot.path);
+        shots.push(CaseShot {
+            file: shot.path.to_string_lossy().into_owned(),
+            name: shot.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
+            path: shot.path.clone(),
+            caption,
+            caption_yours,
+            ticked: shot.ticked,
+            yours: true,
+        });
+    }
+    let title = fields
+        .first()
+        .map(|field| field.text.trim().to_string())
+        .unwrap_or_default();
+    let ticked = case.include;
+    let going = shots.iter().filter(|shot| shot.ticked).count();
+    Some(CaseTab {
+        tab_title: format!("{case_id} · {}", short_title(&title)),
+        tag: match case.status.as_str() {
+            "fail" => Some("Fail".to_string()),
+            "blocked" => Some("Blocked".to_string()),
+            "pass" => Some("Pass".to_string()),
+            _ => None,
+        },
+        ticked,
+        post_line: if ticked { "Goes in the acceptance test post" } else { "Not in the draft" },
+        edited: item.is_some_and(|item| item.yours.has_text() || item.edited),
+        read_only: last.is_some_and(|round| !round.is_open() && round.state != RoundState::Sent),
+        shots_meta: format!("Screenshots · {going} of {} go", shots.len()),
+        fields,
+        shots,
+        id: case_id.to_string(),
+        key,
+    })
+}
+
 /// The first sentence of `text` on one line, without Markdown code marks.
 fn first_sentence(text: &str) -> String {
     let line = text
@@ -388,7 +532,10 @@ pub fn draft_sections(state: &PanelState) -> DraftSections {
         .map(|case| {
             let key = format!("manual:{}", case.id);
             let in_draft = item(&key);
-            let reason = if case.error.is_empty() { &case.observed } else { &case.error };
+            let your = |field| in_draft.and_then(|item| item.yours.field(field));
+            let why = your(CaseField::WhyItFails).unwrap_or(&case.error);
+            let observed = your(CaseField::Observed).unwrap_or(&case.observed);
+            let reason = if why.trim().is_empty() { observed } else { why };
             DraftRow {
                 title: in_draft
                     .and_then(|item| item.title.clone())
@@ -1570,5 +1717,95 @@ mod tests {
                 .as_deref(),
             Some("https://linear.app/n8n/issue/CONTEXT-412")
         );
+    }
+
+    fn case_field<'a>(tab: &'a CaseTab, field: CaseField) -> &'a CaseFieldText {
+        tab.fields
+            .iter()
+            .find(|text| text.field == field)
+            .expect("every field of the case")
+    }
+
+    #[test]
+    fn at5_of_pr_46664_opens_with_its_three_screenshots() {
+        let Some(review) = fixture("pr-46664") else {
+            return;
+        };
+        let github = review.github();
+        let tab = case_tab(&review.panel_state(&github), "AT5").expect("the case tab of AT5");
+        assert_eq!(tab.key, "manual:AT5");
+        assert_eq!(tab.tab_title, "AT5 · Deleted collection is broken…");
+        assert_eq!(tab.tag.as_deref(), Some("Fail"));
+        assert_eq!(tab.post_line, "Goes in the acceptance test post");
+        assert!(!tab.edited);
+        assert_eq!(
+            case_field(&tab, CaseField::Title).text,
+            "Deleted collection is broken and not served"
+        );
+        assert!(case_field(&tab, CaseField::Steps)
+            .text
+            .starts_with("1. Rename the collection; reload the server page.\n2. Delete the collection."));
+        assert!(case_field(&tab, CaseField::WhyItFails)
+            .text
+            .starts_with("Fails only when the deleted collection was the last resource source"));
+        assert!(tab.fields.iter().all(|field| !field.yours));
+
+        let shots: Vec<(&str, &str, bool)> = tab
+            .shots
+            .iter()
+            .map(|shot| (shot.name.as_str(), shot.caption.as_str(), shot.ticked))
+            .collect();
+        assert_eq!(
+            shots,
+            vec![
+                ("AT5-1-renamed.jpg", "Renamed", false),
+                ("AT5-2-broken-chip.jpg", "Broken chip", false),
+                ("AT5-3-broken-dialog.jpg", "Broken dialog", true),
+            ]
+        );
+        assert!(tab.shots.iter().all(|shot| shot.path.is_file()), "real screenshots");
+        assert_eq!(tab.shots_meta, "Screenshots · 1 of 3 go");
+    }
+
+    #[test]
+    fn your_text_wins_and_reset_brings_back_the_test_text() {
+        let Some(review) = fixture("pr-46664") else {
+            return;
+        };
+        let github = review.github();
+        let mut state = review.panel_state(&github);
+        let (_, results) = state.manual_results.clone().expect("results");
+        let at5 = results.cases.iter().find(|case| case.id == "AT5").expect("AT5");
+        let case = crate::review_send::manual_case_with_copies(at5, Path::new("/nowhere"), Path::new("/nowhere"));
+        let round = state.rounds.last_mut().expect("round 1");
+        crate::review_round::edit_case(round, &case, |item| {
+            item.set_case_field(CaseField::Observed, "The UI part works.".into());
+            item.set_case_field(CaseField::WhyItFails, "Only when it was the last collection.".into());
+            item.set_caption(Path::new("evidence/AT5-2-broken-chip.jpg"), "The chip warns after the delete".into());
+        });
+
+        let tab = case_tab(&state, "AT5").expect("the case tab of AT5");
+        assert!(tab.edited);
+        let observed = case_field(&tab, CaseField::Observed);
+        assert_eq!((observed.text.as_str(), observed.yours), ("The UI part works.", true));
+        assert!(!case_field(&tab, CaseField::Expected).yours);
+        let chip = &tab.shots[1];
+        assert_eq!((chip.caption.as_str(), chip.caption_yours), ("The chip warns after the delete", true));
+        let row = draft_sections(&state)
+            .sections
+            .into_iter()
+            .flat_map(|section| section.rows)
+            .find(|row| row.key == "manual:AT5")
+            .expect("AT5 in the dock");
+        assert!(row.edited);
+        assert_eq!(row.detail, "Only when it was the last collection", "the dock shows your text");
+
+        let round = state.rounds.last_mut().expect("round 1");
+        crate::review_round::edit_case(round, &case, |item| item.reset_case_text());
+        let tab = case_tab(&state, "AT5").expect("the case tab of AT5");
+        assert!(!tab.edited);
+        assert!(tab.fields.iter().all(|field| !field.yours));
+        assert!(case_field(&tab, CaseField::Observed).text.starts_with("Rename shows the new name"));
+        assert_eq!(tab.shots[1].caption, "Broken chip");
     }
 }

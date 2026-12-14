@@ -3760,6 +3760,7 @@ const REVIEW_CYCLE_CASES: &[&str] = &[
     "review_cycle_open_agent_review",
     "review_cycle_open_acceptance_test",
     "review_cycle_open_guided_review",
+    "review_cycle_case_tab",
 ];
 
 #[cfg(target_os = "macos")]
@@ -3891,10 +3892,108 @@ fn run_review_cycle_visual_tests(
         }
     }
     if selector.selected("review_cycle_dock_start") {
-        let result = run_review_cycle_dock_start_case(app_state, cx, update_baseline);
+        let result = run_review_cycle_dock_start_case(app_state.clone(), cx, update_baseline);
         counts.record("review_cycle_dock_start", result);
     }
+    if selector.selected("review_cycle_case_tab") {
+        let result = run_review_cycle_case_tab_case(app_state, cx, update_baseline);
+        counts.record("review_cycle_case_tab", result);
+    }
     counts
+}
+
+/// AT5 of PR 46664 in its own tab, with its three screenshots, opened from
+/// the Review dock.
+#[cfg(target_os = "macos")]
+fn run_review_cycle_case_tab_case(
+    app_state: Arc<AppState>,
+    cx: &mut VisualTestAppContext,
+    update_baseline: bool,
+) -> Result<TestResult> {
+    use plannotator_review::{
+        ReviewPanel,
+        test_support::{ReviewView, add_review_panel, open_review_view},
+    };
+
+    let fixture = plannotator_review::test_support::FixtureReview::load("pr-46664")?
+        .context("no review fixtures")?;
+    let _data = fixture.use_data();
+    cx.update(|cx| {
+        cx.set_global(plannotator_review::github::GlobalGitHub(Arc::new(
+            plannotator_review::github::FixtureGitHub {
+                reviews: fixture.data_root.join("n8n-reviews"),
+                log: fixture
+                    .data_root
+                    .join("plannotator")
+                    .join("zed-dev-github.jsonl"),
+            },
+        )));
+    });
+    let project = create_project_with_worktree(&fixture.worktree, &app_state, cx)?;
+    let bounds = Bounds {
+        origin: point(px(0.0), px(0.0)),
+        size: size(px(1280.0), px(800.0)),
+    };
+    let window: WindowHandle<Workspace> = cx
+        .update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    focus: false,
+                    show: false,
+                    ..Default::default()
+                },
+                |window, cx| {
+                    cx.new(|cx| {
+                        Workspace::new(None, project.clone(), app_state.clone(), window, cx)
+                    })
+                },
+            )
+        })
+        .context("open the review window")?;
+    settle(cx);
+    let panel = window.update(cx, |workspace, window, cx| {
+        let panel = add_review_panel(workspace, window, cx);
+        workspace.open_panel::<ReviewPanel>(window, cx);
+        panel
+    })?;
+    settle(cx);
+    // Not inside an update of the workspace: opening a tab updates it.
+    cx.update_window(window.into(), |_, window, cx| {
+        open_review_view(&panel, ReviewView::AcceptanceCase("AT5"), window, cx)
+    })?;
+    settle(cx);
+    window.update(cx, |workspace, window, cx| {
+        workspace.close_panel::<ReviewPanel>(window, cx)
+    })?;
+    settle(cx);
+    let result = run_visual_test_with_baseline(
+        "review_cycle_case_tab",
+        review_cycle_baseline("review_cycle_case_tab"),
+        window.into(),
+        cx,
+        update_baseline,
+    );
+    close_all_tabs(window, cx).log_err();
+    window
+        .update(cx, |workspace, _window, cx| {
+            let project = workspace.project().clone();
+            project.update(cx, |project, cx| {
+                let ids: Vec<_> = project
+                    .worktrees(cx)
+                    .map(|worktree| worktree.read(cx).id())
+                    .collect();
+                for id in ids {
+                    project.remove_worktree(id, cx);
+                }
+            });
+        })
+        .log_err();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, _cx| window.remove_window())
+        .log_err();
+    settle(cx);
+    result
 }
 
 /// The Review dock of PR 47233 before any review: Start review.

@@ -73,7 +73,14 @@ impl FixtureReview {
             }
         }
 
-        let pr_json = std::fs::read_to_string(source.join("pr.json")).context("read pr.json")?;
+        let pr_json = match std::fs::read_to_string(source.join("pr.json")) {
+            Ok(json) => json,
+            Err(_) => {
+                let json = stand_in_pr_json(&source, target)?;
+                std::fs::write(data_root.join("n8n-reviews").join(target).join("pr.json"), &json)?;
+                json
+            }
+        };
         let pull_request: PullRequest = serde_json::from_str(&pr_json).context("parse pr.json")?;
         let pr_value: serde_json::Value = serde_json::from_str(&pr_json)?;
         let branch = pr_value["headRefName"]
@@ -145,6 +152,33 @@ impl FixtureReview {
         let _data = self.use_data();
         load_state(github, vec![self.worktree.clone()], PanelState::default())
     }
+}
+
+/// A review folder with no `pr.json`, such as PR 46664: a PR with the
+/// number of the folder and the commit of its first round or its acceptance test.
+fn stand_in_pr_json(source: &Path, target: &str) -> Result<String> {
+    let number: u64 = target
+        .strip_prefix("pr-")
+        .and_then(|number| number.parse().ok())
+        .with_context(|| format!("no pr.json and no PR number in {target}"))?;
+    let sha_in = |path: PathBuf| -> Option<String> {
+        let value: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+        value["sha"].as_str().map(str::to_string)
+    };
+    let sha = sha_in(source.join("rounds").join("round-1.json"))
+        .or_else(|| sha_in(source.join("acceptance-test").join("results.json")))
+        .unwrap_or_default();
+    Ok(serde_json::json!({
+        "number": number,
+        "url": format!("https://github.com/n8n-io/n8n/pull/{number}"),
+        "title": format!("PR {number}"),
+        "headRefOid": sha,
+        "headRefName": format!("review-{target}"),
+        "baseRefName": "master",
+        "author": { "login": "fixture-author" },
+        "state": "OPEN",
+    })
+    .to_string())
 }
 
 /// The Review panel shows the guide's age, such as "5 h ago". A fixed age
@@ -488,6 +522,8 @@ pub enum ReviewView {
     GuideChapter(usize),
     /// The review draft tab, where the items are edited today.
     Draft,
+    /// An acceptance test case of the draft in its own tab, by case id.
+    AcceptanceCase(&'static str),
 }
 
 /// Opens `view` from the Review panel, as its buttons do.
@@ -506,6 +542,7 @@ pub fn open_review_view(
             panel.request_open(crate::OpenReview::GuideChapter(chapter), window, cx)
         }
         ReviewView::Draft => panel.open_draft_tab(window, cx),
+        ReviewView::AcceptanceCase(case_id) => panel.open_case_tab(case_id, window, cx),
     });
 }
 

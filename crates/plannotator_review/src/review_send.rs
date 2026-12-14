@@ -59,18 +59,26 @@ pub fn manual_cases(results: &ManualTestResults, results_dir: &Path, copies: &Pa
     results
         .cases
         .iter()
-        .map(|case| {
-            let attachments = if case.include && case.posted_at.is_empty() {
-                case.attached()
-                    .iter()
-                    .filter_map(|file| copy_into(&results_dir.join(file), &copies.join(&case.id)))
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            manual_case(case, attachments)
-        })
+        .map(|case| manual_case_with_copies(case, results_dir, copies))
         .collect()
+}
+
+/// One case of the acceptance test, with its ticked screenshots copied into
+/// the round folder when it goes into the post.
+pub fn manual_case_with_copies(
+    case: &crate::manual_test_view::TestCase,
+    results_dir: &Path,
+    copies: &Path,
+) -> ManualCase {
+    let attachments = if case.include && case.posted_at.is_empty() {
+        case.attached()
+            .iter()
+            .filter_map(|file| copy_into(&results_dir.join(file), &copies.join(&case.id)))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    manual_case(case, attachments)
 }
 
 fn manual_case(case: &crate::manual_test_view::TestCase, attachments: Vec<PathBuf>) -> ManualCase {
@@ -82,6 +90,25 @@ fn manual_case(case: &crate::manual_test_view::TestCase, attachments: Vec<PathBu
         posted: !case.posted_at.is_empty(),
         body: case_body(case),
         attachments,
+        text: case_text(case),
+    }
+}
+
+/// The test's text of a case, field by field.
+pub fn case_text(case: &crate::manual_test_view::TestCase) -> review_round::CaseText {
+    review_round::CaseText {
+        title: case.title.clone(),
+        expected: case.expected.clone(),
+        observed: case.observed.clone(),
+        steps: case
+            .steps
+            .iter()
+            .enumerate()
+            .map(|(ix, step)| format!("{}. {step}", ix + 1))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        why_it_fails: case.error.clone(),
+        note: case.note.clone(),
     }
 }
 
