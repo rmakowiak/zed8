@@ -3746,6 +3746,7 @@ const REVIEW_CYCLE_CASES: &[&str] = &[
     "review_cycle_draft",
     "review_cycle_spec",
     "review_cycle_sidebar",
+    "review_cycle_sidebar_filter_empty",
 ];
 
 #[cfg(target_os = "macos")]
@@ -3847,9 +3848,19 @@ fn run_review_cycle_visual_tests(
     ) {
         counts.record("review_cycle", Err(error));
     }
-    if selector.selected("review_cycle_sidebar") {
-        let result = run_review_cycle_sidebar_case(&fixture, &app_state, cx, update_baseline);
-        counts.record("review_cycle_sidebar", result);
+    if selector.selected("review_cycle_sidebar")
+        || selector.selected("review_cycle_sidebar_filter_empty")
+    {
+        if let Err(error) = run_review_cycle_sidebar_cases(
+            &fixture,
+            &app_state,
+            cx,
+            update_baseline,
+            selector,
+            &mut counts,
+        ) {
+            counts.record("review_cycle_sidebar", Err(error));
+        }
     }
     counts
 }
@@ -4000,12 +4011,14 @@ fn run_review_cycle_workspace_cases(
 /// The threads sidebar of the PR 47233 worktree, with the three review
 /// threads and a plain terminal thread.
 #[cfg(target_os = "macos")]
-fn run_review_cycle_sidebar_case(
+fn run_review_cycle_sidebar_cases(
     fixture: &plannotator_review::test_support::FixtureReview,
     app_state: &Arc<AppState>,
     cx: &mut VisualTestAppContext,
     update_baseline: bool,
-) -> Result<TestResult> {
+    selector: &CaseSelector,
+    counts: &mut CaseCounts,
+) -> Result<()> {
     let project = create_project_with_worktree(&fixture.worktree, app_state, cx)?;
     // Zed8 lists the terminal threads of the Agent panel. Their metadata is
     // enough for the rows; the thread board state needs a live Claude.
@@ -4073,13 +4086,56 @@ fn run_review_cycle_sidebar_case(
     })?;
     settle(cx);
     let name = "review_cycle_sidebar";
-    let result = run_visual_test_with_baseline(
-        name,
-        review_cycle_baseline(name),
-        window.into(),
-        cx,
-        update_baseline,
-    );
+    if selector.selected(name) {
+        let result = run_visual_test_with_baseline(
+            name,
+            review_cycle_baseline(name),
+            window.into(),
+            cx,
+            update_baseline,
+        );
+        counts.record(name, result);
+    }
+
+    // The Done filter is on, and then the agent review moves to a thread
+    // that the sidebar does not list: Done keeps no row.
+    let name = "review_cycle_sidebar_filter_empty";
+    if selector.selected(name) {
+        let result = (|| -> Result<TestResult> {
+            // The sidebar reads the MultiWorkspace when it rebuilds, so it
+            // updates outside of the window update.
+            let sidebar = window.update(cx, |multi_workspace, _window, _cx| {
+                multi_workspace
+                    .sidebar()
+                    .context("no sidebar")?
+                    .to_any()
+                    .downcast::<sidebar::Sidebar>()
+                    .map_err(|_| anyhow::anyhow!("the sidebar is not the threads sidebar"))
+            })??;
+            cx.update(|cx| {
+                sidebar.update(cx, |sidebar, cx| {
+                    sidebar.select_status_filter(thread_board::StatusFilter::Done, cx)
+                })
+            });
+            fixture.set_action_thread(
+                plannotator_review::ReviewAction::AgentReview,
+                "6f1c1f0e-0000-4000-8000-000000000009",
+            )?;
+            settle(cx);
+            run_visual_test_with_baseline(
+                name,
+                review_cycle_baseline(name),
+                window.into(),
+                cx,
+                update_baseline,
+            )
+        })();
+        counts.record(name, result);
+    }
+    fixture.set_action_thread(
+        plannotator_review::ReviewAction::AgentReview,
+        "6f1c1f0e-0000-4000-8000-000000000001",
+    )?;
     cleanup_sidebar_test_window(window, cx).log_err();
-    result
+    Ok(())
 }

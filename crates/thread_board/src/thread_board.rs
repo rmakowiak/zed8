@@ -8,12 +8,17 @@
 
 mod board_ui;
 mod review_row;
+mod status_filter;
 mod transcript;
 
-pub use board_ui::{BoardGroup, BoardThread, decorate_row, footer, heading_badges};
+pub use board_ui::{
+    BoardGroup, BoardThread, decorate_row, filter_empty_state, footer, heading_badges,
+    status_filter_bar, thread_state,
+};
 pub use review_row::{
     ReviewRow, ReviewRows, ReviewStep, StepState, ThreadKind, review_row, set_review_rows,
 };
+pub use status_filter::{EmptyFilter, FilterCounts, StatusFilter};
 
 use agent_ui::{AgentPanel, TerminalId};
 use chrono::{DateTime, Duration as ChronoDuration, Local, NaiveDate, Utc};

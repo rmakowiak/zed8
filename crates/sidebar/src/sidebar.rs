@@ -54,6 +54,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use theme::{ActiveTheme, CLIENT_SIDE_DECORATION_ROUNDING};
+use thread_board::{EmptyFilter, FilterCounts, StatusFilter, ThreadState};
 use ui::{
     AgentThreadStatus, CommonAnimationExt, ContextMenu, ContextMenuEntry, Divider, GradientFade,
     HighlightedLabel, KeyBinding, PopoverMenu, PopoverMenuHandle, ProjectEmptyState, ScrollAxes,
@@ -513,6 +514,58 @@ struct SidebarContents {
     /// Rows under a worktree heading. They skip their own worktree chip.
     grouped_rows: HashSet<usize>,
     has_open_projects: bool,
+    /// Zed8: every row before the status filter, for the filter counts.
+    filter_rows: Vec<FilterRow>,
+}
+
+/// Zed8: a row as the status filters see it. A terminal row reads its state
+/// from the thread board when the sidebar draws, so the counts stay live.
+#[derive(Clone, Debug)]
+enum FilterRow {
+    Terminal {
+        terminal_id: TerminalId,
+        notified: bool,
+    },
+    Thread(Option<ThreadState>),
+}
+
+impl FilterRow {
+    fn of_terminal(terminal: &TerminalEntry) -> Self {
+        Self::Terminal {
+            terminal_id: terminal.metadata.terminal_id,
+            notified: terminal.has_notification,
+        }
+    }
+
+    fn of_thread(thread: &ThreadEntry) -> Self {
+        if thread.draft.is_some() {
+            return Self::Thread(None);
+        }
+        Self::Thread(Some(match thread.status {
+            AgentThreadStatus::Running => ThreadState::Running,
+            AgentThreadStatus::WaitingForConfirmation => ThreadState::Waiting,
+            AgentThreadStatus::Error => ThreadState::Stuck,
+            AgentThreadStatus::Completed | AgentThreadStatus::Unconfirmed => ThreadState::Done,
+        }))
+    }
+
+    fn of_entry(entry: &ListEntry) -> Option<Self> {
+        match entry {
+            ListEntry::Terminal(terminal) => Some(Self::of_terminal(terminal)),
+            ListEntry::Thread(thread) => Some(Self::of_thread(thread)),
+            ListEntry::ProjectHeader { .. } => None,
+        }
+    }
+
+    fn state(&self, cx: &App) -> Option<ThreadState> {
+        match self {
+            Self::Terminal {
+                terminal_id,
+                notified,
+            } => thread_board::thread_state(*terminal_id, *notified, cx),
+            Self::Thread(state) => *state,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -868,6 +921,8 @@ pub struct Sidebar {
     worktree_titles: Vec<(PathBuf, SharedString)>,
     /// Zed8: the folded worktree headings, by worktree path.
     collapsed_worktrees: HashSet<SharedString>,
+    /// Zed8: the status filter under the search box.
+    status_filter: StatusFilter,
     _worktree_titles_task: Option<Task<()>>,
     /// For the thread import banners, if there is just one we show "Import
     /// Threads" but if we are showing both the external agents and other
@@ -987,11 +1042,17 @@ impl Sidebar {
             this.schedule_update_entries(false, cx);
         });
 
+        // A status filter hides rows by state, so a new state rebuilds the
+        // rows while a filter is on.
         if let Some(board) = thread_board::ThreadBoard::global(cx) {
-            cx.observe(&board, |_, _, cx| cx.notify()).detach();
+            cx.observe(&board, |this, _, cx| this.on_thread_states_changed(cx))
+                .detach();
         }
         let review_rows = thread_board::ReviewRows::global(cx);
-        cx.observe(&review_rows, |_, _, cx| cx.notify()).detach();
+        cx.observe(&review_rows, |this, _, cx| {
+            this.on_thread_states_changed(cx)
+        })
+        .detach();
 
         // The titles come from the caches that the Work panel writes, so a
         // slow poll is enough. Tests do not read the real caches.
@@ -1058,6 +1119,7 @@ impl Sidebar {
             _draft_editor_observations: Vec::new(),
             update_task: None,
             worktree_titles: Vec::new(),
+            status_filter: StatusFilter::All,
             collapsed_worktrees: HashSet::new(),
             _worktree_titles_task: worktree_titles_task,
             import_banners_use_verbose_labels: None,
@@ -1494,11 +1556,16 @@ impl Sidebar {
             .map(|ws| ws.read(cx).project().read(cx).agent_server_store().clone());
 
         let query = self.filter_editor.read(cx).text(cx);
+        let status_filter = self.status_filter;
+        let filtering = !query.is_empty() || status_filter != StatusFilter::All;
+        let keep_row = |entry: &ListEntry| {
+            FilterRow::of_entry(entry).is_none_or(|row| status_filter.keeps(row.state(cx)))
+        };
 
         let previous = mem::take(&mut self.contents);
         // A filter shows every match, so it ignores folded worktrees.
         let no_collapsed_worktrees = HashSet::new();
-        let collapsed_worktrees = if query.is_empty() {
+        let collapsed_worktrees = if !filtering {
             &self.collapsed_worktrees
         } else {
             &no_collapsed_worktrees
@@ -1520,6 +1587,7 @@ impl Sidebar {
         let mut grouped_rows: HashSet<usize> = HashSet::new();
         let mut seen_thread_ids: HashSet<agent_ui::ThreadId> = HashSet::new();
         let mut seen_terminal_ids: HashSet<TerminalId> = HashSet::new();
+        let mut filter_rows: Vec<FilterRow> = Vec::new();
 
         let has_open_projects = workspaces
             .iter()
@@ -1693,7 +1761,7 @@ impl Sidebar {
             let label = group_key.display_name(&path_detail_map);
 
             let is_collapsed = self.is_group_collapsed(group_key, cx);
-            let should_load_threads = !is_collapsed || !query.is_empty();
+            let should_load_threads = !is_collapsed || filtering;
 
             let is_active = active_workspace
                 .as_ref()
@@ -2025,6 +2093,21 @@ impl Sidebar {
                     continue;
                 }
 
+                let rows_before = filter_rows.len();
+                filter_rows.extend(matched_terminals.iter().map(FilterRow::of_terminal));
+                filter_rows.extend(
+                    matched_threads
+                        .iter()
+                        .map(|thread| FilterRow::of_thread(thread)),
+                );
+                if status_filter != StatusFilter::All
+                    && !filter_rows[rows_before..]
+                        .iter()
+                        .any(|row| status_filter.keeps(row.state(cx)))
+                {
+                    continue;
+                }
+
                 // Check for notifications: threads that completed while not active.
                 let has_thread_notifications = matched_threads
                     .iter()
@@ -2056,8 +2139,20 @@ impl Sidebar {
                     &mut grouped_rows,
                     &self.worktree_titles,
                     collapsed_worktrees,
+                    &keep_row,
                 );
             } else {
+                let rows_before = filter_rows.len();
+                filter_rows.extend(terminals.iter().map(FilterRow::of_terminal));
+                filter_rows.extend(threads.iter().map(|thread| FilterRow::of_thread(thread)));
+                if status_filter != StatusFilter::All
+                    && !filter_rows[rows_before..]
+                        .iter()
+                        .any(|row| status_filter.keeps(row.state(cx)))
+                {
+                    continue;
+                }
+
                 let has_terminal_notifications = terminals
                     .iter()
                     .any(|t| notified_terminals.contains(&t.metadata.terminal_id));
@@ -2096,7 +2191,7 @@ impl Sidebar {
                     has_threads,
                 });
 
-                if is_collapsed {
+                if is_collapsed && !filtering {
                     continue;
                 }
 
@@ -2111,6 +2206,7 @@ impl Sidebar {
                     &mut grouped_rows,
                     &self.worktree_titles,
                     collapsed_worktrees,
+                    &keep_row,
                 );
             }
         }
@@ -2133,6 +2229,7 @@ impl Sidebar {
             worktree_rows,
             grouped_rows,
             has_open_projects,
+            filter_rows,
         };
     }
 
@@ -3704,6 +3801,66 @@ impl Sidebar {
 
     fn has_filter_query(&self, cx: &App) -> bool {
         !self.filter_editor.read(cx).text(cx).is_empty()
+    }
+
+    /// Zed8: the rows of each status filter, before the filter hides any.
+    fn status_filter_counts(&self, cx: &App) -> FilterCounts {
+        FilterCounts::of(self.contents.filter_rows.iter().map(|row| row.state(cx)))
+    }
+
+    /// Zed8: shows only the rows in the state of `filter`. A filter with no
+    /// thread stays off.
+    pub fn select_status_filter(&mut self, filter: StatusFilter, cx: &mut Context<Self>) {
+        if filter == self.status_filter {
+            return;
+        }
+        if filter != StatusFilter::All && !self.status_filter_counts(cx).is_enabled(filter) {
+            return;
+        }
+        self.status_filter = filter;
+        self.selection = None;
+        self.update_entries(cx);
+    }
+
+    fn show_all_threads(&mut self, cx: &mut Context<Self>) {
+        self.select_status_filter(StatusFilter::All, cx);
+    }
+
+    /// Zed8: what the sidebar says when the status filter keeps no row.
+    fn status_filter_no_match(&self, cx: &App) -> Option<EmptyFilter> {
+        if self.status_filter == StatusFilter::All {
+            return None;
+        }
+        let has_rows = self
+            .contents
+            .entries
+            .iter()
+            .any(|entry| !matches!(entry, ListEntry::ProjectHeader { .. }));
+        if has_rows {
+            return None;
+        }
+        Some(self.status_filter.no_match(&self.status_filter_counts(cx)))
+    }
+
+    fn on_thread_states_changed(&mut self, cx: &mut Context<Self>) {
+        if self.status_filter != StatusFilter::All {
+            self.schedule_update_entries(false, cx);
+        }
+        cx.notify();
+    }
+
+    fn render_status_filters(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let sidebar = cx.weak_entity();
+        thread_board::status_filter_bar(
+            self.status_filter,
+            self.status_filter_counts(cx),
+            move |filter, _window, cx| {
+                sidebar
+                    .update(cx, |sidebar, cx| sidebar.select_status_filter(filter, cx))
+                    .log_err();
+            },
+            cx,
+        )
     }
 
     fn start_renaming_entry(
@@ -6128,6 +6285,7 @@ impl Sidebar {
         grouped_rows: &mut HashSet<usize>,
         worktree_titles: &[(PathBuf, SharedString)],
         collapsed_worktrees: &HashSet<SharedString>,
+        keep_row: &dyn Fn(&ListEntry) -> bool,
     ) {
         fn display_time(entry: &ListEntry) -> DateTime<Utc> {
             match entry {
@@ -6189,7 +6347,13 @@ impl Sidebar {
                 None => groups.push((key, vec![entry])),
             }
         }
+        // The status filter hides rows after the worktrees are in order, so
+        // a worktree keeps its place when its newest row is hidden.
         for (mut heading, rows) in groups {
+            let rows: Vec<ListEntry> = rows.into_iter().filter(|entry| keep_row(entry)).collect();
+            if rows.is_empty() {
+                continue;
+            }
             heading.count = rows.len();
             heading.threads = rows
                 .iter()
@@ -8362,6 +8526,7 @@ impl Render for Sidebar {
 
         let no_open_projects = !self.contents.has_open_projects;
         let no_search_results = self.contents.entries.is_empty();
+        let filter_no_match = self.status_filter_no_match(cx);
 
         v_flex()
             .id("workspace-sidebar")
@@ -8448,7 +8613,7 @@ impl Render for Sidebar {
                         if no_open_projects {
                             this.child(self.render_empty_state(cx))
                         } else {
-                            this.child(
+                            this.child(self.render_status_filters(cx)).child(
                                 v_flex()
                                     .relative()
                                     .flex_1()
@@ -8461,8 +8626,24 @@ impl Render for Sidebar {
                                         .flex_1()
                                         .size_full(),
                                     )
-                                    .when(no_search_results, |this| {
-                                        this.child(self.render_no_results(cx))
+                                    .map(|this| match filter_no_match {
+                                        Some(empty) => {
+                                            let sidebar = cx.weak_entity();
+                                            this.child(thread_board::filter_empty_state(
+                                                empty,
+                                                move |_window, cx| {
+                                                    sidebar
+                                                        .update(cx, |sidebar, cx| {
+                                                            sidebar.show_all_threads(cx)
+                                                        })
+                                                        .log_err();
+                                                },
+                                                cx,
+                                            ))
+                                        }
+                                        None => this.when(no_search_results, |this| {
+                                            this.child(self.render_no_results(cx))
+                                        }),
                                     })
                                     .when_some(sticky_header, |this, header| this.child(header))
                                     .custom_scrollbars(
