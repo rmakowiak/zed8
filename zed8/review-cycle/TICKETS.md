@@ -425,14 +425,23 @@ Notes (rc/t16):
 
 **Blocked by:** 12
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Send to: GitHub review or Coding agent. As: Comment, Approve or Request changes, and only Comment on your own PR.
-- [ ] The summary field, "Save as pending" and "Submit review" work as today.
-- [ ] With Coding agent, the button reads "Send to agent", and the items have no Must fix or Agent decides switch.
-- [ ] GPUI tests compare the payload with a fake GitHub client and a fake agent thread.
-- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [x] Send to: GitHub review or Coding agent. As: Comment, Approve or Request changes, and only Comment on your own PR.
+- [x] The summary field, "Save as pending" and "Submit review" work as today.
+- [x] With Coding agent, the button reads "Send to agent", and the items have no Must fix or Agent decides switch.
+- [x] GPUI tests compare the payload with a fake GitHub client and a fake agent thread.
+- [x] The visual baselines changed only for the views this ticket changes, on purpose.
 - [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+Notes (rc/t17):
+
+- Seam 1: `review_state::draft_footer(state, sending)` gives the footer: Send to (GitHub review or Coding agent; your own PR defaults to the agent, as before), the events of As (all three; only Comment on your own PR; none for the agent), the picked event, the main button ("Submit review", "Send to agent", "Retry", "Sending…") and whether "Save as pending" shows (GitHub, not for a pending review). Tests: the footer of PR 47233, your own PR, Coding agent, a pending review.
+- Posting rule: the ticked acceptance cases now always post as one separate comment ("Acceptance test: N cases to look at.", each case, its screenshots), also with no screenshots; before, cases without screenshots went into the review body. The review body links to it ("Acceptance test cases: <url>"). Findings and your comments with lines post inline, without lines in the review body (unchanged). `review_round::plan` test `manual_cases_without_screenshots_also_post_as_their_own_comment`; `test_support` test of PR 47233 now expects one comment and one review.
+- Seam 2 (`panel::draft::tests`, fake GitHub and fake agent threads): Submit review with As Comment and a summary posts one acceptance test comment (5 cases) and one review (event COMMENT, the summary, br-01 inline on harness.mjs 161 to 164, gr-01 with its lines removed in the body); Save as pending posts a review with no event, hides Save as pending, and Submit review then posts the event to `/reviews/<id>/events`; Coding agent hides As and Save as pending, and Send to agent starts one "Fix" thread whose command is `/sdlc:review-fix` with the round file, and posts nothing to GitHub; your own PR shows only Comment.
+- Footer layout as on `ReviewDock`: "Send to" and "As" as segmented rows (19.25 px), the picked event in its color with a soft tint and 1.6 of the width, the summary field (84 px, "Summary for the PR author"), "Save as pending" and the main button (24.5 px) whose send icon takes the event color. Removed: the split button and its menu, the "DRAFT · ROUND n · ..." line, the item chips, "Open draft", the hint lines, and the Must fix / Agent decides switch of the Draft tab (the `mustFix` field stays in the round files, always false from the UI).
+- Visual: only `review_cycle_dock` changed (baseline updated on purpose); the other fourteen cases pass (sidebar cases 787 pixels off, as before). Screenshot: `fixtures/built/t17-dock.png`. Differences from `ReviewDock` left: the yellow "Needs your attention" band and the green Posted / Sent bands of `ReviewDockPosted` and `ReviewDockAgent` are ticket 18, so the draft is not yet read only after a send; the segmented controls use `ButtonLike` (the Send to choice is Zed's Filled gray); the board's helper text under the buttons is a design note, not UI.
+- Not done: the "Built" board on the claude.ai canvas (this run has no write access to the canvas).
 
 ### 18: The dock status band
 

@@ -12,7 +12,8 @@ use crate::{
     review_send,
 };
 use editor::Editor;
-use ui::{ButtonLike, PopoverMenuHandle, SplitButton};
+use gpui::Div;
+use ui::ButtonLike;
 
 /// The summary editor of the open round.
 pub(crate) struct SummaryEditor {
@@ -27,7 +28,6 @@ pub(crate) struct DraftUi {
     pub sending: Option<Task<()>>,
     pub summary: Option<SummaryEditor>,
     pub summary_save: Option<Task<()>>,
-    pub decision_menu: PopoverMenuHandle<ContextMenu>,
     /// The menu of "+ Add" in the dock.
     pub add_menu: PopoverMenuHandle<ContextMenu>,
     /// Draft events of every chapter and findings tab, by tab.
@@ -190,8 +190,8 @@ impl ReviewPanel {
             return Some(summary.editor.clone());
         }
         let editor = cx.new(|cx| {
-            let mut editor = Editor::auto_height(2, 8, window, cx);
-            editor.set_placeholder_text("Summary for the top of the review", window, cx);
+            let mut editor = Editor::auto_height(4, 8, window, cx);
+            editor.set_placeholder_text("Summary for the PR author", window, cx);
             editor.set_text(round.summary.clone(), window, cx);
             editor
         });
@@ -507,132 +507,94 @@ impl ReviewPanel {
         self.edit_draft(cx, |round| round.undo_edit(key));
     }
 
-    pub(crate) fn set_item_must_fix(&mut self, key: &str, must_fix: bool, cx: &mut Context<Self>) {
-        self.edit_draft(cx, |round| {
-            if let Some(item) = round.items.iter_mut().find(|item| item.key == key) {
-                item.must_fix = must_fix;
-            }
-        });
-    }
-
+    /// The footer that sends the draft: Send to, As, the summary, and the
+    /// buttons.
     pub(crate) fn render_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let pr = self.state.pr.clone()?;
+        let footer = crate::review_state::draft_footer(&self.state, self.draft.sending.is_some())?;
         let colors = cx.theme().colors().clone();
         let round = self.open_round().cloned();
-        let destination = self.destination_of(round.as_ref());
-        let own_pr = self.own_pr();
-        let author = pr.author_login().to_string();
-        let number = round.as_ref().map_or_else(|| self.state.rounds.last().map_or(1, |round| round.number + 1), |round| round.number);
-        let label = match destination {
-            Destination::GitHub if author.is_empty() => format!("DRAFT · ROUND {number} · GITHUB REVIEW"),
-            Destination::GitHub => format!("DRAFT · ROUND {number} · GITHUB REVIEW FOR {}", author.to_uppercase()),
-            Destination::Agent => format!("DRAFT · ROUND {number} · FIX LIST FOR A CODING AGENT"),
-        };
-        let items: Vec<&review_round::Item> = round.as_ref().map(|round| round.included().collect()).unwrap_or_default();
-        let count = |source: Source| items.iter().filter(|item| item.source == source).count();
-        let screenshots: usize = items.iter().map(|item| item.attachments.len()).sum();
-        let mut chips = Vec::new();
-        if count(Source::Agent) > 0 {
-            chips.push(format!("{} agent", count(Source::Agent)));
-        }
-        if count(Source::Manual) > 0 {
-            chips.push(match screenshots {
-                0 => format!("{} manual", count(Source::Manual)),
-                shots => format!("{} manual · {shots} screenshots", count(Source::Manual)),
-            });
-        }
-        if count(Source::You) > 0 {
-            chips.push(format!("{} yours", count(Source::You)));
-        }
         let state = round.as_ref().map_or(RoundState::Draft, |round| round.state);
-        let sending = self.draft.sending.is_some() || state == RoundState::Sending;
-        let decision = round.as_ref().map_or(Decision::RequestChanges, |round| round.decision);
-        let decision = if own_pr && destination == Destination::GitHub { Decision::Comment } else { decision };
-        let primary_label = match (destination, state) {
-            (_, _) if sending => "Sending…".to_string(),
-            (Destination::Agent, RoundState::Failed) => "Retry: send to agent".to_string(),
-            (Destination::Agent, _) => "Send to agent".to_string(),
-            (Destination::GitHub, RoundState::Pending) => format!("Submit: {}", decision.label().to_lowercase()),
-            (Destination::GitHub, RoundState::Failed | RoundState::Partial | RoundState::Unknown) => {
-                format!("Retry: {}", decision.label().to_lowercase())
-            }
-            (Destination::GitHub, _) => decision.label().to_string(),
-        };
-        let error = round.as_ref().map(|round| round.error.clone()).filter(|error| !error.is_empty());
-        let summary = if round.is_some() { self.summary_editor(window, cx) } else { None };
-        let moved = round.as_ref().is_some_and(|round| round.sha != pr.head_ref_oid && round.is_open());
+        let sending = footer.primary == "Sending…";
         let pending = state == RoundState::Pending;
-        let empty_note = round.is_none() || items.is_empty();
+        let error = round.as_ref().map(|round| round.error.clone()).filter(|error| !error.is_empty());
+        let summary = self.summary_editor(window, cx);
+        let moved = round.as_ref().is_some_and(|round| round.sha != pr.head_ref_oid && round.is_open());
 
-        let menu_handle = self.draft.decision_menu.clone();
-        let panel = cx.weak_entity();
-        let menu_open = menu_handle.is_deployed();
-        let menu = PopoverMenu::new("draft-decision-menu")
-            .trigger(
-                ButtonLike::new_rounded_right("draft-decision-trigger")
-                    .layer(ui::ElevationIndex::ModalSurface)
-                    .selected_style(ButtonStyle::Tinted(TintColor::Accent))
-                    .width(rems_from_px(20_f32))
-                    .height(rems_from_px(20_f32).into())
-                    .disabled(sending)
-                    .child(Icon::new(if menu_open { IconName::ChevronUp } else { IconName::ChevronDown }).size(IconSize::XSmall)),
-            )
-            .with_handle(menu_handle)
-            .anchor(gpui::Anchor::BottomRight)
-            .menu(move |window, cx| {
-                let panel = panel.clone();
-                Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
-                    if destination == Destination::GitHub {
-                        let decisions: &[Decision] = if own_pr {
-                            &[Decision::Comment]
-                        } else {
-                            &[Decision::Comment, Decision::Approve, Decision::RequestChanges]
-                        };
-                        for &choice in decisions {
-                            let panel = panel.clone();
-                            menu = menu.toggleable_entry(choice.label(), choice == decision, IconPosition::Start, None, move |_, cx| {
-                                panel.update(cx, |panel, cx| panel.set_decision(choice, cx)).ok();
-                            });
-                        }
-                        menu = menu.separator();
-                        let save_panel = panel.clone();
-                        menu = menu.entry("Save as pending review", None, move |window, cx| {
-                            save_panel.update(cx, |panel, cx| panel.send_draft(true, window, cx)).ok();
-                        });
-                        let switch_panel = panel;
-                        menu = menu.entry("Send to a coding agent instead", None, move |_, cx| {
-                            switch_panel.update(cx, |panel, cx| panel.set_destination(Destination::Agent, cx)).ok();
-                        });
-                    } else {
-                        let switch_panel = panel;
-                        menu = menu.entry("Comment on GitHub instead", None, move |_, cx| {
-                            switch_panel.update(cx, |panel, cx| panel.set_destination(Destination::GitHub, cx)).ok();
-                        });
+        let destinations = [
+            (Destination::GitHub, "send-to-github", "GitHub review", IconName::Send),
+            (Destination::Agent, "send-to-agent", "Coding agent", IconName::Terminal),
+        ]
+        .into_iter()
+        .map(|(destination, id, label, icon)| {
+            let selected = footer.destination == destination;
+            let button = ButtonLike::new(id)
+                .selected_style(ButtonStyle::Filled)
+                .disabled(sending)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .justify_center()
+                        .gap_1()
+                        .child(Icon::new(icon).size(IconSize::XSmall).color(if selected { Color::Default } else { Color::Muted }))
+                        .child(Label::new(label).color(if selected { Color::Default } else { Color::Muted })),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.destination_of(this.open_round()) != destination {
+                        this.set_destination(destination, cx);
                     }
-                    menu
-                }))
-            });
-        let primary_color = match (destination, decision) {
-            (Destination::GitHub, Decision::RequestChanges) => Color::Error,
-            (Destination::GitHub, Decision::Approve) => Color::Success,
-            _ => Color::Accent,
+                }));
+            segment(id, selected, 1., button).into_any_element()
+        })
+        .collect::<Vec<_>>();
+
+        let events = footer
+            .events
+            .iter()
+            .map(|&event| {
+                let selected = footer.event == event;
+                let (id, color) = event_style(event);
+                let button = ButtonLike::new(id)
+                    .style(ButtonStyle::Subtle)
+                    .selected_style(ButtonStyle::Transparent)
+                    .disabled(sending || pending)
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .justify_center()
+                            .child(Label::new(event.label()).color(if selected { color } else { Color::Muted }).single_line()),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_decision(event, cx)));
+                let tint = color.color(cx);
+                segment(id, selected, if selected { 1.6 } else { 1. }, button)
+                    .rounded_sm()
+                    .when(selected, |cell| {
+                        cell.bg(tint.opacity(0.15)).border_1().border_color(tint.opacity(0.33))
+                    })
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>();
+
+        let primary_color = match footer.destination {
+            Destination::GitHub => event_style(footer.event).1,
+            Destination::Agent => Color::Accent,
         };
-        let primary = ButtonLike::new_rounded_left("draft-send")
-            .layer(ui::ElevationIndex::ModalSurface)
-            .size(ButtonSize::Compact)
+        let primary = ButtonLike::new("draft-send")
+            .style(ButtonStyle::Filled)
+            .size(ButtonSize::Medium)
             .disabled(sending)
             .child(
                 h_flex()
-                    .gap_1()
+                    .gap_1p5()
                     .child(
-                        Icon::new(match destination {
+                        Icon::new(match footer.destination {
                             Destination::GitHub => IconName::Send,
                             Destination::Agent => IconName::Terminal,
                         })
                         .size(IconSize::XSmall)
                         .color(primary_color),
                     )
-                    .child(Label::new(primary_label).size(LabelSize::Small).mr_0p5()),
+                    .child(Label::new(footer.primary)),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
                 if pending {
@@ -641,6 +603,19 @@ impl ReviewPanel {
                     this.send_draft(false, window, cx)
                 }
             }));
+
+        let field_label = |text: &'static str| Label::new(text).size(LabelSize::Small).color(Color::Muted);
+        let segmented = |children: Vec<AnyElement>| {
+            h_flex()
+                .w_full()
+                .p(px(1.75))
+                .gap(px(1.75))
+                .rounded_md()
+                .border_1()
+                .border_color(colors.border)
+                .bg(colors.panel_background)
+                .children(children)
+        };
 
         Some(
             v_flex()
@@ -653,59 +628,8 @@ impl ReviewPanel {
                 .border_t_1()
                 .border_color(colors.border)
                 .bg(colors.title_bar_background)
-                .child(
-                    h_flex()
-                        .w_full()
-                        .gap_2()
-                        .child(div().flex_1().min_w_0().child(Label::new(label).size(LabelSize::Small).color(Color::Muted).truncate()))
-                        .child(
-                            Button::new("open-draft-tab", "Open draft")
-                                .style(ButtonStyle::Outlined)
-                                .size(ButtonSize::Compact)
-                                .label_size(LabelSize::Small)
-                                .end_icon(Icon::new(IconName::ArrowUpRight).size(IconSize::XSmall))
-                                .on_click(cx.listener(|this, _, window, cx| this.open_draft_tab(window, cx))),
-                        ),
-                )
-                .child(
-                    Label::new(if empty_note {
-                        "Nothing in the draft yet. Tick findings, flag acceptance test cases, or add your comments."
-                            .to_string()
-                    } else {
-                        chips.join(" · ")
-                    })
-                    .size(LabelSize::Small)
-                    .color(if empty_note { Color::Muted } else { Color::Default }),
-                )
-                .when(destination == Destination::Agent, |composer| {
-                    composer.child(
-                        h_flex()
-                            .w_full()
-                            .gap_2()
-                            .px_2()
-                            .py_1()
-                            .rounded_sm()
-                            .border_1()
-                            .border_color(colors.border_variant)
-                            .child(Label::new("Thread").size(LabelSize::Small).color(Color::Muted))
-                            .child(Label::new(format!("New: Fix round {number}")).size(LabelSize::Small)),
-                    )
-                })
-                .when_some(summary, |composer, editor| {
-                    composer.child(
-                        div()
-                            .w_full()
-                            .px_2()
-                            .py_1p5()
-                            .rounded_sm()
-                            .border_1()
-                            .border_color(colors.border_variant)
-                            .bg(colors.editor_background)
-                            .child(editor),
-                    )
-                })
-                .when(moved, |composer| {
-                    composer.child(
+                .when(moved, |footer_element| {
+                    footer_element.child(
                         Label::new(format!(
                             "The PR moved since you drafted. Comments point at {}.",
                             short(&round.as_ref().map(|round| round.sha.clone()).unwrap_or_default())
@@ -714,38 +638,74 @@ impl ReviewPanel {
                         .color(Color::Warning),
                     )
                 })
-                .when_some(error, |composer, error| {
-                    composer.child(Label::new(error).size(LabelSize::Small).color(Color::Error))
+                .when_some(error, |footer_element, error| {
+                    footer_element.child(Label::new(error).size(LabelSize::Small).color(Color::Error))
+                })
+                .child(v_flex().gap_1().child(field_label("Send to")).child(segmented(destinations)))
+                .when(!events.is_empty(), |footer_element| {
+                    footer_element.child(v_flex().gap_1().child(field_label("As")).child(segmented(events)))
+                })
+                .when_some(summary, |footer_element, editor| {
+                    let focus = editor.focus_handle(cx);
+                    footer_element.child(
+                        div()
+                            .id("draft-summary")
+                            .debug_selector(|| "draft-summary".into())
+                            .w_full()
+                            .min_h(px(84.))
+                            .px(px(7.))
+                            .py(px(5.25))
+                            .rounded_md()
+                            .border_1()
+                            .border_color(colors.border_variant)
+                            .bg(colors.editor_background)
+                            .cursor_text()
+                            .on_click(move |_, window, cx| window.focus(&focus, cx))
+                            .child(editor),
+                    )
                 })
                 .child(
                     h_flex()
                         .w_full()
-                        .gap_2()
-                        .when(destination == Destination::GitHub && !pending, |row| {
+                        .gap_1()
+                        .when(footer.save_pending, |row| {
                             row.child(
-                                Button::new("draft-save-pending", "Save as pending")
-                                    .style(ButtonStyle::Outlined)
-                                    .size(ButtonSize::Compact)
-                                    .label_size(LabelSize::Small)
-                                    .disabled(sending || round.is_none())
-                                    .tooltip(Tooltip::text("Saves a pending review on GitHub. Only you see it until you submit."))
-                                    .on_click(cx.listener(|this, _, window, cx| this.send_draft(true, window, cx))),
+                                div().debug_selector(|| "draft-save-pending".into()).child(
+                                    Button::new("draft-save-pending", "Save as pending")
+                                        .style(ButtonStyle::Subtle)
+                                        .size(ButtonSize::Medium)
+                                        .color(Color::Muted)
+                                        .disabled(sending)
+                                        .tooltip(Tooltip::text("Saves a pending review on GitHub. Only you see it until you submit."))
+                                        .on_click(cx.listener(|this, _, window, cx| this.send_draft(true, window, cx))),
+                                ),
                             )
                         })
                         .child(div().flex_1())
-                        .child(SplitButton::new(primary, menu.into_any_element())),
-                )
-                .child(
-                    Label::new(match destination {
-                        Destination::GitHub if own_pr => "Your own PR: GitHub allows only a comment. The menu sends to a coding agent instead.",
-                        Destination::GitHub => "One GitHub review: inline comments, the summary, and the acceptance test cases.",
-                        Destination::Agent => "A new Claude thread fixes the items and answers each one.",
-                    })
-                    .size(LabelSize::Small)
-                    .color(Color::Muted),
+                        .child(div().debug_selector(|| "draft-send".into()).child(primary)),
                 )
                 .into_any_element(),
         )
+    }
+}
+
+/// One choice of a segmented control in the footer. A choice takes `grow`
+/// shares of the row, so the picked event gets more width.
+fn segment(id: &'static str, selected: bool, grow: f32, button: ButtonLike) -> Div {
+    div()
+        .flex_grow(grow)
+        .flex_basis(px(0.))
+        .min_w_0()
+        .debug_selector(move || id.to_string())
+        .child(button.full_width().toggle_state(selected))
+}
+
+/// The selector id and the color of a review event.
+fn event_style(event: Decision) -> (&'static str, Color) {
+    match event {
+        Decision::Comment => ("as-comment", Color::Accent),
+        Decision::Approve => ("as-approve", Color::Success),
+        Decision::RequestChanges => ("as-request-changes", Color::Error),
     }
 }
 
@@ -758,5 +718,196 @@ fn state_word(state: RoundState) -> &'static str {
         RoundState::Failed => "failed",
         RoundState::Partial => "partly sent",
         RoundState::Unknown => "being checked on GitHub",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        github::GlobalGitHub,
+        start::GlobalAgentThreads,
+        test_support::{FakeAgentThreads, FakeGitHub, FixtureReview, GitHubCall, add_review_panel},
+    };
+    use fs::FakeFs;
+    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use project::Project;
+    use settings::SettingsStore;
+    use std::rc::Rc;
+
+    struct Dock {
+        review: FixtureReview,
+        panel: Entity<ReviewPanel>,
+        github: Arc<FakeGitHub>,
+        threads: Rc<FakeAgentThreads>,
+        _data: crate::paths::DataRootGuard,
+    }
+
+    /// The Review dock of PR 47233 with a fake GitHub and fake agent
+    /// threads. `login` is your GitHub login.
+    async fn open_dock<'a>(login: &str, cx: &'a mut TestAppContext) -> Option<(Dock, &'a mut VisualTestContext)> {
+        let Some(review) = FixtureReview::load("pr-47233").unwrap() else {
+            eprintln!("skipped: zed8/review-cycle/fixtures is missing");
+            return None;
+        };
+        let data = review.use_data();
+        let github = Arc::new(review.github());
+        github.set_login(login);
+        let threads = Rc::new(FakeAgentThreads::default());
+        cx.update(|cx| {
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+            cx.set_global(GlobalGitHub(github.clone()));
+            cx.set_global(GlobalAgentThreads(threads.clone()));
+        });
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(&review.worktree, serde_json::json!({})).await;
+        let project = Project::test(fs, [review.worktree.as_path()], cx).await;
+        let (workspace, cx) = cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        let panel = workspace.update_in(cx, |workspace, window, cx| {
+            let panel = add_review_panel(workspace, window, cx);
+            workspace.open_panel::<ReviewPanel>(window, cx);
+            panel
+        });
+        cx.run_until_parked();
+        Some((Dock { review, panel, github, threads, _data: data }, cx))
+    }
+
+    fn click(selector: &'static str, cx: &mut VisualTestContext) {
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("the dock shows no {selector}"));
+        cx.simulate_click(bounds.center(), Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    fn shows(selector: &'static str, cx: &mut VisualTestContext) -> bool {
+        cx.debug_bounds(selector).is_some()
+    }
+
+    fn saved_round(dock: &Dock) -> Round {
+        let json = std::fs::read_to_string(review_round::round_path(&dock.review.review_dir(), 1)).unwrap();
+        serde_json::from_str(&json).unwrap()
+    }
+
+    fn posts(dock: &Dock) -> Vec<(String, serde_json::Value)> {
+        dock.github
+            .calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                GitHubCall::Post { endpoint, body } => Some((endpoint, body)),
+                GitHubCall::Comment { .. } => None,
+            })
+            .collect()
+    }
+
+    fn comments(dock: &Dock) -> Vec<String> {
+        dock.github
+            .calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                GitHubCall::Comment { body, .. } => Some(body),
+                GitHubCall::Post { .. } => None,
+            })
+            .collect()
+    }
+
+    #[gpui::test]
+    async fn submit_review_posts_one_review_and_one_acceptance_test_comment(cx: &mut TestAppContext) {
+        let Some((dock, cx)) = open_dock("reviewer", cx).await else {
+            return;
+        };
+        dock.panel.update(cx, |panel, cx| {
+            panel.tick_draft_item("agent:br-01", true, cx);
+            panel.tick_draft_item("agent:gr-01", true, cx);
+            panel.set_finding_lines("agent:gr-01", None, cx);
+        });
+        cx.run_until_parked();
+
+        click("as-comment", cx);
+        click("draft-summary", cx);
+        cx.simulate_input("Two things to fix.");
+        click("draft-send", cx);
+
+        let comments = comments(&dock);
+        assert_eq!(comments.len(), 1, "one acceptance test comment");
+        assert!(comments[0].starts_with("Acceptance test: 5 cases to look at."));
+        let posts = posts(&dock);
+        assert_eq!(posts.len(), 1, "one review: {posts:?}");
+        let (endpoint, review) = &posts[0];
+        assert_eq!(endpoint, "repos/{owner}/{repo}/pulls/47233/reviews");
+        assert_eq!(review["event"], "COMMENT");
+        let body = review["body"].as_str().unwrap_or_default();
+        assert!(body.contains("Two things to fix."), "{body}");
+        assert!(body.contains("Only the main port is picked free here."), "the finding with no lines goes in the body: {body}");
+        assert!(!body.contains("### AT3"));
+        let inline = review["comments"].as_array().cloned().unwrap_or_default();
+        assert_eq!(inline.len(), 1, "{inline:?}");
+        assert!(inline[0]["path"].as_str().unwrap_or_default().ends_with("harness.mjs"));
+        assert_eq!(inline[0]["line"], 164);
+        assert_eq!(inline[0]["start_line"], 161);
+        assert_eq!(saved_round(&dock).state, RoundState::Sent);
+    }
+
+    #[gpui::test]
+    async fn save_as_pending_keeps_the_review_on_github_until_you_submit_it(cx: &mut TestAppContext) {
+        let Some((dock, cx)) = open_dock("reviewer", cx).await else {
+            return;
+        };
+        click("draft-save-pending", cx);
+        let posts_after_save = posts(&dock);
+        assert_eq!(posts_after_save.len(), 1);
+        assert!(posts_after_save[0].1.get("event").is_none_or(|event| event.is_null()));
+        assert_eq!(saved_round(&dock).state, RoundState::Pending);
+        assert!(!shows("draft-save-pending", cx), "a pending review only submits");
+
+        click("draft-send", cx);
+        let posts = posts(&dock);
+        assert_eq!(posts.len(), 2);
+        assert!(posts[1].0.ends_with("/events"), "{}", posts[1].0);
+        assert_eq!(posts[1].1["event"], "REQUEST_CHANGES");
+        assert_eq!(saved_round(&dock).state, RoundState::Sent);
+    }
+
+    #[gpui::test]
+    async fn send_to_agent_sends_one_message_to_a_new_agent_thread(cx: &mut TestAppContext) {
+        let Some((dock, cx)) = open_dock("reviewer", cx).await else {
+            return;
+        };
+        assert!(shows("as-approve", cx));
+        click("send-to-agent", cx);
+        assert!(!shows("as-approve", cx), "the agent takes no event");
+        assert!(!shows("draft-save-pending", cx));
+        let footer = dock
+            .panel
+            .read_with(cx, |panel, _| crate::review_state::draft_footer(&panel.state, false))
+            .unwrap();
+        assert_eq!(footer.primary, "Send to agent");
+
+        click("draft-send", cx);
+        let started = dock.threads.started();
+        assert_eq!(started.len(), 1, "one message to one agent thread");
+        assert_eq!(started[0].title, "Fix");
+        let round_path = review_round::round_path(&dock.review.review_dir(), 1);
+        assert!(started[0].command.contains("/sdlc:review-fix"), "{}", started[0].command);
+        assert!(started[0].command.contains(&round_path.display().to_string()), "{}", started[0].command);
+        assert!(dock.github.calls().is_empty(), "nothing goes to GitHub");
+        let round = saved_round(&dock);
+        assert_eq!(round.state, RoundState::Sent);
+        assert_eq!(round.destination, Some(Destination::Agent));
+        assert_eq!(round.included().count(), 5);
+    }
+
+    #[gpui::test]
+    async fn your_own_pr_offers_only_comment(cx: &mut TestAppContext) {
+        let Some((_dock, cx)) = open_dock("scdekov", cx).await else {
+            return;
+        };
+        click("send-to-github", cx);
+        assert!(shows("as-comment", cx));
+        assert!(!shows("as-approve", cx));
+        assert!(!shows("as-request-changes", cx));
     }
 }

@@ -24,10 +24,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use ui::{
-    ContextMenu, IconPosition, PopoverMenu, TintColor,
-    Tooltip, prelude::*,
-};
+use ui::{ContextMenu, PopoverMenu, PopoverMenuHandle, TintColor, Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::{
     Workspace,
