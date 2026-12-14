@@ -10,7 +10,10 @@ use gpui::{
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use ui::{ContextMenu, PopoverMenu, Switch, ToggleState, Tooltip, prelude::*};
+use crate::review_state::{AcceptanceOverview, CaseDetail, CaseTone, EvidenceTab, acceptance_overview, case_detail};
+use std::collections::HashSet;
+use theme::ThemeColors;
+use ui::{Checkbox, ContextMenu, PopoverMenu, ToggleState, Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::item::{Item, ItemEvent};
 
@@ -23,6 +26,8 @@ pub struct ManualTestResults {
     pub sha: String,
     #[serde(default)]
     pub instance: String,
+    #[serde(default)]
+    pub started_at: String,
     #[serde(default)]
     pub ended_at: String,
     #[serde(default)]
@@ -54,6 +59,15 @@ pub struct TestCase {
     pub status: String,
     #[serde(default)]
     pub error: String,
+    /// `high`, `medium` or `low`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub priority: String,
+    /// The result of each run of a case that ran more than once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runs: Vec<String>,
+    /// The evidence files of each step, by step. The skill may leave it out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub step_evidence: Vec<Vec<String>>,
     /// Paths relative to the `acceptance-test` folder.
     #[serde(default)]
     pub evidence: Vec<String>,
@@ -329,12 +343,7 @@ pub fn pr_comment(results: &ManualTestResults, folder: &Path) -> PrComment {
     }
 }
 
-enum Evidence {
-    Image(PathBuf),
-    Text { path: PathBuf, text: String },
-}
-
-fn is_image(path: &Path) -> bool {
+pub(crate) fn is_image(path: &Path) -> bool {
     matches!(
         path.extension().and_then(|ext| ext.to_str()).map(|ext| ext.to_ascii_lowercase()).as_deref(),
         Some("png" | "jpg" | "jpeg" | "gif" | "webp")
@@ -345,9 +354,11 @@ fn is_frame(path: &str) -> bool {
     path.contains("-frame-")
 }
 
-/// Post comment in the preview: the Review panel posts it with `gh`.
+/// Post comment in the preview: the Review panel posts it with `gh`. A
+/// tick puts a case in the review draft or takes it out, as the dock does.
 pub enum ManualTestEvent {
     Post(PrComment),
+    Tick { case_id: String, include: bool },
 }
 
 enum PostState {
@@ -360,8 +371,14 @@ pub struct ManualTestView {
     path: PathBuf,
     results: ManualTestResults,
     selected: usize,
-    /// The frame picked under the GIF, by its index in the frame list.
-    frame: Option<usize>,
+    /// The evidence tab of the open case, by its index.
+    evidence_tab: usize,
+    /// The large screenshot of the Screenshots tab, by its index.
+    shot: usize,
+    /// The case groups that you closed, by title.
+    collapsed: HashSet<&'static str>,
+    /// Edit on the draft card shows your comment and the screenshots.
+    editing: bool,
     /// Your comment on the selected case.
     note_editor: Entity<Editor>,
     /// The tab shows the PR comment instead of the cases.
@@ -432,7 +449,10 @@ impl ManualTestView {
             path,
             results,
             selected,
-            frame: None,
+            evidence_tab: 0,
+            shot: 0,
+            collapsed: HashSet::new(),
+            editing: false,
             note_editor,
             preview: false,
             post_state: PostState::Idle,
@@ -515,7 +535,8 @@ impl ManualTestView {
         self.results.cases.push(case);
         self.preview = false;
         self.selected = self.results.cases.len() - 1;
-        self.frame = None;
+        self.evidence_tab = 0;
+        self.shot = 0;
         self.load_note(window, cx);
         window.focus(&self.fields.title.focus_handle(cx), cx);
         cx.notify();
@@ -744,21 +765,41 @@ impl ManualTestView {
     fn select(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.save_note(cx);
         self.selected = ix;
-        self.frame = None;
+        self.evidence_tab = 0;
+        self.shot = 0;
+        self.editing = false;
         self.load_note(window, cx);
         cx.notify();
     }
 
-    fn toggle_include(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(case) = self.results.cases.get_mut(self.selected) else {
+    #[cfg(any(test, feature = "test-support"))]
+    /// Opens the case with `id`, as a click on its row does.
+    pub fn select_case(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.results.cases.iter().position(|case| case.id == id) {
+            self.select(index, window, cx);
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn results(&self) -> &ManualTestResults {
+        &self.results
+    }
+
+    /// Ticks or unticks a case for the review draft. The Review panel puts
+    /// it in the draft, so the dock shows the tick at once.
+    fn set_ticked(&mut self, index: usize, include: bool, cx: &mut Context<Self>) {
+        let Some(case) = self.results.cases.get_mut(index) else {
             return;
         };
-        case.include = !case.include;
-        let include = case.include;
-        write_case(&self.path, case).log_err();
-        if include {
-            window.focus(&self.note_editor.focus_handle(cx), cx);
+        if case.include == include {
+            return;
         }
+        case.include = include;
+        let case_id = case.id.clone();
+        if let Err(error) = write_include(&self.path, &case_id, include) {
+            self.error = Some(format!("Cannot save the tick: {error:#}"));
+        }
+        cx.emit(ManualTestEvent::Tick { case_id, include });
         cx.notify();
     }
 
@@ -804,175 +845,493 @@ impl ManualTestView {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
 
-    fn evidence(&self, case: &TestCase) -> (Option<Evidence>, Vec<PathBuf>) {
-        let folder = self.folder();
-        let frames: Vec<PathBuf> = case
-            .evidence
-            .iter()
-            .filter(|path| is_frame(path))
-            .map(|path| folder.join(path))
-            .collect();
-        let main = case.evidence.iter().filter(|path| !is_frame(path)).map(|path| folder.join(path)).find_map(
-            |path| {
-                if is_image(&path) {
-                    return Some(Evidence::Image(path));
-                }
-                let text = std::fs::read_to_string(&path).ok()?;
-                let text: String = text.chars().take(6000).collect();
-                Some(Evidence::Text { path, text })
-            },
-        );
-        let main = match self.frame.and_then(|ix| frames.get(ix)) {
-            Some(frame) => Some(Evidence::Image(frame.clone())),
-            None => main.or_else(|| frames.first().cloned().map(Evidence::Image)),
-        };
-        (main, frames)
-    }
-
-    fn status_label(status: &str) -> (&'static str, Color) {
-        match status {
-            "note" => ("Note", Color::Accent),
-            "pass" => ("Pass", Color::Success),
-            "fail" => ("Fail", Color::Error),
-            "blocked" => ("Blocked", Color::Warning),
-            _ => ("Pending", Color::Muted),
+    fn tone_color(tone: CaseTone) -> Color {
+        match tone {
+            CaseTone::Pass => Color::Success,
+            CaseTone::Fail => Color::Error,
+            CaseTone::Blocked => Color::Warning,
+            CaseTone::Note => Color::Accent,
+            CaseTone::Pending => Color::Muted,
         }
     }
 
-    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (passed, failed, blocked) = self.results.counts();
-        let sha = &self.results.sha[..self.results.sha.len().min(7)];
-        let folder = self.folder();
-        let flagged = self.results.cases.iter().filter(|case| case.to_post() && !self.is_sent_in_round(case)).count();
-        let posted = self.results.cases.iter().filter(|case| !case.posted_at.is_empty()).count();
-        h_flex()
-            .w_full()
-            .px_4()
-            .py_2()
-            .gap_3()
-            .flex_wrap()
-            .border_b_1()
-            .border_color(cx.theme().colors().border_variant)
-            .bg(cx.theme().colors().panel_background)
-            .child(Label::new(format!("{passed} passed")).size(LabelSize::Small).color(Color::Success))
-            .child(Label::new(format!("{failed} failed")).size(LabelSize::Small).color(if failed > 0 {
-                Color::Error
-            } else {
-                Color::Muted
-            }))
-            .child(Label::new(format!("{blocked} blocked")).size(LabelSize::Small).color(if blocked > 0 {
-                Color::Warning
-            } else {
-                Color::Muted
-            }))
-            .child(
-                div().flex_1().min_w_0().child(
-                    Label::new(format!("{} · {sha}", self.results.instance))
-                        .size(LabelSize::Small)
-                        .color(Color::Muted)
-                        .truncate(),
-                ),
-            )
-            .child(
-                Button::new("new-steps-case", "New case")
+    fn status_label(status: &str) -> (&'static str, Color) {
+        let tone = CaseTone::of(status);
+        let label = match tone {
+            CaseTone::Note => "Note",
+            CaseTone::Pass => "Pass",
+            CaseTone::Fail => "Fail",
+            CaseTone::Blocked => "Blocked",
+            CaseTone::Pending => "Pending",
+        };
+        (label, Self::tone_color(tone))
+    }
+
+    /// A result or a count in a thin border of its color.
+    fn status_chip(text: &'static str, color: Color, cx: &App) -> impl IntoElement {
+        div()
+            .flex_none()
+            .px(px(3.5))
+            .rounded_sm()
+            .border_1()
+            .border_color(color.color(cx).opacity(0.33))
+            .child(Label::new(text).size(LabelSize::Small).color(color))
+    }
+
+    fn render_new_case_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity().downgrade();
+        PopoverMenu::new("new-case-menu")
+            .menu(move |window, cx| {
+                let view = view.clone();
+                Some(ContextMenu::build(window, cx, move |menu, _, _| {
+                    let steps_view = view.clone();
+                    let screenshot_view = view.clone();
+                    menu.entry("Case", None, move |window, cx| {
+                        steps_view
+                            .update(cx, |this, cx| this.new_case(CaseKind::Steps, window, cx))
+                            .log_err();
+                    })
+                    .entry("Screenshot case", None, move |window, cx| {
+                        screenshot_view
+                            .update(cx, |this, cx| this.new_case(CaseKind::Screenshot, window, cx))
+                            .log_err();
+                    })
+                }))
+            })
+            .trigger(
+                Button::new("new-case", "New case")
                     .style(ButtonStyle::Subtle)
-                    .label_size(LabelSize::Small)
-                    .start_icon(Icon::new(IconName::Plus).size(IconSize::XSmall))
-                    .tooltip(Tooltip::text("Report a case with steps, expected and observed"))
-                    .on_click(cx.listener(|this, _, window, cx| this.new_case(CaseKind::Steps, window, cx))),
-            )
-            .child(
-                Button::new("new-screenshot-case", "New screenshot case")
-                    .style(ButtonStyle::Subtle)
-                    .label_size(LabelSize::Small)
-                    .start_icon(Icon::new(IconName::Image).size(IconSize::XSmall))
-                    .tooltip(Tooltip::text("Report a screenshot with your text and no steps, for example a UX issue"))
-                    .on_click(cx.listener(|this, _, window, cx| this.new_case(CaseKind::Screenshot, window, cx))),
-            )
-            .child(
-                Button::new("evidence-folder", "Evidence folder")
-                    .style(ButtonStyle::Subtle)
-                    .label_size(LabelSize::Small)
-                    .on_click(move |_, _, cx| cx.reveal_path(&folder)),
-            )
-            .child(div().h_4().w_px().bg(cx.theme().colors().border_variant))
-            .child(
-                Label::new(match (flagged, posted) {
-                    (0, 0) => "Nothing in the review draft".to_string(),
-                    (0, posted) => format!("✓ {posted} posted"),
-                    (flagged, 0) => format!("{flagged} in the review draft"),
-                    (flagged, posted) => format!("{flagged} in the review draft · ✓ {posted} posted"),
-                })
-                .size(LabelSize::Small)
-                .color(if flagged > 0 { Color::Accent } else { Color::Muted }),
+                    .start_icon(Icon::new(IconName::Plus).size(IconSize::XSmall).color(Color::Muted))
+                    .end_icon(Icon::new(IconName::ChevronDown).size(IconSize::XSmall).color(Color::Muted)),
             )
     }
 
-    fn render_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = cx.theme().colors();
+    /// The status bar: the result and the draft count, New case and the
+    /// evidence folder. Under it, the line of the run.
+    fn render_toolbar(&self, overview: &AcceptanceOverview, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = cx.theme().colors().clone();
+        let folder = self.folder();
+        let charter = folder.join("charter.md");
+        let result_color = if overview.done { Color::Success } else { Color::Accent };
+        v_flex()
+            .w_full()
+            .flex_none()
+            .child(
+                h_flex()
+                    .debug_selector(|| "acceptance-status-bar".into())
+                    .h(px(32.))
+                    .pl(px(10.5))
+                    .pr(px(5.25))
+                    .gap(px(7.))
+                    .border_b_1()
+                    .border_color(colors.border_variant)
+                    .child(div().size(px(5.25)).flex_none().rounded_full().bg(result_color.color(cx)))
+                    .child(Label::new(overview.result.clone()).color(result_color))
+                    .when_some(overview.blocked.clone(), |bar, blocked| {
+                        bar.child(Label::new(blocked).color(Color::Warning))
+                    })
+                    .child(Label::new(overview.draft.clone()).color(Color::Accent))
+                    .child(div().flex_1())
+                    .child(self.render_new_case_menu(cx))
+                    .child(
+                        IconButton::new("evidence-folder", IconName::Folder)
+                            .icon_size(IconSize::Small)
+                            .icon_color(Color::Muted)
+                            .tooltip(Tooltip::text("Open the evidence folder"))
+                            .on_click(move |_, _, cx| cx.reveal_path(&folder)),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .px(px(10.5))
+                    .py(px(7.))
+                    .gap_1()
+                    .border_b_1()
+                    .border_color(colors.border_variant)
+                    .child(
+                        div().min_w_0().child(
+                            Label::new(overview.run_line.clone())
+                                .size(LabelSize::Small)
+                                .color(Color::Muted)
+                                .truncate(),
+                        ),
+                    )
+                    .when(charter.exists(), |line| {
+                        line.child(Label::new("·").size(LabelSize::Small).color(Color::Muted)).child(
+                            Button::new("open-charter", "charter.md")
+                                .style(ButtonStyle::Transparent)
+                                .label_size(LabelSize::Small)
+                                .color(Color::Muted)
+                                .tooltip(Tooltip::text("Open the charter of the run"))
+                                .on_click(move |_, _, cx| cx.open_with_system(&charter)),
+                        )
+                    }),
+            )
+    }
+
+    fn render_list(&self, overview: &AcceptanceOverview, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = cx.theme().colors().clone();
         let selected_bg = colors.element_selected;
         let hover = colors.ghost_element_hover;
-        let rows = self.results.cases.iter().enumerate().map(|(ix, case)| {
-            let (status, color) = Self::status_label(&case.status);
-            let kind = case
-                .evidence
-                .iter()
-                .find(|path| !is_frame(path))
-                .and_then(|path| Path::new(path).extension().and_then(|ext| ext.to_str()))
-                .map(|ext| ext.to_uppercase())
-                .unwrap_or_else(|| "none".to_string());
-            h_flex()
-                .id(("case", ix))
+        let groups = overview.groups.iter().map(|group| {
+            let title = group.title;
+            let open = !self.collapsed.contains(title);
+            let rows = group.cases.iter().map(|row| {
+                let index = row.index;
+                let tick_selector = format!("case-tick-{}", row.id);
+                let row_selector = format!("case-row-{}", row.id);
+                h_flex()
+                    .id(SharedString::from(row_selector.clone()))
+                    .debug_selector(move || row_selector.clone())
+                    .w_full()
+                    .h(px(24.5))
+                    .pl(px(17.5))
+                    .pr(px(3.5))
+                    .gap(px(7.))
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .when(index == self.selected, |row| row.bg(selected_bg))
+                    .hover(move |style| style.bg(hover))
+                    .on_click(cx.listener(move |this, _, window, cx| this.select(index, window, cx)))
+                    .child(
+                        div().flex_none().debug_selector(move || tick_selector.clone()).child(
+                            Checkbox::new(
+                                SharedString::from(format!("case-tick-{}", row.id)),
+                                if row.ticked { ToggleState::Selected } else { ToggleState::Unselected },
+                            )
+                            .on_click(cx.listener(move |this, state: &ToggleState, _, cx| {
+                                this.set_ticked(index, *state == ToggleState::Selected, cx)
+                            })),
+                        ),
+                    )
+                    .child(div().min_w(px(30.)).flex_none().child(Label::new(row.id.clone()).color(Color::Muted).single_line()))
+                    .child(div().flex_1().min_w_0().child(Label::new(row.title.clone()).truncate()))
+                    .when(row.shots > 0, |line| {
+                        line.child(
+                            h_flex()
+                                .flex_none()
+                                .gap(px(1.75))
+                                .child(Icon::new(IconName::Image).size(IconSize::XSmall).color(Color::Muted))
+                                .child(Label::new(row.shots.to_string()).size(LabelSize::Small).color(Color::Muted)),
+                        )
+                    })
+                    .child(
+                        Label::new(row.run.clone())
+                            .size(LabelSize::Small)
+                            .color(Self::tone_color(row.tone)),
+                    )
+            });
+            let header_selector = format!("case-group-{title}");
+            v_flex()
                 .w_full()
-                .px_3()
-                .py_1p5()
-                .gap_2()
-                .cursor_pointer()
-                .when(ix == self.selected, |row| row.bg(selected_bg))
-                .hover(move |style| style.bg(hover))
-                .on_click(cx.listener(move |this, _, window, cx| this.select(ix, window, cx)))
-                .child(div().w(px(40.)).child(Label::new(case.id.clone()).size(LabelSize::Small).color(Color::Muted)))
-                .child(div().flex_1().min_w_0().child(Label::new(case.title.clone()).truncate()))
                 .child(
-                    Label::new(if case.is_yours() { "yours".to_string() } else { kind })
-                        .size(LabelSize::Small)
-                        .color(if case.is_yours() { Color::Accent } else { Color::Muted }),
+                    h_flex()
+                        .id(SharedString::from(header_selector.clone()))
+                        .debug_selector(move || header_selector.clone())
+                        .h(px(24.5))
+                        .px(px(3.5))
+                        .gap(px(5.25))
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(hover))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !this.collapsed.remove(title) {
+                                this.collapsed.insert(title);
+                            }
+                            cx.notify();
+                        }))
+                        .child(
+                            Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight })
+                                .size(IconSize::XSmall)
+                                .color(Color::Muted),
+                        )
+                        .child(div().flex_1().child(Label::new(title).weight(FontWeight::MEDIUM)))
+                        .child(Label::new(group.meta.clone()).size(LabelSize::Small).color(Color::Muted)),
                 )
-                .child(Label::new(status).size(LabelSize::Small).color(color))
-                .child(div().w(px(12.)).flex_none().child(
-                    match (
-                        case.to_post() && !self.is_sent_in_round(case),
-                        case.posted_at.is_empty() && !(case.include && self.is_sent_in_round(case)),
-                    ) {
-                        (_, false) => Label::new("✓").size(LabelSize::Small).color(Color::Success),
-                        (true, true) => Label::new("⚑").size(LabelSize::Small).color(Color::Warning),
-                        (false, true) => Label::new(""),
-                    },
-                ))
+                .when(open, |group| group.children(rows))
         });
+        // 300 px as on the board, and less in a narrow pane, so the open
+        // case keeps most of the width.
         v_flex()
-            .id("cases")
-            .w(px(320.))
+            .w(relative(0.35))
+            .max_w(px(300.))
+            .min_w(px(180.))
             .flex_none()
             .h_full()
-            .overflow_y_scroll()
+            .p(px(3.5))
             .border_r_1()
             .border_color(colors.border_variant)
             .child(
-                div().px_3().pt_3().pb_1().child(
-                    Label::new(format!("Test cases · {}", self.results.cases.len()))
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
-                ),
+                v_flex()
+                    .id("cases")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .children(groups),
             )
-            .children(rows)
+            .when_some(overview.hint.clone(), |list, hint| {
+                list.child(
+                    div()
+                        .flex_none()
+                        .px(px(3.5))
+                        .py(px(7.))
+                        .child(Label::new(hint).size(LabelSize::Small).color(Color::Muted)),
+                )
+            })
     }
 
     fn render_field(label: &str, body: impl IntoElement) -> impl IntoElement {
         v_flex()
-            .gap_0p5()
+            .min_w_0()
             .child(Label::new(label.to_uppercase()).size(LabelSize::Small).color(Color::Muted))
             .child(body)
+    }
+
+    fn render_steps(&self, detail: &CaseDetail, selected_step: Option<usize>) -> impl IntoElement {
+        v_flex().children(detail.steps.iter().enumerate().map(|(ix, step)| {
+            let number = ix + 1;
+            h_flex()
+                .items_start()
+                .gap(px(7.))
+                .child(div().w(px(12.)).flex_none().child(Label::new(number.to_string()).color(Color::Muted)))
+                .child(div().flex_1().min_w_0().child(Label::new(step.text.clone())))
+                .when_some(step.evidence.clone(), |line, evidence| {
+                    line.child(Label::new(evidence).size(LabelSize::Small).color(
+                        if selected_step == Some(number) { Color::Accent } else { Color::Muted },
+                    ))
+                })
+        }))
+    }
+
+    fn render_facts(&self, case: &TestCase, detail: &CaseDetail, selected_step: Option<usize>) -> AnyElement {
+        let text = |text: &str| Label::new(text.to_string()).into_any_element();
+        let mut cells: Vec<(&'static str, AnyElement, bool)> = Vec::new();
+        if !case.precondition.is_empty() {
+            cells.push(("Precondition", text(&case.precondition), false));
+        }
+        if detail.screenshots.is_empty() {
+            if !detail.steps.is_empty() {
+                cells.push(("Steps", self.render_steps(detail, selected_step).into_any_element(), false));
+            }
+            if !case.expected.is_empty() {
+                cells.push(("Expected", text(&case.expected), false));
+            }
+            if !case.observed.is_empty() {
+                cells.push(("Observed", text(&case.observed), false));
+            }
+            if !case.covers.is_empty() {
+                cells.push(("Covers", text(&case.covers.join(", ")), false));
+            }
+            if !case.telemetry.is_empty() {
+                cells.push(("Telemetry", text(&case.telemetry), false));
+            }
+        } else {
+            let mut covers = case.covers.join(", ");
+            if !case.telemetry.is_empty() {
+                covers = format!("{covers} · telemetry: {}", case.telemetry);
+            }
+            cells.push(("Covers", text(&covers), false));
+            if !case.expected.is_empty() {
+                cells.push(("Expected", text(&case.expected), true));
+            }
+            if case.failed() && !case.observed.is_empty() {
+                cells.push(("Observed", text(&case.observed), true));
+            }
+        }
+        let grid = div()
+            .grid()
+            .grid_cols(2)
+            .gap_x(px(21.))
+            .gap_y(px(7.))
+            .children(cells.into_iter().map(|(label, body, full)| {
+                div().min_w_0().when(full, |cell| cell.col_span(2)).child(Self::render_field(label, body))
+            }));
+        v_flex()
+            .id("case-facts")
+            .flex_none()
+            .max_h(relative(0.45))
+            .overflow_y_scroll()
+            .px(px(14.))
+            .pb(px(7.))
+            .gap(px(7.))
+            .child(grid)
+            .when(!detail.screenshots.is_empty() && !detail.steps.is_empty(), |facts| {
+                facts.child(Self::render_field("Steps", self.render_steps(detail, selected_step)))
+            })
+            .into_any_element()
+    }
+
+    fn render_evidence_tabs(&self, detail: &CaseDetail, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = cx.theme().colors().clone();
+        let accent = colors.text_accent;
+        let tabs = detail.tabs.iter().enumerate().map(|(ix, tab)| {
+            let active = ix == self.evidence_tab;
+            let selector = format!("evidence-tab-{}", tab.label());
+            h_flex()
+                .id(SharedString::from(selector.clone()))
+                .debug_selector(move || selector.clone())
+                .h_full()
+                .px(px(10.5))
+                .gap(px(5.25))
+                .cursor_pointer()
+                .when(active, |tab| tab.border_b_1().border_color(accent))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.evidence_tab = ix;
+                    cx.notify();
+                }))
+                .child(Label::new(tab.label()).color(if active { Color::Default } else { Color::Muted }))
+                .when_some(
+                    match tab {
+                        EvidenceTab::Screenshots(count) => Some(*count),
+                        EvidenceTab::File(_) => None,
+                    },
+                    |tab, count| tab.child(Label::new(count.to_string()).size(LabelSize::Small).color(Color::Muted)),
+                )
+        });
+        h_flex()
+            .h(px(28.))
+            .flex_none()
+            .pl(px(7.))
+            .border_t_1()
+            .border_b_1()
+            .border_color(colors.border_variant)
+            .bg(colors.tab_bar_background)
+            .children(tabs)
+    }
+
+    fn render_screenshots(&self, detail: &CaseDetail, cx: &mut Context<Self>) -> AnyElement {
+        let colors = cx.theme().colors().clone();
+        let folder = self.folder();
+        let count = detail.screenshots.len();
+        let shot_ix = self.shot.min(count.saturating_sub(1));
+        let Some(shot) = detail.screenshots.get(shot_ix) else {
+            return div().into_any_element();
+        };
+        let number = shot_ix + 1;
+        let large_path = folder.join(&shot.path);
+        let open = large_path.clone();
+        let mut place = format!("{number} of {count}");
+        if let Some(step) = shot.step {
+            place.push_str(&format!(" · Step {step}"));
+        }
+        let file = Path::new(&shot.path).file_name().and_then(|name| name.to_str()).unwrap_or("").to_string();
+        let large_selector = format!("screenshot-large-{number}");
+        let thumbs = detail.screenshots.iter().enumerate().map(|(ix, thumb)| {
+            let picked = ix == shot_ix;
+            let selector = format!("screenshot-thumb-{}", ix + 1);
+            v_flex()
+                .id(SharedString::from(selector.clone()))
+                .debug_selector(move || selector.clone())
+                .flex_none()
+                .gap(px(2.))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.shot = ix;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .w(px(116.))
+                        .h(px(96.))
+                        .rounded_sm()
+                        .overflow_hidden()
+                        .border_1()
+                        .border_color(if picked { colors.border_focused } else { colors.border_variant })
+                        .bg(colors.panel_background)
+                        .child(img(folder.join(&thumb.path)).size_full().object_fit(ObjectFit::Cover)),
+                )
+                .child(
+                    div().w(px(116.)).child(
+                        Label::new(format!("{} · {}", ix + 1, thumb.caption))
+                            .size(LabelSize::Small)
+                            .color(if picked { Color::Default } else { Color::Muted })
+                            .truncate(),
+                    ),
+                )
+        });
+        h_flex()
+            .flex_1()
+            .min_h_0()
+            .items_start()
+            .gap(px(10.5))
+            .px(px(14.))
+            .py(px(10.5))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .gap(px(5.25))
+                    .child(
+                        div()
+                            .id(SharedString::from(large_selector.clone()))
+                            .debug_selector(move || large_selector.clone())
+                            .flex_1()
+                            .min_h_0()
+                            .rounded_sm()
+                            .overflow_hidden()
+                            .border_1()
+                            .border_color(colors.border_variant)
+                            .bg(colors.panel_background)
+                            .cursor_pointer()
+                            .tooltip(Tooltip::text("Open full size"))
+                            .on_click(move |_, _, cx| cx.open_with_system(&open))
+                            .child(img(large_path).size_full().object_fit(ObjectFit::Contain)),
+                    )
+                    .child(
+                        h_flex()
+                            .gap(px(7.))
+                            .child(Label::new(place).size(LabelSize::Small))
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Label::new(shot.caption.clone())
+                                        .size(LabelSize::Small)
+                                        .color(Color::Muted)
+                                        .truncate(),
+                                ),
+                            )
+                            .child(Label::new(file).size(LabelSize::Small).color(Color::Muted)),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .id("screenshot-strip")
+                    .flex_none()
+                    .h_full()
+                    .gap(px(7.))
+                    .overflow_y_scroll()
+                    .children(thumbs),
+            )
+            .into_any_element()
+    }
+
+    fn render_evidence_body(&self, detail: &CaseDetail, cx: &mut Context<Self>) -> AnyElement {
+        let tab = detail.tabs.get(self.evidence_tab.min(detail.tabs.len().saturating_sub(1)));
+        match tab {
+            Some(EvidenceTab::Screenshots(_)) => self.render_screenshots(detail, cx),
+            Some(EvidenceTab::File(path)) => {
+                let text = std::fs::read_to_string(self.folder().join(path))
+                    .map(|text| text.chars().take(20_000).collect::<String>())
+                    .unwrap_or_else(|error| format!("Cannot read {path}: {error}"));
+                div()
+                    .id("evidence-text")
+                    .debug_selector(|| "evidence-text".into())
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(px(14.))
+                    .py(px(7.))
+                    .child(Label::new(text).size(LabelSize::Small).buffer_font(cx))
+                    .into_any_element()
+            }
+            None => div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(Label::new("This case has no evidence file.").color(Color::Muted))
+                .into_any_element(),
+        }
     }
 
     fn render_detail(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -983,7 +1342,7 @@ impl ManualTestView {
                 .gap_1()
                 .child(Label::new("No test cases yet.").color(Color::Muted))
                 .child(
-                    Label::new("Run Acceptance test in the Review panel, or report a case with New case.")
+                    Label::new("Start the acceptance test, or add a case with New case.")
                         .size(LabelSize::Small)
                         .color(Color::Muted),
                 )
@@ -993,195 +1352,85 @@ impl ManualTestView {
             return self.render_your_case(&case, cx);
         }
         let colors = cx.theme().colors().clone();
+        let detail = case_detail(&case);
         let (status, color) = Self::status_label(&case.status);
-        let (main, frames) = self.evidence(&case);
-        let mut facts = v_flex().w(px(300.)).flex_none().gap_3();
-        if !case.covers.is_empty() {
-            facts = facts.child(Self::render_field("Covers", Label::new(case.covers.join(", ")).size(LabelSize::Small)));
-        }
-        if !case.precondition.is_empty() {
-            facts = facts.child(Self::render_field("Precondition", Label::new(case.precondition.clone()).size(LabelSize::Small)));
-        }
-        facts = facts.child(Self::render_field(
-            "Steps",
-            v_flex().gap_0p5().children(case.steps.iter().enumerate().map(|(ix, step)| {
-                Label::new(format!("{}. {step}", ix + 1)).size(LabelSize::Small)
-            })),
-        ));
-        facts = facts.child(Self::render_field("Expected", Label::new(case.expected.clone()).size(LabelSize::Small)));
-        if !case.observed.is_empty() {
-            facts = facts.child(Self::render_field(
-                "Observed",
-                Label::new(case.observed.clone()).size(LabelSize::Small).color(if case.failed() {
-                    Color::Error
-                } else {
-                    Color::Default
-                }),
-            ));
-        }
-        if !case.error.is_empty() {
-            facts = facts.child(Self::render_field(
-                "Console and network",
-                div()
-                    .p_1p5()
-                    .rounded_sm()
-                    .bg(colors.editor_background)
-                    .border_1()
-                    .border_color(colors.border_variant)
-                    .child(Label::new(case.error.clone()).size(LabelSize::Small).color(Color::Error).buffer_font(cx)),
-            ));
-        }
-        if !case.telemetry.is_empty() {
-            facts = facts.child(Self::render_field(
-                "Telemetry",
-                Label::new(case.telemetry.clone()).size(LabelSize::Small).color(Color::Muted),
-            ));
-        }
-
-        let viewer: AnyElement = match main {
-            Some(Evidence::Image(path)) => {
-                let open = path.clone();
-                v_flex()
-                    .id("evidence-image")
-                    .flex_1()
-                    .min_h_0()
-                    .gap_1()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(colors.border)
-                            .overflow_hidden()
-                            .child(img(path.clone()).size_full().object_fit(ObjectFit::Contain)),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                Label::new(path.file_name().and_then(|name| name.to_str()).unwrap_or("").to_string())
-                                    .size(LabelSize::Small)
-                                    .color(Color::Muted),
-                            )
-                            .child(div().flex_1())
-                            .child(
-                                Button::new("open-evidence", "Open full size")
-                                    .style(ButtonStyle::Subtle)
-                                    .label_size(LabelSize::Small)
-                                    .on_click(move |_, _, cx| cx.open_with_system(&open)),
-                            ),
-                    )
-                    .into_any_element()
-            }
-            Some(Evidence::Text { path, text }) => v_flex()
-                .id("evidence-text")
-                .flex_1()
-                .min_h_0()
-                .gap_1()
-                .child(
-                    div()
-                        .id("evidence-text-body")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .p_2()
-                        .rounded_md()
-                        .bg(colors.editor_background)
-                        .border_1()
-                        .border_color(colors.border)
-                        .child(Label::new(text).size(LabelSize::Small).buffer_font(cx)),
-                )
-                .child(
-                    Label::new(path.file_name().and_then(|name| name.to_str()).unwrap_or("").to_string())
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
-                )
-                .into_any_element(),
-            None => div()
-                .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(Label::new("This case has no evidence file.").color(Color::Warning))
-                .into_any_element(),
-        };
-        let strip = (!frames.is_empty()).then(|| {
-            h_flex().gap_1p5().children(frames.iter().enumerate().map(|(ix, frame)| {
-                let picked = self.frame == Some(ix);
-                div()
-                    .id(("frame", ix))
-                    .flex_1()
-                    .h(px(56.))
-                    .rounded_sm()
-                    .overflow_hidden()
-                    .border_1()
-                    .border_color(if picked { colors.border_focused } else { colors.border })
-                    .cursor_pointer()
-                    .tooltip(Tooltip::text(format!("Frame {}", ix + 1)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.frame = if this.frame == Some(ix) { None } else { Some(ix) };
-                        cx.notify();
-                    }))
-                    .child(img(frame.clone()).size_full().object_fit(ObjectFit::Cover))
-            }))
-        });
-
+        let selected_step = matches!(detail.tabs.get(self.evidence_tab), Some(EvidenceTab::Screenshots(_)))
+            .then(|| detail.screenshots.get(self.shot).and_then(|shot| shot.step))
+            .flatten();
+        let band_color = if case.status == "blocked" { cx.theme().status().warning } else { cx.theme().status().error };
         v_flex()
             .flex_1()
             .min_w_0()
             .h_full()
             .child(
                 h_flex()
-                    .px_4()
-                    .py_2p5()
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(colors.border_variant)
+                    .flex_none()
+                    .pt(px(10.5))
+                    .pb(px(7.))
+                    .px(px(14.))
+                    .gap(px(7.))
                     .child(Label::new(case.id.clone()).color(Color::Muted))
-                    .child(div().flex_1().min_w_0().child(Label::new(case.title.clone()).weight(FontWeight::SEMIBOLD).truncate()))
-                    .child(Label::new(status).size(LabelSize::Small).color(color))
+                    .child(
+                        div().min_w_0().child(
+                            Label::new(case.title.clone())
+                                .size(LabelSize::Large)
+                                .weight(FontWeight::SEMIBOLD)
+                                .truncate(),
+                        ),
+                    )
+                    .child(Self::status_chip(status, color, cx))
+                    .when(!detail.meta.is_empty(), |header| {
+                        header.child(Label::new(detail.meta.clone()).size(LabelSize::Small).color(Color::Muted))
+                    })
+                    .child(div().flex_1())
                     .child(
                         Button::new("copy-repro", "Copy repro steps")
                             .style(ButtonStyle::Subtle)
-                            .label_size(LabelSize::Small)
+                            .color(Color::Muted)
                             .on_click(cx.listener(|this, _, _, cx| this.copy_repro(cx))),
                     ),
             )
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .items_start()
-                    .gap_4()
-                    .p_4()
-                    .child(div().id("facts").h_full().overflow_y_scroll().child(facts))
-                    .child(v_flex().flex_1().min_w_0().h_full().gap_2().child(viewer).children(strip)),
-            )
-            .child(self.render_flag_card(&case, cx))
+            .when_some(detail.reason.clone(), |pane, reason| {
+                pane.child(
+                    div()
+                        .debug_selector(|| "case-reason".into())
+                        .flex_none()
+                        .mx(px(14.))
+                        .mb(px(10.5))
+                        .px(px(10.5))
+                        .py(px(7.))
+                        .rounded_sm()
+                        .bg(band_color.opacity(0.1))
+                        .border_1()
+                        .border_color(band_color.opacity(0.25))
+                        .child(Label::new(reason)),
+                )
+            })
+            .child(self.render_facts(&case, &detail, selected_step))
+            .child(self.render_evidence_tabs(&detail, cx))
+            .child(self.render_evidence_body(&detail, cx))
+            .child(self.render_draft_card(&case, &colors, cx))
             .into_any_element()
     }
 }
 
 impl ManualTestView {
-    /// "Flag for the PR": a switch, then your comment and the screenshots
-    /// that go with it.
-    fn render_flag_card(&self, case: &TestCase, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = cx.theme().colors().clone();
-        let warning = cx.theme().status().warning;
-        let flagged = case.include;
+    /// The tick of the open case: "In the review draft" with Edit, which
+    /// shows your comment and the screenshots that go with it.
+    fn render_draft_card(&self, case: &TestCase, colors: &ThemeColors, cx: &mut Context<Self>) -> impl IntoElement {
+        let ticked = case.include;
         let posted = !case.posted_at.is_empty();
-        let sent = flagged && !posted && self.is_sent_in_round(case);
+        let sent = ticked && !posted && self.is_sent_in_round(case);
         let attached = case.attached();
         let folder = self.folder();
-        let hint = match (flagged, posted) {
+        let index = self.selected;
+        let hint = match (ticked, posted) {
             (_, true) => format!("Posted on the PR at {}", short_time(&case.posted_at)),
             (true, false) if sent => "Sent with a round. A change here puts it in the next draft".to_string(),
             (true, false) if self.is_edited_in_draft(case) => {
                 "Edited in draft, so changes here do not reach it".to_string()
             }
-            (true, false) => "In the review draft, with its steps and the screenshots you pick".to_string(),
-            (false, false) => "Add a comment and screenshots for the PR author".to_string(),
+            _ => "Add a comment and screenshots for the PR author".to_string(),
         };
         let thumbnails = case.images().into_iter().enumerate().map(|(ix, file)| {
             let picked = attached.iter().any(|attached| attached == file);
@@ -1202,52 +1451,59 @@ impl ManualTestView {
                 .hover(|style| style.opacity(1.))
                 .tooltip(Tooltip::text(if picked { format!("{name}\nAttached. Click to remove.") } else { format!("{name}\nClick to attach") }))
                 .child(img(folder.join(&file)).size_full().object_fit(ObjectFit::Cover))
-                .when(picked, |thumb| {
-                    thumb.child(
-                        div()
-                            .absolute()
-                            .top_1()
-                            .right_1()
-                            .size_4()
-                            .rounded_full()
-                            .bg(colors.border_focused)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(Icon::new(IconName::Check).size(IconSize::XSmall).color(Color::Default)),
-                    )
-                })
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_attach(file.clone(), cx)))
         });
         let images = case.images().len();
         v_flex()
-            .mx_4()
-            .mb_4()
-            .p_3()
-            .gap_2()
-            .rounded_lg()
+            .flex_none()
+            .mx(px(14.))
+            .mb(px(10.5))
+            .px(px(10.5))
+            .py(px(7.))
+            .gap(px(7.))
+            .rounded_md()
             .border_1()
-            .border_color(if flagged && !posted && !sent { warning.opacity(0.6) } else { colors.border_variant })
-            .bg(if flagged && !posted && !sent { warning.opacity(0.06) } else { colors.surface_background })
+            .border_color(colors.border_variant)
+            .bg(colors.surface_background)
             .child(
                 h_flex()
-                    .gap_2()
-                    .child(Label::new("⚑").color(if flagged { Color::Warning } else { Color::Muted }))
-                    .child(Label::new("Add to review draft").weight(FontWeight::SEMIBOLD))
+                    .gap(px(7.))
+                    .child(
+                        div().flex_none().debug_selector(|| "case-draft-tick".into()).child(
+                            Checkbox::new("case-draft-tick", if ticked { ToggleState::Selected } else { ToggleState::Unselected })
+                                .on_click(cx.listener(move |this, state: &ToggleState, _, cx| {
+                                    this.set_ticked(index, *state == ToggleState::Selected, cx)
+                                })),
+                        ),
+                    )
+                    .child(
+                        Label::new(if ticked { "In the review draft" } else { "Add to review draft" })
+                            .weight(FontWeight::MEDIUM),
+                    )
                     .child(
                         div().flex_1().min_w_0().child(
                             Label::new(hint)
-                                .size(LabelSize::Small)
                                 .color(if posted || sent { Color::Success } else { Color::Muted })
                                 .truncate(),
                         ),
                     )
-                    .child(
-                        Switch::new("flag-case", if flagged { ToggleState::Selected } else { ToggleState::Unselected })
-                            .on_click(cx.listener(|this, _: &ToggleState, window, cx| this.toggle_include(window, cx))),
-                    ),
+                    .when(ticked && !posted, |line| {
+                        line.child(
+                            Button::new("edit-draft-case", if self.editing { "Done" } else { "Edit" })
+                                .style(ButtonStyle::Subtle)
+                                .label_size(LabelSize::Small)
+                                .color(Color::Muted)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.editing = !this.editing;
+                                    if this.editing {
+                                        window.focus(&this.note_editor.focus_handle(cx), cx);
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                    }),
             )
-            .when(flagged, |card| {
+            .when(ticked && !posted && self.editing, |card| {
                 card.child(
                     div()
                         .w_full()
@@ -1672,12 +1928,13 @@ impl Item for ManualTestView {
 
 impl Render for ManualTestView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let overview = acceptance_overview(&self.results, chrono::Local::now().offset());
         v_flex()
             .key_context("PlannotatorManualTest")
             .track_focus(&self.focus_handle)
             .size_full()
             .bg(cx.theme().colors().editor_background)
-            .child(self.render_toolbar(cx))
+            .child(self.render_toolbar(&overview, cx))
             .child(if self.preview && self.results.cases.iter().any(TestCase::to_post) {
                 self.render_preview(cx).into_any_element()
             } else {
@@ -1685,7 +1942,7 @@ impl Render for ManualTestView {
                     .flex_1()
                     .min_h_0()
                     .items_start()
-                    .child(self.render_list(cx))
+                    .child(self.render_list(&overview, cx))
                     .child(self.render_detail(cx))
                     .into_any_element()
             })

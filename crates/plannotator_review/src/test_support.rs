@@ -509,6 +509,21 @@ pub fn open_review_view(
     });
 }
 
+/// Opens case `id` in the Acceptance test tab of `workspace`.
+pub fn select_acceptance_case(
+    workspace: &mut Workspace,
+    id: &str,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Result<()> {
+    let view = workspace
+        .items_of_type::<crate::manual_test_view::ManualTestView>(cx)
+        .next()
+        .context("no Acceptance test tab")?;
+    view.update(cx, |view, cx| view.select_case(id, window, cx));
+    Ok(())
+}
+
 /// Opens a spec review tab for `spec`, served by a fake Plannotator session.
 pub fn open_spec_review(
     workspace: &mut Workspace,

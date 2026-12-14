@@ -317,14 +317,24 @@ Notes (rc/t12):
 
 **Blocked by:** 08, 12
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] The status bar of PR 47233 shows "Done: 7 passed, 5 failed" and "5 of 12 in draft".
-- [ ] A line shows the instance, the commit, the times and charter.md.
-- [ ] Ticking a case in the tab ticks it in the dock, and the other way round.
-- [ ] AT2 of PR 47461 shows its four screenshots, one large and the others as a strip.
-- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [x] The status bar of PR 47233 shows "Done: 7 passed, 5 failed" and "5 of 12 in draft".
+- [x] A line shows the instance, the commit, the times and charter.md.
+- [x] Ticking a case in the tab ticks it in the dock, and the other way round.
+- [x] AT2 of PR 47461 shows its four screenshots, one large and the others as a strip.
+- [x] The visual baselines changed only for the views this ticket changes, on purpose.
 - [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+Notes (rc/t13):
+
+- Seam 1: `review_state::acceptance_overview(results, offset)` gives the status bar ("Done: 7 passed, 5 failed", "1 blocked" only when not 0, "5 of 12 in draft"), the run line (instance, short commit, "2:59 PM to 3:11 PM" in the local time zone; tests pin +01:00), the case groups in this order: Your cases, Failed ("5 in draft"), Blocked, Passed (counts), each row with its tick, "2 of 2" (failed runs of all runs) or Pass / Blocked, and the screenshot count; and the hint under the list. `review_state::case_detail(case)` gives the meta ("2 of 2 runs failed · High priority"), the reason for the red band (the `error` of a failed case; a blocked case gets a yellow band), the evidence tabs (Screenshots first, then each text file) and the screenshots with a caption from the file name ("AT2-2-banner-stop-syncing.jpg" is "Banner stop syncing").
+- `results.json` fields read now: `startedAt`, `priority`, `runs`, and `stepEvidence` (optional: the evidence files of each step). The skill does not write `stepEvidence` yet, so the step links ("Shot 2", "Shots 3, 4", "AT2.txt") and "Step 3" in the screenshot caption show only when a run writes it. The fixtures have none, so AT2 shows its steps without links.
+- Seam 2 (`panel::draft_sections` tests): a tick in the tab unticks AT9 in the dock and the round, a dock tick on AT3 shows in the tab, and back; the draft card tick of the open case; AT2 of PR 47461 shows "screenshot-large-1" and four strip thumbs, a thumb click makes it large, the AT2.txt tab shows the text. A tab tick writes `include` and emits `ManualTestEvent::Tick`; the panel runs the same `tick_case` as the dock, so the round changes at once.
+- Tab layout as on `AcceptanceTest` / `AcceptanceScreens`: 32 px status bar with New case (menu: Case, Screenshot case) and the evidence folder icon; the run line with charter.md (opens with the system app); case groups with a chevron (they fold); the case header with the result chip and the meta; the red band; the facts in two columns; evidence tabs (28 px) over the transcript or the screenshots (large one, caption "1 of 4 · Source rows", file name; strip of 116 x 96 thumbs on the right); the draft card "In the review draft" with Edit (Edit shows your comment and the screenshots to attach, as the old flag card did).
+- Visual: new case `review_cycle_acceptance_screens` (PR 47461, AT2). Baselines updated on purpose: `review_cycle_acceptance_test`, `review_cycle_open_acceptance_test`, `review_cycle_acceptance_screens`. The other ten cases pass (sidebar cases 787 pixels off, as before). Screenshots: `fixtures/built/t13-acceptance-test.png`, `t13-acceptance-screens.png`, `t13-open-acceptance-test.png`.
+- Differences with the boards that stay: the facts of a case with long steps (AT3) take at most 45 % of the height and scroll, so Expected and Observed of AT3 sit under the steps; the board's AT5 has short steps. The case list is 300 px, and narrower (35 %, at least 180 px) in a narrow pane such as the open-acceptance-test case. The status chip and the buttons use Zed's `ui` components (Checkbox, Button, IconButton), not the board's hand-drawn ones. Your own cases keep their old form (ticket 14 moves editing into item tabs).
+- Not done: the "Built" board on the claude.ai canvas (this run has no write access to the canvas).
 
 ### 14: Edit an acceptance case in its own tab
 
