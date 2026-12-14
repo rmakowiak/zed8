@@ -387,3 +387,15 @@ fn process_name(pid: u32) -> Option<String> {
 pub fn init(workspace: &mut Workspace) {
     workspace.register_action(review_pr).register_action(start_session);
 }
+
+/// Starts the named terminal threads of review actions. The Review panel
+/// uses the Agent panel, unless a test set a fake with `GlobalAgentThreads`.
+pub trait AgentThreads {
+    /// Starts `command` in a new thread named `title` in `root`. Returns the
+    /// thread's key, or None when no thread could start.
+    fn start(&self, title: &str, command: &str, root: &Path) -> Option<String>;
+}
+
+pub struct GlobalAgentThreads(pub std::rc::Rc<dyn AgentThreads>);
+
+impl gpui::Global for GlobalAgentThreads {}

@@ -34,6 +34,21 @@
 //!
 //!   UPDATE_BASELINE - Set to update baseline images instead of comparing
 //!   VISUAL_TEST_OUTPUT_DIR - Directory to save test output (default: target/visual_tests)
+//!   VISUAL_TEST_CASES - Comma-separated case names to run, as `--only` does
+//!   REVIEW_CYCLE_BASELINE_DIR - Baselines of the review cycle cases
+//!     (default: zed8/review-cycle/fixtures/visual-baselines, not in git)
+//!
+//! ## Running only some cases
+//!
+//!   cargo run -p zed --bin zed-visual-test-runner --features visual-tests -- --only review_cycle_dock,review_cycle_findings
+//!
+//! A name ending in `*` selects every case that starts with it, such as `review_cycle_*`.
+//!
+//! ## Review cycle cases
+//!
+//! The `review_cycle_*` cases render the Zed8 review views from the review
+//! fixtures in `zed8/review-cycle/fixtures` (PR 47233). Without the fixtures
+//! they are skipped.
 
 // Stub main for non-macOS platforms
 #[cfg(not(target_os = "macos"))]
@@ -56,6 +71,7 @@ fn main() {
         .init();
 
     let update_baseline = std::env::var("UPDATE_BASELINE").is_ok();
+    let selector = CaseSelector::from_args_and_env();
 
     // Create a temporary directory for test files
     // Canonicalize the path to resolve symlinks (on macOS, /var -> /private/var)
@@ -73,7 +89,8 @@ fn main() {
     // Create test files in the real filesystem
     create_test_files(&project_path);
 
-    let test_result = std::panic::catch_unwind(|| run_visual_tests(project_path, update_baseline));
+    let test_result =
+        std::panic::catch_unwind(|| run_visual_tests(project_path, update_baseline, &selector));
 
     // Note: We don't delete temp_path here because background worktree tasks may still
     // be running. The directory will be cleaned up when the process exits or by the OS.
@@ -146,7 +163,11 @@ mod constants {
 use constants::*;
 
 #[cfg(target_os = "macos")]
-fn run_visual_tests(project_path: PathBuf, update_baseline: bool) -> Result<()> {
+fn run_visual_tests(
+    project_path: PathBuf,
+    update_baseline: bool,
+    selector: &CaseSelector,
+) -> Result<()> {
     // Create the visual test context with deterministic task scheduling
     // Use real Assets so that SVG icons render properly
     let mut cx = VisualTestAppContext::with_asset_source(
@@ -395,23 +416,25 @@ fn run_visual_tests(project_path: PathBuf, update_baseline: bool) -> Result<()> 
 
     // Run Test 1: Project Panel (with project panel visible)
     println!("\n--- Test 1: project_panel ---");
-    match run_visual_test(
-        "project_panel",
-        workspace_window.into(),
-        &mut cx,
-        update_baseline,
-    ) {
-        Ok(TestResult::Passed) => {
-            println!("✓ project_panel: PASSED");
-            passed += 1;
-        }
-        Ok(TestResult::BaselineUpdated(_)) => {
-            println!("✓ project_panel: Baseline updated");
-            updated += 1;
-        }
-        Err(e) => {
-            eprintln!("✗ project_panel: FAILED - {}", e);
-            failed += 1;
+    if selector.selected("project_panel") {
+        match run_visual_test(
+            "project_panel",
+            workspace_window.into(),
+            &mut cx,
+            update_baseline,
+        ) {
+            Ok(TestResult::Passed) => {
+                println!("✓ project_panel: PASSED");
+                passed += 1;
+            }
+            Ok(TestResult::BaselineUpdated(_)) => {
+                println!("✓ project_panel: Baseline updated");
+                updated += 1;
+            }
+            Err(e) => {
+                eprintln!("✗ project_panel: FAILED - {}", e);
+                failed += 1;
+            }
         }
     }
 
@@ -427,74 +450,84 @@ fn run_visual_tests(project_path: PathBuf, update_baseline: bool) -> Result<()> 
 
     cx.run_until_parked();
 
-    match run_visual_test(
-        "workspace_with_editor",
-        workspace_window.into(),
-        &mut cx,
-        update_baseline,
-    ) {
-        Ok(TestResult::Passed) => {
-            println!("✓ workspace_with_editor: PASSED");
-            passed += 1;
-        }
-        Ok(TestResult::BaselineUpdated(_)) => {
-            println!("✓ workspace_with_editor: Baseline updated");
-            updated += 1;
-        }
-        Err(e) => {
-            eprintln!("✗ workspace_with_editor: FAILED - {}", e);
-            failed += 1;
+    if selector.selected("workspace_with_editor") {
+        match run_visual_test(
+            "workspace_with_editor",
+            workspace_window.into(),
+            &mut cx,
+            update_baseline,
+        ) {
+            Ok(TestResult::Passed) => {
+                println!("✓ workspace_with_editor: PASSED");
+                passed += 1;
+            }
+            Ok(TestResult::BaselineUpdated(_)) => {
+                println!("✓ workspace_with_editor: Baseline updated");
+                updated += 1;
+            }
+            Err(e) => {
+                eprintln!("✗ workspace_with_editor: FAILED - {}", e);
+                failed += 1;
+            }
         }
     }
 
     // Run Test: ThreadItem branch names visual test
     println!("\n--- Test: thread_item_branch_names ---");
-    match run_thread_item_branch_name_visual_tests(app_state.clone(), &mut cx, update_baseline) {
-        Ok(TestResult::Passed) => {
-            println!("✓ thread_item_branch_names: PASSED");
-            passed += 1;
-        }
-        Ok(TestResult::BaselineUpdated(_)) => {
-            println!("✓ thread_item_branch_names: Baseline updated");
-            updated += 1;
-        }
-        Err(e) => {
-            eprintln!("✗ thread_item_branch_names: FAILED - {}", e);
-            failed += 1;
+    if selector.selected("thread_item_branch_names") {
+        match run_thread_item_branch_name_visual_tests(app_state.clone(), &mut cx, update_baseline)
+        {
+            Ok(TestResult::Passed) => {
+                println!("✓ thread_item_branch_names: PASSED");
+                passed += 1;
+            }
+            Ok(TestResult::BaselineUpdated(_)) => {
+                println!("✓ thread_item_branch_names: Baseline updated");
+                updated += 1;
+            }
+            Err(e) => {
+                eprintln!("✗ thread_item_branch_names: FAILED - {}", e);
+                failed += 1;
+            }
         }
     }
 
     // Run Test 3: Multi-workspace sidebar visual tests
     println!("\n--- Test 3: multi_workspace_sidebar ---");
-    match run_multi_workspace_sidebar_visual_tests(app_state.clone(), &mut cx, update_baseline) {
-        Ok(TestResult::Passed) => {
-            println!("✓ multi_workspace_sidebar: PASSED");
-            passed += 1;
-        }
-        Ok(TestResult::BaselineUpdated(_)) => {
-            println!("✓ multi_workspace_sidebar: Baselines updated");
-            updated += 1;
-        }
-        Err(e) => {
-            eprintln!("✗ multi_workspace_sidebar: FAILED - {}", e);
-            failed += 1;
+    if selector.selected("multi_workspace_sidebar") {
+        match run_multi_workspace_sidebar_visual_tests(app_state.clone(), &mut cx, update_baseline)
+        {
+            Ok(TestResult::Passed) => {
+                println!("✓ multi_workspace_sidebar: PASSED");
+                passed += 1;
+            }
+            Ok(TestResult::BaselineUpdated(_)) => {
+                println!("✓ multi_workspace_sidebar: Baselines updated");
+                updated += 1;
+            }
+            Err(e) => {
+                eprintln!("✗ multi_workspace_sidebar: FAILED - {}", e);
+                failed += 1;
+            }
         }
     }
 
     // Run Test 4: Error wrapping visual tests
     println!("\n--- Test 4: error_message_wrapping ---");
-    match run_error_wrapping_visual_tests(app_state.clone(), &mut cx, update_baseline) {
-        Ok(TestResult::Passed) => {
-            println!("✓ error_message_wrapping: PASSED");
-            passed += 1;
-        }
-        Ok(TestResult::BaselineUpdated(_)) => {
-            println!("✓ error_message_wrapping: Baselines updated");
-            updated += 1;
-        }
-        Err(e) => {
-            eprintln!("✗ error_message_wrapping: FAILED - {}", e);
-            failed += 1;
+    if selector.selected("error_message_wrapping") {
+        match run_error_wrapping_visual_tests(app_state.clone(), &mut cx, update_baseline) {
+            Ok(TestResult::Passed) => {
+                println!("✓ error_message_wrapping: PASSED");
+                passed += 1;
+            }
+            Ok(TestResult::BaselineUpdated(_)) => {
+                println!("✓ error_message_wrapping: Baselines updated");
+                updated += 1;
+            }
+            Err(e) => {
+                eprintln!("✗ error_message_wrapping: FAILED - {}", e);
+                failed += 1;
+            }
         }
     }
 
@@ -502,128 +535,151 @@ fn run_visual_tests(project_path: PathBuf, update_baseline: bool) -> Result<()> 
     #[cfg(feature = "visual-tests")]
     {
         println!("\n--- Test 5: agent_thread_with_image (collapsed + expanded) ---");
-        match run_agent_thread_view_test(app_state.clone(), &mut cx, update_baseline) {
-            Ok(TestResult::Passed) => {
-                println!("✓ agent_thread_with_image (collapsed + expanded): PASSED");
-                passed += 1;
-            }
-            Ok(TestResult::BaselineUpdated(_)) => {
-                println!("✓ agent_thread_with_image: Baselines updated (collapsed + expanded)");
-                updated += 1;
-            }
-            Err(e) => {
-                eprintln!("✗ agent_thread_with_image: FAILED - {}", e);
-                failed += 1;
+        if selector.selected("agent_thread_with_image") {
+            match run_agent_thread_view_test(app_state.clone(), &mut cx, update_baseline) {
+                Ok(TestResult::Passed) => {
+                    println!("✓ agent_thread_with_image (collapsed + expanded): PASSED");
+                    passed += 1;
+                }
+                Ok(TestResult::BaselineUpdated(_)) => {
+                    println!("✓ agent_thread_with_image: Baselines updated (collapsed + expanded)");
+                    updated += 1;
+                }
+                Err(e) => {
+                    eprintln!("✗ agent_thread_with_image: FAILED - {}", e);
+                    failed += 1;
+                }
             }
         }
     }
 
     // Run Test 6: Breakpoint Hover visual tests
     println!("\n--- Test 6: breakpoint_hover (3 variants) ---");
-    match run_breakpoint_hover_visual_tests(app_state.clone(), &mut cx, update_baseline) {
-        Ok(TestResult::Passed) => {
-            println!("✓ breakpoint_hover: PASSED");
-            passed += 1;
-        }
-        Ok(TestResult::BaselineUpdated(_)) => {
-            println!("✓ breakpoint_hover: Baselines updated");
-            updated += 1;
-        }
-        Err(e) => {
-            eprintln!("✗ breakpoint_hover: FAILED - {}", e);
-            failed += 1;
+    if selector.selected("breakpoint_hover") {
+        match run_breakpoint_hover_visual_tests(app_state.clone(), &mut cx, update_baseline) {
+            Ok(TestResult::Passed) => {
+                println!("✓ breakpoint_hover: PASSED");
+                passed += 1;
+            }
+            Ok(TestResult::BaselineUpdated(_)) => {
+                println!("✓ breakpoint_hover: Baselines updated");
+                updated += 1;
+            }
+            Err(e) => {
+                eprintln!("✗ breakpoint_hover: FAILED - {}", e);
+                failed += 1;
+            }
         }
     }
 
     // Run Test 7: Diff Review Button visual tests
     println!("\n--- Test 7: diff_review_button (3 variants) ---");
-    match run_diff_review_visual_tests(app_state.clone(), &mut cx, update_baseline) {
-        Ok(TestResult::Passed) => {
-            println!("✓ diff_review_button: PASSED");
-            passed += 1;
-        }
-        Ok(TestResult::BaselineUpdated(_)) => {
-            println!("✓ diff_review_button: Baselines updated");
-            updated += 1;
-        }
-        Err(e) => {
-            eprintln!("✗ diff_review_button: FAILED - {}", e);
-            failed += 1;
+    if selector.selected("diff_review_button") {
+        match run_diff_review_visual_tests(app_state.clone(), &mut cx, update_baseline) {
+            Ok(TestResult::Passed) => {
+                println!("✓ diff_review_button: PASSED");
+                passed += 1;
+            }
+            Ok(TestResult::BaselineUpdated(_)) => {
+                println!("✓ diff_review_button: Baselines updated");
+                updated += 1;
+            }
+            Err(e) => {
+                eprintln!("✗ diff_review_button: FAILED - {}", e);
+                failed += 1;
+            }
         }
     }
 
     // Run Test 8: ThreadItem icon decorations visual tests
     println!("\n--- Test 8: thread_item_icon_decorations ---");
-    match run_thread_item_icon_decorations_visual_tests(app_state.clone(), &mut cx, update_baseline)
-    {
-        Ok(TestResult::Passed) => {
-            println!("✓ thread_item_icon_decorations: PASSED");
-            passed += 1;
-        }
-        Ok(TestResult::BaselineUpdated(_)) => {
-            println!("✓ thread_item_icon_decorations: Baseline updated");
-            updated += 1;
-        }
-        Err(e) => {
-            eprintln!("✗ thread_item_icon_decorations: FAILED - {}", e);
-            failed += 1;
+    if selector.selected("thread_item_icon_decorations") {
+        match run_thread_item_icon_decorations_visual_tests(
+            app_state.clone(),
+            &mut cx,
+            update_baseline,
+        ) {
+            Ok(TestResult::Passed) => {
+                println!("✓ thread_item_icon_decorations: PASSED");
+                passed += 1;
+            }
+            Ok(TestResult::BaselineUpdated(_)) => {
+                println!("✓ thread_item_icon_decorations: Baseline updated");
+                updated += 1;
+            }
+            Err(e) => {
+                eprintln!("✗ thread_item_icon_decorations: FAILED - {}", e);
+                failed += 1;
+            }
         }
     }
 
     // Run Test: Sidebar with duplicate project names
     println!("\n--- Test: sidebar_duplicate_names ---");
-    match run_sidebar_duplicate_project_names_visual_tests(
-        app_state.clone(),
-        &mut cx,
-        update_baseline,
-    ) {
-        Ok(TestResult::Passed) => {
-            println!("✓ sidebar_duplicate_names: PASSED");
-            passed += 1;
-        }
-        Ok(TestResult::BaselineUpdated(_)) => {
-            println!("✓ sidebar_duplicate_names: Baselines updated");
-            updated += 1;
-        }
-        Err(e) => {
-            eprintln!("✗ sidebar_duplicate_names: FAILED - {}", e);
-            failed += 1;
+    if selector.selected("sidebar_duplicate_names") {
+        match run_sidebar_duplicate_project_names_visual_tests(
+            app_state.clone(),
+            &mut cx,
+            update_baseline,
+        ) {
+            Ok(TestResult::Passed) => {
+                println!("✓ sidebar_duplicate_names: PASSED");
+                passed += 1;
+            }
+            Ok(TestResult::BaselineUpdated(_)) => {
+                println!("✓ sidebar_duplicate_names: Baselines updated");
+                updated += 1;
+            }
+            Err(e) => {
+                eprintln!("✗ sidebar_duplicate_names: FAILED - {}", e);
+                failed += 1;
+            }
         }
     }
 
     // Run Test 9: Tool Permissions Settings UI visual test
     println!("\n--- Test 9: tool_permissions_settings ---");
-    match run_tool_permissions_visual_tests(app_state.clone(), &mut cx, update_baseline) {
-        Ok(TestResult::Passed) => {
-            println!("✓ tool_permissions_settings: PASSED");
-            passed += 1;
-        }
-        Ok(TestResult::BaselineUpdated(_)) => {
-            println!("✓ tool_permissions_settings: Baselines updated");
-            updated += 1;
-        }
-        Err(e) => {
-            eprintln!("✗ tool_permissions_settings: FAILED - {}", e);
-            failed += 1;
+    if selector.selected("tool_permissions_settings") {
+        match run_tool_permissions_visual_tests(app_state.clone(), &mut cx, update_baseline) {
+            Ok(TestResult::Passed) => {
+                println!("✓ tool_permissions_settings: PASSED");
+                passed += 1;
+            }
+            Ok(TestResult::BaselineUpdated(_)) => {
+                println!("✓ tool_permissions_settings: Baselines updated");
+                updated += 1;
+            }
+            Err(e) => {
+                eprintln!("✗ tool_permissions_settings: FAILED - {}", e);
+                failed += 1;
+            }
         }
     }
 
     // Run Test 10: Settings UI sub-page auto-open visual tests
     println!("\n--- Test 10: settings_ui_subpage_auto_open (2 variants) ---");
-    match run_settings_ui_subpage_visual_tests(app_state.clone(), &mut cx, update_baseline) {
-        Ok(TestResult::Passed) => {
-            println!("✓ settings_ui_subpage_auto_open: PASSED");
-            passed += 1;
-        }
-        Ok(TestResult::BaselineUpdated(_)) => {
-            println!("✓ settings_ui_subpage_auto_open: Baselines updated");
-            updated += 1;
-        }
-        Err(e) => {
-            eprintln!("✗ settings_ui_subpage_auto_open: FAILED - {}", e);
-            failed += 1;
+    if selector.selected("settings_ui_subpage_auto_open") {
+        match run_settings_ui_subpage_visual_tests(app_state.clone(), &mut cx, update_baseline) {
+            Ok(TestResult::Passed) => {
+                println!("✓ settings_ui_subpage_auto_open: PASSED");
+                passed += 1;
+            }
+            Ok(TestResult::BaselineUpdated(_)) => {
+                println!("✓ settings_ui_subpage_auto_open: Baselines updated");
+                updated += 1;
+            }
+            Err(e) => {
+                eprintln!("✗ settings_ui_subpage_auto_open: FAILED - {}", e);
+                failed += 1;
+            }
         }
     }
+
+    let review_cycle =
+        run_review_cycle_visual_tests(app_state.clone(), &mut cx, update_baseline, selector);
+    passed += review_cycle.passed;
+    failed += review_cycle.failed;
+    updated += review_cycle.updated;
 
     // Clean up the main workspace's worktree to stop background scanning tasks
     // This prevents "root path could not be canonicalized" errors when main() drops temp_dir
@@ -674,6 +730,74 @@ fn run_visual_tests(project_path: PathBuf, update_baseline: bool) -> Result<()> 
     }
 }
 
+/// The cases that `--only` or `VISUAL_TEST_CASES` name. No names select every case.
+#[cfg(target_os = "macos")]
+struct CaseSelector {
+    names: Vec<String>,
+}
+
+#[cfg(target_os = "macos")]
+impl CaseSelector {
+    fn from_args_and_env() -> Self {
+        let mut args = std::env::args().skip(1);
+        let mut list = std::env::var("VISUAL_TEST_CASES").unwrap_or_default();
+        while let Some(arg) = args.next() {
+            if arg == "--only" {
+                list = args.next().unwrap_or_default();
+            } else if let Some(value) = arg.strip_prefix("--only=") {
+                list = value.to_string();
+            }
+        }
+        Self::new(&list)
+    }
+
+    fn new(list: &str) -> Self {
+        let names = list
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_string)
+            .collect();
+        Self { names }
+    }
+
+    fn selected(&self, case: &str) -> bool {
+        self.names.is_empty()
+            || self.names.iter().any(|name| match name.strip_suffix('*') {
+                Some(prefix) => case.starts_with(prefix),
+                None => name == case,
+            })
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct CaseCounts {
+    passed: usize,
+    failed: usize,
+    updated: usize,
+}
+
+#[cfg(target_os = "macos")]
+impl CaseCounts {
+    fn record(&mut self, name: &str, result: Result<TestResult>) {
+        match result {
+            Ok(TestResult::Passed) => {
+                println!("✓ {name}: PASSED");
+                self.passed += 1;
+            }
+            Ok(TestResult::BaselineUpdated(_)) => {
+                println!("✓ {name}: Baseline updated");
+                self.updated += 1;
+            }
+            Err(error) => {
+                eprintln!("✗ {name}: FAILED - {error:#}");
+                self.failed += 1;
+            }
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 enum TestResult {
     Passed,
@@ -683,6 +807,23 @@ enum TestResult {
 #[cfg(target_os = "macos")]
 fn run_visual_test(
     test_name: &str,
+    window: gpui::AnyWindowHandle,
+    cx: &mut VisualTestAppContext,
+    update_baseline: bool,
+) -> Result<TestResult> {
+    run_visual_test_with_baseline(
+        test_name,
+        get_baseline_path(test_name),
+        window,
+        cx,
+        update_baseline,
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn run_visual_test_with_baseline(
+    test_name: &str,
+    baseline_path: PathBuf,
     window: gpui::AnyWindowHandle,
     cx: &mut VisualTestAppContext,
     update_baseline: bool,
@@ -700,8 +841,6 @@ fn run_visual_test(
     // Capture the screenshot using direct texture capture
     let screenshot = cx.capture_screenshot(window)?;
 
-    // Get paths
-    let baseline_path = get_baseline_path(test_name);
     let output_dir = std::env::var("VISUAL_TEST_OUTPUT_DIR")
         .unwrap_or_else(|_| "target/visual_tests".to_string());
     let output_path = PathBuf::from(&output_dir).join(format!("{}.png", test_name));
@@ -3596,4 +3735,298 @@ fn run_sidebar_duplicate_project_names_visual_tests(
     } else {
         Ok(TestResult::Passed)
     }
+}
+
+#[cfg(target_os = "macos")]
+const REVIEW_CYCLE_CASES: &[&str] = &[
+    "review_cycle_dock",
+    "review_cycle_findings",
+    "review_cycle_acceptance_test",
+    "review_cycle_guide_chapter",
+    "review_cycle_draft",
+    "review_cycle_spec",
+    "review_cycle_sidebar",
+];
+
+#[cfg(target_os = "macos")]
+fn review_cycle_baseline(name: &str) -> PathBuf {
+    let dir = std::env::var_os("REVIEW_CYCLE_BASELINE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../zed8/review-cycle/fixtures/visual-baselines")
+        });
+    dir.join(format!("{name}.png"))
+}
+
+/// Lets real file and git work finish: chapter tabs open buffers from disk.
+#[cfg(target_os = "macos")]
+fn settle(cx: &mut VisualTestAppContext) {
+    cx.background_executor.allow_parking();
+    for _ in 0..20 {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(20));
+        cx.advance_clock(Duration::from_millis(100));
+    }
+    cx.run_until_parked();
+    cx.background_executor.forbid_parking();
+}
+
+#[cfg(target_os = "macos")]
+fn close_all_tabs(window: WindowHandle<Workspace>, cx: &mut VisualTestAppContext) -> Result<()> {
+    let tasks = window.update(cx, |workspace, window, cx| {
+        workspace
+            .panes()
+            .to_vec()
+            .into_iter()
+            .map(|pane| {
+                pane.update(cx, |pane, cx| {
+                    pane.close_items(window, cx, workspace::SaveIntent::Skip, &|_| true)
+                })
+            })
+            .collect::<Vec<_>>()
+    })?;
+    cx.background_executor.allow_parking();
+    for task in tasks {
+        cx.foreground_executor.block_test(task).log_err();
+    }
+    cx.background_executor.forbid_parking();
+    cx.run_until_parked();
+    Ok(())
+}
+
+/// Renders each review view of Zed8 from the fixture of PR 47233, as it looks today.
+#[cfg(target_os = "macos")]
+fn run_review_cycle_visual_tests(
+    app_state: Arc<AppState>,
+    cx: &mut VisualTestAppContext,
+    update_baseline: bool,
+    selector: &CaseSelector,
+) -> CaseCounts {
+    let mut counts = CaseCounts::default();
+    if !REVIEW_CYCLE_CASES
+        .iter()
+        .any(|name| selector.selected(name))
+    {
+        return counts;
+    }
+    println!("\n--- Review cycle cases (PR 47233 fixture) ---");
+    let fixture = match plannotator_review::test_support::FixtureReview::load("pr-47233") {
+        Ok(Some(fixture)) => fixture,
+        Ok(None) => {
+            println!("Skipped: no review fixtures in zed8/review-cycle/fixtures");
+            return counts;
+        }
+        Err(error) => {
+            counts.record("review_cycle_fixture", Err(error));
+            return counts;
+        }
+    };
+    // The panel loads its state on background tasks, which the test
+    // dispatcher runs on this thread.
+    let _data = fixture.use_data();
+    cx.update(|cx| {
+        cx.set_global(plannotator_review::github::GlobalGitHub(Arc::new(
+            plannotator_review::github::FixtureGitHub {
+                reviews: fixture.data_root.join("n8n-reviews"),
+                log: fixture
+                    .data_root
+                    .join("plannotator")
+                    .join("zed-dev-github.jsonl"),
+            },
+        )));
+    });
+
+    if let Err(error) = run_review_cycle_workspace_cases(
+        &fixture,
+        &app_state,
+        cx,
+        update_baseline,
+        selector,
+        &mut counts,
+    ) {
+        counts.record("review_cycle", Err(error));
+    }
+    if selector.selected("review_cycle_sidebar") {
+        let result = run_review_cycle_sidebar_case(&fixture, &app_state, cx, update_baseline);
+        counts.record("review_cycle_sidebar", result);
+    }
+    counts
+}
+
+#[cfg(target_os = "macos")]
+fn run_review_cycle_workspace_cases(
+    fixture: &plannotator_review::test_support::FixtureReview,
+    app_state: &Arc<AppState>,
+    cx: &mut VisualTestAppContext,
+    update_baseline: bool,
+    selector: &CaseSelector,
+    counts: &mut CaseCounts,
+) -> Result<()> {
+    use plannotator_review::{
+        ReviewPanel,
+        test_support::{ReviewView, add_review_panel, open_review_view, open_spec_review},
+    };
+
+    let project = create_project_with_worktree(&fixture.worktree, app_state, cx)?;
+    let bounds = Bounds {
+        origin: point(px(0.0), px(0.0)),
+        size: size(px(1280.0), px(800.0)),
+    };
+    let window: WindowHandle<Workspace> = cx
+        .update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    focus: false,
+                    show: false,
+                    ..Default::default()
+                },
+                |window, cx| {
+                    cx.new(|cx| {
+                        Workspace::new(None, project.clone(), app_state.clone(), window, cx)
+                    })
+                },
+            )
+        })
+        .context("open the review window")?;
+    settle(cx);
+
+    let panel = window.update(cx, |workspace, window, cx| {
+        let panel = add_review_panel(workspace, window, cx);
+        workspace.open_panel::<ReviewPanel>(window, cx);
+        panel
+    })?;
+    settle(cx);
+
+    let capture = |name: &str, cx: &mut VisualTestAppContext| {
+        run_visual_test_with_baseline(
+            name,
+            review_cycle_baseline(name),
+            window.into(),
+            cx,
+            update_baseline,
+        )
+    };
+
+    if selector.selected("review_cycle_dock") {
+        counts.record("review_cycle_dock", capture("review_cycle_dock", cx));
+    }
+
+    let tabs = [
+        ("review_cycle_findings", ReviewView::Findings),
+        ("review_cycle_acceptance_test", ReviewView::AcceptanceTest),
+        ("review_cycle_guide_chapter", ReviewView::GuideChapter(0)),
+        ("review_cycle_draft", ReviewView::Draft),
+    ];
+    for (name, view) in tabs {
+        if !selector.selected(name) {
+            continue;
+        }
+        close_all_tabs(window, cx)?;
+        // Not inside an update of the workspace: opening a tab updates it.
+        cx.update_window(window.into(), |_, window, cx| {
+            open_review_view(&panel, view, window, cx)
+        })?;
+        settle(cx);
+        // The tab fills the editor pane: the dock is its own case.
+        window.update(cx, |workspace, window, cx| {
+            workspace.close_panel::<ReviewPanel>(window, cx)
+        })?;
+        settle(cx);
+        counts.record(name, capture(name, cx));
+        window.update(cx, |workspace, window, cx| {
+            workspace.open_panel::<ReviewPanel>(window, cx)
+        })?;
+    }
+
+    if selector.selected("review_cycle_spec") {
+        close_all_tabs(window, cx)?;
+        let spec = std::fs::read_to_string(fixture.review_dir().join("spec.md"))
+            .context("read spec.md of the fixture")?;
+        // The tab shows the path: a fixed one keeps the screenshot stable.
+        let spec_path = PathBuf::from("/review-fixtures/pr-47233/spec.md");
+        window.update(cx, |workspace, window, cx| {
+            workspace.close_panel::<ReviewPanel>(window, cx);
+            open_spec_review(workspace, &spec_path, spec, window, cx);
+        })?;
+        settle(cx);
+        counts.record("review_cycle_spec", capture("review_cycle_spec", cx));
+    }
+
+    close_all_tabs(window, cx)?;
+    window
+        .update(cx, |workspace, _window, cx| {
+            let project = workspace.project().clone();
+            project.update(cx, |project, cx| {
+                let ids: Vec<_> = project
+                    .worktrees(cx)
+                    .map(|worktree| worktree.read(cx).id())
+                    .collect();
+                for id in ids {
+                    project.remove_worktree(id, cx);
+                }
+            });
+        })
+        .log_err();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, _cx| window.remove_window())
+        .log_err();
+    settle(cx);
+    Ok(())
+}
+
+/// The threads sidebar of the PR 47233 worktree, with the three review threads.
+#[cfg(target_os = "macos")]
+fn run_review_cycle_sidebar_case(
+    fixture: &plannotator_review::test_support::FixtureReview,
+    app_state: &Arc<AppState>,
+    cx: &mut VisualTestAppContext,
+    update_baseline: bool,
+) -> Result<TestResult> {
+    let project = create_project_with_worktree(&fixture.worktree, app_state, cx)?;
+    // Zed8 lists the terminal threads of the Agent panel. Their metadata is
+    // enough for the rows; the thread board state needs a live Claude.
+    cx.update(|cx| -> Result<()> {
+        use agent_ui::{
+            TerminalId,
+            terminal_thread_metadata_store::{TerminalThreadMetadata, TerminalThreadMetadataStore},
+        };
+        let path_list = util::path_list::PathList::new(&[fixture.worktree.clone()]);
+        let threads = [
+            ("6f1c1f0e-0000-4000-8000-000000000001", "Agent review", 10),
+            ("6f1c1f0e-0000-4000-8000-000000000002", "Acceptance test", 2),
+            ("6f1c1f0e-0000-4000-8000-000000000003", "Guided review", 17),
+        ];
+        let store = TerminalThreadMetadataStore::global(cx);
+        // Ages from now, as the Today board shows, keep the row times the same every day.
+        for (id, title, minutes_ago) in threads {
+            let created_at = chrono::Utc::now() - chrono::Duration::minutes(minutes_ago);
+            let metadata = TerminalThreadMetadata {
+                terminal_id: TerminalId::from_key_string(id)?,
+                title: title.into(),
+                custom_title: None,
+                created_at,
+                worktree_paths: project::WorktreePaths::from_folder_paths(&path_list),
+                remote_connection: None,
+                working_directory: Some(fixture.worktree.clone()),
+            };
+            store.update(cx, |store, cx| store.save(metadata, cx));
+        }
+        Ok(())
+    })?;
+    settle(cx);
+
+    let window = open_sidebar_test_window(vec![project], app_state, cx)?;
+    settle(cx);
+    let name = "review_cycle_sidebar";
+    let result = run_visual_test_with_baseline(
+        name,
+        review_cycle_baseline(name),
+        window.into(),
+        cx,
+        update_baseline,
+    );
+    cleanup_sidebar_test_window(window, cx).log_err();
+    result
 }

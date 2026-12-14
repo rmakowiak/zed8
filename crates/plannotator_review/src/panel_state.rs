@@ -9,7 +9,7 @@ use crate::{
     tools::{self, LocalN8n, PrTools},
     guide::{self, LoadedGuide},
     session::{self, Session},
-    start::{self, PullRequest},
+    start::PullRequest,
 };
 use util::ResultExt as _;
 use std::{
@@ -94,7 +94,7 @@ pub fn announce_roots(window_key: &str, roots: &[PathBuf]) {
     }
 }
 
-pub fn load_state(roots: Vec<PathBuf>, previous: PanelState) -> PanelState {
+pub fn load_state(github: &dyn crate::github::GitHub, roots: Vec<PathBuf>, previous: PanelState) -> PanelState {
     let root = roots.first().cloned();
     let git = |args: &[&str]| -> Option<String> {
         let output = std::process::Command::new("git")
@@ -153,9 +153,9 @@ pub fn load_state(roots: Vec<PathBuf>, previous: PanelState) -> PanelState {
     let (pr, pr_checked_at, tools) = if pr_is_fresh {
         (previous.pr, previous.pr_checked_at, previous.tools)
     } else {
-        let pr = root.as_deref().and_then(start::find_pull_request);
+        let pr = root.as_deref().and_then(|root| github.pull_request(root));
         let tools = match (root.as_deref(), pr.as_ref()) {
-            (Some(root), Some(pr)) => tools::fetch_pr_tools(root, pr.number)
+            (Some(root), Some(pr)) => github.pr_tools(root, pr.number)
                 .map_err(|error| log::warn!("plannotator: no PR labels: {error:#}"))
                 .ok(),
             _ => None,
@@ -185,7 +185,7 @@ pub fn load_state(roots: Vec<PathBuf>, previous: PanelState) -> PanelState {
     let manual_results = actions::review_target(pr.as_ref().map(|pr| pr.number), branch.as_deref())
         .map(|target| crate::paths::acceptance_results(&target))
         .and_then(|path| Some((path.clone(), manual_test_view::load_results(&path)?)));
-    let me = root.as_deref().filter(|_| pr.is_some()).map(review_send::me).unwrap_or_default();
+    let me = root.as_deref().filter(|_| pr.is_some()).map(|root| github.login(root)).unwrap_or_default();
     let review_dir = pr.as_ref().map(|pr| review_send::review_dir(pr.number));
     let mut rounds = review_dir.as_deref().map(review_send::load_rounds).unwrap_or_default();
     if let (Some(dir), Some(pr), Some((results_path, results))) = (&review_dir, &pr, &manual_results) {
@@ -195,7 +195,7 @@ pub fn load_state(roots: Vec<PathBuf>, previous: PanelState) -> PanelState {
     // pending review in the browser.
     if !pr_is_fresh && let (Some(root), Some(dir)) = (root.as_deref(), &review_dir) {
         for round in rounds.iter_mut().filter(|round| matches!(round.state, RoundState::Pending | RoundState::Unknown)) {
-            let reconciled = review_send::reconcile(root, round.clone());
+            let reconciled = review_send::reconcile(github, root, round.clone());
             if &reconciled != round {
                 review_send::save_round(dir, &reconciled).log_err();
                 *round = reconciled;
@@ -209,7 +209,7 @@ pub fn load_state(roots: Vec<PathBuf>, previous: PanelState) -> PanelState {
                 .since_sent
                 .filter(|(sha, _, _)| pr_is_fresh && *sha == round.sha);
             cached.or_else(|| {
-                let (count, in_history) = review_send::compare(root, &round.sha, &pr.head_ref_oid)
+                let (count, in_history) = github.compare(root, &round.sha, &pr.head_ref_oid)
                     .map_err(|error| log::warn!("plannotator: cannot compare commits: {error:#}"))
                     .ok()?;
                 Some((round.sha.clone(), count, in_history))

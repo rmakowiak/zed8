@@ -267,7 +267,7 @@ impl ReviewPanel {
         let context = GuardContext {
             pr_open: pr.is_open(),
             destination,
-            gh_attaches: review_send::gh_attaches(),
+            gh_attaches: self.github.attaches(),
             own_pr: self.own_pr(),
         };
         if let Err(block) = review_round::guard(&round, &context) {
@@ -282,6 +282,7 @@ impl ReviewPanel {
         self.replace_round(round.clone(), cx);
         let head = pr.head_ref_oid.clone();
         let base = pr.base_ref_name;
+        let github = self.github.clone();
         self.draft.sending = Some(cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
@@ -289,7 +290,7 @@ impl ReviewPanel {
                     let save = move |round: &Round| {
                         review_send::save_round(&save_dir, round).log_err();
                     };
-                    review_send::send_to_github(&root, &dir, &head, &base, round, pending, &save)
+                    review_send::send_to_github(github.as_ref(), &root, &dir, &head, &base, round, pending, &save)
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -343,6 +344,7 @@ impl ReviewPanel {
         else {
             return;
         };
+        let github = self.github.clone();
         self.draft.sending = Some(cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
@@ -350,7 +352,7 @@ impl ReviewPanel {
                     let save = move |round: &Round| {
                         review_send::save_round(&save_dir, round).log_err();
                     };
-                    review_send::submit_pending(&root, &dir, round, &save)
+                    review_send::submit_pending(github.as_ref(), &root, &dir, round, &save)
                 })
                 .await;
             this.update(cx, |this, cx| {

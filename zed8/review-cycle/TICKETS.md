@@ -16,19 +16,27 @@ Two skill changes are tracked in the n8n-sdlc-skills repo, in `TICKETS-zed8-revi
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** in progress
 
-- [ ] A script in the worktree builds and starts the dev build with its own user data folder.
-- [ ] One setting or environment variable sets the review folder and the Plannotator guides folder. Without it, the build uses the real folders, as today.
-- [ ] The dev script sets both folders to the fixtures.
+- [x] A script in the worktree builds and starts the dev build with its own user data folder.
+- [x] One setting or environment variable sets the review folder and the Plannotator guides folder. Without it, the build uses the real folders, as today.
+- [x] The dev script sets both folders to the fixtures.
 - [ ] Opening PR 47233 in the dev build shows its real agent review, acceptance test and guide from the fixtures.
-- [ ] A dev run writes nothing under `~/workspace/n8n-reviews` or `~/.plannotator`.
-- [ ] The visual test runner has a case for each view of this work (the sidebar, the dock, each review tab, the item tabs, the guide, the spec tab), rendered from the fixtures as they look today.
-- [ ] Each case saves its first baseline.
-- [ ] A helper loads a fixture review folder for the logic tests and the behavior tests.
-- [ ] A fake GitHub client and a fake agent thread exist for the behavior tests.
-- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [x] A dev run writes nothing under `~/workspace/n8n-reviews` or `~/.plannotator`.
+- [x] The visual test runner has a case for each view of this work (the sidebar, the dock, each review tab, the item tabs, the guide, the spec tab), rendered from the fixtures as they look today.
+- [x] Each case saves its first baseline.
+- [x] A helper loads a fixture review folder for the logic tests and the behavior tests.
+- [x] A fake GitHub client and a fake agent thread exist for the behavior tests.
+- [x] The visual baselines changed only for the views this ticket changes, on purpose.
 - [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+Notes (rc/t01):
+
+- `zed8/review-cycle/dev.sh` builds with `gpui_platform/runtime_shaders` (this Mac has no `metal` compiler), sets `ZED8_REVIEW_DATA` to the fixtures and starts `target/debug/zed --user-data-dir ~/workspace/zed-dev-data`. Without a path it opens a PR 47233 worktree that it makes from the fixture's `diff.patch` in `~/workspace/zed-dev-data/review-worktrees`.
+- With `ZED8_REVIEW_DATA`, reviews come from `n8n-reviews/`, guides from `plannotator-guides/`, Zed's own Plannotator files go to `plannotator/`, and GitHub is `FixtureGitHub`: the PR comes from `pr.json`, and posts go to `plannotator/zed-dev-github.jsonl`. The skills that a dev run starts in a terminal still use their own folders.
+- Not checked by hand: opening PR 47233 in the running dev build. The visual cases render the same code path (fixture data, `FixtureGitHub`) and show the agent review, acceptance test and guide of PR 47233.
+- Visual cases: `--only review_cycle_*` (or `VISUAL_TEST_CASES`). Baselines in `fixtures/visual-baselines`, screenshots in `fixtures/built/t01-*.png`. The sidebar case shows the three review terminal threads from their metadata only: no live Claude, so no state line or tokens (the "Today" board has them). There is no case yet for the Guide tab itself (it is new in ticket 20) or for item tabs other than the draft tab (new in tickets 14 and 15).
+- The "Built" boards on the claude.ai canvas are not added: this run has no write access to the canvas. The screenshots are in `fixtures/built/`.
 
 ### 02: Remove Verify
 

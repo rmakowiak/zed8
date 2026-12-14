@@ -12,13 +12,14 @@ mod controls;
 mod draft_view;
 mod feedback;
 mod findings;
+pub mod github;
 mod guide;
 mod input;
 mod manual_test_view;
 mod note_thread;
 mod panel;
 mod panel_state;
-mod paths;
+pub mod paths;
 mod resume;
 mod review_round;
 mod review_send;
@@ -28,6 +29,8 @@ mod spec_doc;
 mod spec_store;
 mod spec_view;
 mod start;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 mod tools;
 
 use anyhow::Result;
@@ -44,6 +47,7 @@ use std::{
 use util::ResultExt as _;
 use workspace::Workspace;
 
+pub use panel::ReviewPanel;
 pub use start::start_claude;
 
 /// What Up next opens in the Review panel of a worktree.

@@ -52,6 +52,7 @@ visual-tests = [
     "fs/test-support",
     "recent_projects/test-support",
     "title_bar/test-support",
+    "plannotator_review/test-support",
 ]
 
 [[bin]]
