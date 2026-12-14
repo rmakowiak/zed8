@@ -23,6 +23,7 @@ pub mod paths;
 mod resume;
 mod review_round;
 mod review_send;
+mod review_state;
 mod rich_text;
 mod session;
 mod spec_doc;
@@ -47,6 +48,7 @@ use std::{
 use util::ResultExt as _;
 use workspace::Workspace;
 
+pub use actions::ReviewAction;
 pub use panel::ReviewPanel;
 pub use start::start_claude;
 

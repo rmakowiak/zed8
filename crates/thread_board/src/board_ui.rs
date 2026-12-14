@@ -2,7 +2,9 @@
 //! counts on a worktree heading and the footer with today's tokens.
 
 use crate::{
-    Period, ThreadBoard, ThreadSnapshot, ThreadState, ThreadView, format_tokens, transcript::Spend,
+    Period, ThreadBoard, ThreadSnapshot, ThreadState, ThreadView, format_tokens,
+    review_row::{ReviewRow, ReviewStep, StepState, ThreadKind, review_row},
+    transcript::Spend,
 };
 use agent_ui::TerminalId;
 use chrono::Utc;
@@ -56,29 +58,64 @@ fn view_of(
 }
 
 /// Adds the state line, the elapsed time and the tokens to a terminal row.
+/// A review thread also gets its kind and its steps. `age` shows when the
+/// thread has no elapsed time.
 pub fn decorate_row(
     item: ThreadItem,
     terminal_id: TerminalId,
     notified: bool,
+    age: SharedString,
     cx: &App,
 ) -> ThreadItem {
+    if let Some(row) = review_row(terminal_id, cx) {
+        return decorate_review_row(item, terminal_id, notified, row, age, cx);
+    }
     let Some((view, snapshot)) = view_of(terminal_id, notified, cx) else {
         return item;
     };
     let color = state_color(view.state, cx);
-    let text_color = match view.state {
+    let line = state_line(
+        color,
+        view.state,
+        view.line.clone(),
+        snapshot.spend.tokens.total(),
+        cx,
+    );
+    item.icon(IconName::Terminal)
+        .icon_tile()
+        .metadata_slot(line)
+        .when_some(view.elapsed, |item, elapsed| {
+            item.end_slot(
+                Label::new(elapsed)
+                    .size(LabelSize::XSmall)
+                    .color(Color::Muted),
+            )
+        })
+        .when(view.state == ThreadState::Done, |item| {
+            item.title_label_color(Color::Muted)
+        })
+}
+
+/// A dot in the state color, the line, and the tokens of the thread.
+fn state_line(
+    color: Hsla,
+    state: ThreadState,
+    line: SharedString,
+    tokens: u64,
+    cx: &App,
+) -> impl IntoElement {
+    let text_color = match state {
         ThreadState::Done => Color::Muted,
         _ => Color::Custom(color),
     };
-    let tokens = snapshot.spend.tokens.total();
-    let line = h_flex()
+    h_flex()
         .w_full()
         .min_w_0()
         .gap_1()
         .child(dot(color))
         .child(
             div().flex_1().min_w_0().child(
-                Label::new(view.line.clone())
+                Label::new(line)
                     .size(LabelSize::Small)
                     .color(text_color)
                     .truncate(),
@@ -91,18 +128,109 @@ pub fn decorate_row(
                     .color(Color::Muted)
                     .buffer_font(cx),
             )
-        });
-    item.icon(IconName::Terminal)
-        .icon_tile()
-        .metadata_slot(line)
-        .when_some(view.elapsed, |item, elapsed| {
-            item.end_slot(
-                Label::new(elapsed)
-                    .size(LabelSize::XSmall)
-                    .color(Color::Muted),
-            )
         })
-        .when(view.state == ThreadState::Done, |item| {
+}
+
+fn kind_style(kind: ThreadKind, cx: &App) -> (IconName, Hsla) {
+    match kind {
+        ThreadKind::AgentReview => (IconName::MagnifyingGlass, cx.theme().colors().text_accent),
+        ThreadKind::AcceptanceTest => (
+            IconName::PlayFilled,
+            cx.theme().players().color_for_participant(5).cursor,
+        ),
+        ThreadKind::GuidedReview => (
+            IconName::Book,
+            cx.theme().players().color_for_participant(3).cursor,
+        ),
+    }
+}
+
+fn step_color(state: StepState, cx: &App) -> Hsla {
+    let status = cx.theme().status();
+    match state {
+        StepState::Done => status.success,
+        StepState::Now => status.warning,
+        StepState::Running => status.info,
+        StepState::Failed => status.error,
+        StepState::ToDo => cx.theme().colors().element_background,
+    }
+}
+
+/// One bar and one label for each step, the bar in the color of its state.
+fn steps(steps: &[ReviewStep], cx: &App) -> impl IntoElement {
+    h_flex()
+        .w_full()
+        .min_w_0()
+        .gap(px(2.))
+        .pt(px(3.5))
+        .children(steps.iter().map(|step| {
+            let label_color = match step.state {
+                StepState::ToDo => Color::Placeholder,
+                StepState::Now => Color::Warning,
+                _ => Color::Muted,
+            };
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .h(px(3.))
+                        .w_full()
+                        .rounded_sm()
+                        .bg(step_color(step.state, cx)),
+                )
+                .child(
+                    Label::new(step.label.clone())
+                        .size(LabelSize::XSmall)
+                        .color(label_color)
+                        .truncate(),
+                )
+        }))
+}
+
+fn decorate_review_row(
+    item: ThreadItem,
+    terminal_id: TerminalId,
+    notified: bool,
+    row: ReviewRow,
+    age: SharedString,
+    cx: &App,
+) -> ThreadItem {
+    let gate = ThreadBoard::global(cx).and_then(|board| board.read(cx).gate(terminal_id).cloned());
+    let row = match gate {
+        Some(label) => row.waiting_on(&label),
+        None => row,
+    };
+    let view = view_of(terminal_id, notified, cx);
+    let tokens = view
+        .as_ref()
+        .map_or(0, |(_, snapshot)| snapshot.spend.tokens.total());
+    let time = view.and_then(|(view, _)| view.elapsed).unwrap_or(age);
+    let (icon, kind_color) = kind_style(row.kind, cx);
+    let metadata = v_flex()
+        .w_full()
+        .min_w_0()
+        .gap(px(1.75))
+        .child(state_line(
+            state_color(row.state, cx),
+            row.state,
+            row.line.clone(),
+            tokens,
+            cx,
+        ))
+        .when(!row.steps.is_empty(), |this| {
+            this.child(steps(&row.steps, cx))
+        });
+    item.icon(icon)
+        .icon_color(Color::Custom(kind_color))
+        .icon_tile()
+        .tile_background(kind_color.opacity(0.15))
+        .metadata_slot(metadata)
+        .when(!time.is_empty(), |item| {
+            item.end_slot(Label::new(time).size(LabelSize::XSmall).color(Color::Muted))
+        })
+        .when(row.state == ThreadState::Done, |item| {
             item.title_label_color(Color::Muted)
         })
 }

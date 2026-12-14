@@ -64,6 +64,8 @@ pub struct PanelState {
     pub since_sent: Option<(String, u32, bool)>,
     /// What a finished agent review saved in the review folder.
     pub agent_saved: Option<SavedAgentReview>,
+    /// The sidebar row of the agent review thread.
+    pub agent_row: Option<thread_board::ReviewRow>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -233,7 +235,14 @@ pub fn load_state(github: &dyn crate::github::GitHub, roots: Vec<PathBuf>, previ
             .and_then(|text| crate::findings::saved_summary(&text));
         (!findings.is_empty() || summary.is_some()).then_some(SavedAgentReview { summary, findings })
     });
+    let agent_progress = progress.get(&ReviewAction::AgentReview);
+    let agent_row = crate::review_state::agent_review_row(
+        agent_dir.as_deref(),
+        agent_progress,
+        agent_progress.is_some_and(|progress| progress.waits(None)),
+    );
     PanelState {
+        agent_row,
         agent_saved,
         review_dir,
         rounds,

@@ -42,18 +42,19 @@ thread_local! {
 /// Points this thread at `root` until the guard drops. GPUI tests run all
 /// their tasks on the test thread, so parallel tests keep their own data.
 #[cfg(any(test, feature = "test-support"))]
+/// A guard inside another one gives the outer folder back when it drops.
 pub fn override_data_root(root: PathBuf) -> DataRootGuard {
-    DATA_ROOT_OVERRIDE.with(|cell| cell.replace(Some(root)));
-    DataRootGuard(())
+    DataRootGuard(DATA_ROOT_OVERRIDE.with(|cell| cell.replace(Some(root))))
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub struct DataRootGuard(());
+pub struct DataRootGuard(Option<PathBuf>);
 
 #[cfg(any(test, feature = "test-support"))]
 impl Drop for DataRootGuard {
     fn drop(&mut self) {
-        DATA_ROOT_OVERRIDE.with(|cell| cell.replace(None));
+        let previous = self.0.take();
+        DATA_ROOT_OVERRIDE.with(|cell| cell.replace(previous));
     }
 }
 
@@ -148,6 +149,15 @@ mod tests {
         assert_eq!(dirs.reviews, Path::new("/dev/fixtures/n8n-reviews"));
         assert_eq!(dirs.guides, Path::new("/dev/fixtures/plannotator-guides"));
         assert_eq!(dirs.plannotator, Path::new("/dev/fixtures/plannotator"));
+    }
+
+    #[test]
+    fn an_inner_data_root_gives_the_outer_one_back() {
+        let outer = tempfile::tempdir().unwrap();
+        let inner = tempfile::tempdir().unwrap();
+        let _outer = override_data_root(outer.path().to_path_buf());
+        drop(override_data_root(inner.path().to_path_buf()));
+        assert!(reviews_dir().starts_with(outer.path()));
     }
 
     #[test]

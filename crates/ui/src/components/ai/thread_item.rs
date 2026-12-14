@@ -67,6 +67,7 @@ pub struct ThreadItem {
     metadata_slot: Option<AnyElement>,
     end_slot: Option<AnyElement>,
     icon_tile: bool,
+    tile_background: Option<Hsla>,
     base_bg: Option<Hsla>,
 }
 
@@ -105,6 +106,7 @@ impl ThreadItem {
             metadata_slot: None,
             end_slot: None,
             icon_tile: false,
+            tile_background: None,
             base_bg: None,
         }
     }
@@ -267,6 +269,12 @@ impl ThreadItem {
         self
     }
 
+    /// The color of the icon tile, such as the color of the thread's kind.
+    pub fn tile_background(mut self, color: Hsla) -> Self {
+        self.tile_background = Some(color);
+        self
+    }
+
     pub fn base_bg(mut self, color: Hsla) -> Self {
         self.base_bg = Some(color);
         self
@@ -310,7 +318,7 @@ impl RenderOnce for ThreadItem {
         let icon_id = format!("icon-{}", self.id);
         let icon_visible = self.icon_visible;
         let icon_tile = self.icon_tile;
-        let tile_background = color.element_background;
+        let tile_background = self.tile_background.unwrap_or(color.element_background);
         let icon_container = || {
             h_flex()
                 .id(icon_id.clone())

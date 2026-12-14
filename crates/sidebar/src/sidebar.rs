@@ -990,6 +990,8 @@ impl Sidebar {
         if let Some(board) = thread_board::ThreadBoard::global(cx) {
             cx.observe(&board, |_, _, cx| cx.notify()).detach();
         }
+        let review_rows = thread_board::ReviewRows::global(cx);
+        cx.observe(&review_rows, |_, _, cx| cx.notify()).detach();
 
         // The titles come from the caches that the Work panel writes, so a
         // slow poll is enough. Tests do not read the real caches.
@@ -7009,7 +7011,7 @@ impl Sidebar {
             .when_some(icon_char, |this, icon_char| this.icon_char(icon_char))
             .is_remote(is_remote)
             .worktrees(worktrees)
-            .timestamp(timestamp)
+            .timestamp(timestamp.clone())
             .notified(terminal.has_notification)
             .highlight_positions(highlight_positions)
             .selected(is_active)
@@ -7068,6 +7070,7 @@ impl Sidebar {
             terminal_item,
             terminal.metadata.terminal_id,
             terminal.has_notification,
+            timestamp.into(),
             cx,
         );
 

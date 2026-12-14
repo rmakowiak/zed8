@@ -91,14 +91,23 @@ Notes (rc/t03):
 
 **Blocked by:** 01, 03
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] The review state reads a review folder and gives the row kind, state, result line and steps.
-- [ ] The agent review row of PR 47233 shows "Done: 3 High findings" in green, and four green steps.
-- [ ] A running review shows the step that runs now, in blue.
-- [ ] Tests for the review state use the fixtures of PR 47233, PR 46664 and PR 47461.
-- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [x] The review state reads a review folder and gives the row kind, state, result line and steps.
+- [x] The agent review row of PR 47233 shows "Done: 3 High findings" in green, and four green steps.
+- [x] A running review shows the step that runs now, in blue.
+- [x] Tests for the review state use the fixtures of PR 47233, PR 46664 and PR 47461.
+- [x] The visual baselines changed only for the views this ticket changes, on purpose.
 - [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+Notes (rc/t04):
+
+- Seam 1: `plannotator_review::review_state::agent_review_row(review folder, progress, waits)` gives the row: kind, state, result line, steps. Done when the progress says done, or when there is no progress and `findings-merged.json` exists; the line is `findings::result_line` ("Done: 3 High findings", "Done: No findings"). A running review shows the steps before the current one as done, the current one as running (blue) and the rest as to do; a review that asks in its thread shows the current step as "now" (yellow). No agent review and no progress: no row. `review_rows(PanelState)` maps the row to the agent review thread of the action store. Tests: `review_state::tests` on PR 47233, PR 46664 and PR 47461.
+- The row model (`ThreadKind`, `StepState`, `ReviewRow`) and the store of rows live in `thread_board` (`review_row.rs`). The Review panel reports its rows with `thread_board::set_review_rows` after each poll, as it reports gates. `decorate_row` draws a review row: the kind icon on a tile in the kind color (agent review: magnifier, `text_accent`), the state line with the dot, the time on the right, and the steps (3 px bars and 8.75 px labels). A Plannotator gate of the thread (the older skill's gate 2) turns the running step into "now". `ThreadItem` got `tile_background`.
+- Fixed on the way: a nested `override_data_root` guard reset the outer data folder when it dropped; it now gives the outer one back.
+- Visual: only `review_cycle_sidebar` changed (baseline updated on purpose); the other six cases match with 0 different pixels. Screenshot: `fixtures/built/t04-sidebar.png`. The case now adds a Review panel to the sidebar window and keeps thread `...0001` as the agent review thread, so the status bar of the workspace on the right shows the Review panel button.
+- Differences with `SidebarB2.dc.html` that stay: the result line is muted with a green dot, as the board draws a done row (the ticket says "in green": the dot and the four steps are green). The title of a selected done row stays muted (the board shows it white). Acceptance test and guided review rows, the filters, the worktree heading and the footer are tickets 05 to 07. The state dot stays 6 px (board 5.25 px), shared with the other thread rows.
+- Not done: the "Built" board on the claude.ai canvas (this run has no write access to the canvas).
 
 ### 05: Acceptance test and guided review rows
 

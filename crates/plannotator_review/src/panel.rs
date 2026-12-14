@@ -284,6 +284,7 @@ impl ReviewPanel {
                         })
                         .log_err();
                 }
+                this.update(cx, |this, cx| this.report_review_rows(cx)).log_err();
                 this.update(cx, |this, cx| this.refresh_results_tab(cx)).log_err();
                 this.update(cx, |this, cx| this.load_agent_files(cx)).log_err();
                 this.update_in(cx, |this, window, cx| this.handle_new_gates(window, cx)).log_err();
@@ -861,6 +862,11 @@ impl ReviewPanel {
         let panel = cx.entity();
         view.update(cx, |view, cx| view.follow_panel(&panel, cx));
         cx.notify();
+    }
+
+    /// Tells the threads sidebar the row of each review thread.
+    fn report_review_rows(&self, cx: &mut Context<Self>) {
+        thread_board::set_review_rows(cx.entity_id(), crate::review_state::review_rows(&self.state), cx);
     }
 
     /// The review action whose thread is `terminal`.
