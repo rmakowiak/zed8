@@ -197,6 +197,7 @@ pub struct ReviewPanel {
     /// The review draft: composer and the header tools.
     draft: draft::DraftUi,
     _poll: Task<()>,
+    _open_result_requests: Subscription,
 }
 
 /// Every changed file of the PR with the agent review's findings on it,
@@ -298,6 +299,16 @@ impl ReviewPanel {
                 cx.background_executor().timer(POLL_INTERVAL).await;
             }
         }});
+        let review_rows = thread_board::ReviewRows::global(cx);
+        let open_result_requests = cx.subscribe_in(
+            &review_rows,
+            window,
+            |this, _, request: &thread_board::OpenReviewResult, window, cx| {
+                if request.workspace == this.workspace {
+                    this.open_result(&request.terminal_id.to_key_string(), window, cx);
+                }
+            },
+        );
         Self {
             workspace: workspace_handle,
             http,
@@ -325,6 +336,7 @@ impl ReviewPanel {
             draft: Default::default(),
             pending_open: None,
             _poll: poll,
+            _open_result_requests: open_result_requests,
         }
     }
 
@@ -1335,9 +1347,10 @@ impl ReviewPanel {
         .detach_and_log_err(cx);
     }
 
-    /// Runs the next action of the review row of `terminal_id` in the threads sidebar.
-    pub(crate) fn run_next_action(&mut self, terminal_id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(target) = crate::review_state::next_action_target(&self.state, terminal_id) {
+    /// Opens the result tab of the review thread `terminal_id` in the editor
+    /// pane, or focuses it when it is open. The right dock does not change.
+    pub(crate) fn open_result(&mut self, terminal_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = crate::review_state::result_target(&self.state, terminal_id) {
             self.request_open(target, window, cx);
         }
     }
@@ -1360,6 +1373,14 @@ impl ReviewPanel {
                 Some(session) => self.open_findings(session, FindingsThen::Show, window, cx),
                 None => self.open_saved_findings(FindingsThen::Show, window, cx),
             },
+            crate::OpenReview::AcceptanceTest => self.open_results(window, cx),
+            crate::OpenReview::Guide => {
+                if let Some(guide) = self.state.guide.as_ref() {
+                    let count = guide.envelope.guide.sections.len();
+                    let chapter = (0..count).find(|chapter| !guide.is_reviewed(*chapter)).unwrap_or(0);
+                    self.show_chapter(chapter, None, window, cx);
+                }
+            }
             crate::OpenReview::Draft => self.open_draft_tab(window, cx),
             crate::OpenReview::RunAgentReview => self.start_action(ReviewAction::AgentReview, window, cx),
             crate::OpenReview::RunManualTest => self.start_action(ReviewAction::ManualTest, window, cx),
@@ -3279,5 +3300,133 @@ mod tests {
         );
         assert_eq!(overview_summary("```\n[Client]\n```\nText"), None);
         assert_eq!(overview_summary(""), None);
+    }
+}
+
+#[cfg(test)]
+mod result_tab_tests {
+    use super::*;
+    use crate::{
+        github::GlobalGitHub,
+        test_support::{FixtureReview, add_review_panel},
+    };
+    use agent_ui::TerminalId;
+    use fs::FakeFs;
+    use gpui::{TestAppContext, VisualTestContext};
+    use project::Project;
+    use settings::SettingsStore;
+    use workspace::{Workspace, dock::DockPosition};
+
+    const AGENT_REVIEW: &str = "6f1c1f0e-0000-4000-8000-000000000001";
+    const ACCEPTANCE_TEST: &str = "6f1c1f0e-0000-4000-8000-000000000002";
+    const GUIDED_REVIEW: &str = "6f1c1f0e-0000-4000-8000-000000000003";
+    const PLAIN_TERMINAL: &str = "6f1c1f0e-0000-4000-8000-000000000004";
+
+    #[derive(Debug, PartialEq)]
+    enum Tab {
+        Findings,
+        AcceptanceTest,
+        Chapter(usize),
+        Other,
+    }
+
+    fn active_tab(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<Tab> {
+        workspace.read_with(cx, |workspace, cx| {
+            let item = workspace.active_item(cx)?;
+            if item.downcast::<ManualTestView>().is_some() {
+                return Some(Tab::AcceptanceTest);
+            }
+            let Some(chapter) = item.downcast::<ChapterDiffView>() else {
+                return Some(Tab::Other);
+            };
+            let key = chapter.read(cx).key();
+            Some(if key.is_findings() {
+                Tab::Findings
+            } else {
+                Tab::Chapter(key.chapter)
+            })
+        })
+    }
+
+    fn tab_count(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> usize {
+        workspace.read_with(cx, |workspace, cx| workspace.items(cx).count())
+    }
+
+    fn right_dock_open(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+        workspace.read_with(cx, |workspace, cx| workspace.right_dock().read(cx).is_open())
+    }
+
+    /// A click on a review row in the sidebar, as the sidebar sends it.
+    fn click_row(workspace: &Entity<Workspace>, thread: &str, cx: &mut VisualTestContext) {
+        let terminal_id = TerminalId::from_key_string(thread).unwrap();
+        let workspace = workspace.downgrade();
+        cx.update(|_, cx| thread_board::open_review_result(workspace, terminal_id, cx));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn a_review_row_opens_its_result_tab_once_and_leaves_the_right_dock(cx: &mut TestAppContext) {
+        let Some(review) = FixtureReview::load("pr-47233").unwrap() else {
+            eprintln!("skipped: zed8/review-cycle/fixtures is missing");
+            return;
+        };
+        for (action, thread) in [
+            (ReviewAction::AgentReview, AGENT_REVIEW),
+            (ReviewAction::ManualTest, ACCEPTANCE_TEST),
+            (ReviewAction::GuidedReview, GUIDED_REVIEW),
+        ] {
+            review.set_action_thread(action, thread).unwrap();
+        }
+        let _data = review.use_data();
+        cx.update(|cx| {
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+            cx.set_global(GlobalGitHub(Arc::new(review.github())));
+        });
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(&review.worktree, serde_json::json!({})).await;
+        let project = Project::test(fs, [review.worktree.as_path()], cx).await;
+        let (workspace, cx) = cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        let panel = workspace.update_in(cx, |workspace, window, cx| add_review_panel(workspace, window, cx));
+        cx.run_until_parked();
+        let rows = panel.read_with(cx, |panel, _| crate::review_state::review_rows(&panel.state).len());
+        assert_eq!(rows, 3, "the panel reports a row for each review");
+        assert!(!right_dock_open(&workspace, cx));
+
+        click_row(&workspace, AGENT_REVIEW, cx);
+        assert_eq!(active_tab(&workspace, cx), Some(Tab::Findings));
+        click_row(&workspace, ACCEPTANCE_TEST, cx);
+        assert_eq!(active_tab(&workspace, cx), Some(Tab::AcceptanceTest));
+        // No chapter of the fixture guide is read yet: the guide opens at chapter 1.
+        click_row(&workspace, GUIDED_REVIEW, cx);
+        assert_eq!(active_tab(&workspace, cx), Some(Tab::Chapter(0)));
+        assert_eq!(tab_count(&workspace, cx), 3);
+        assert!(!right_dock_open(&workspace, cx), "a click must not open the right dock");
+
+        // A second click focuses the tab that is open.
+        click_row(&workspace, AGENT_REVIEW, cx);
+        assert_eq!(active_tab(&workspace, cx), Some(Tab::Findings));
+        click_row(&workspace, ACCEPTANCE_TEST, cx);
+        assert_eq!(active_tab(&workspace, cx), Some(Tab::AcceptanceTest));
+        assert_eq!(tab_count(&workspace, cx), 3);
+
+        // A plain terminal has no result.
+        click_row(&workspace, PLAIN_TERMINAL, cx);
+        assert_eq!(active_tab(&workspace, cx), Some(Tab::AcceptanceTest));
+
+        // An open right dock stays open.
+        workspace.update_in(cx, |workspace, window, cx| workspace.open_panel::<ReviewPanel>(window, cx));
+        cx.run_until_parked();
+        assert!(right_dock_open(&workspace, cx));
+        click_row(&workspace, GUIDED_REVIEW, cx);
+        assert_eq!(active_tab(&workspace, cx), Some(Tab::Chapter(0)));
+        assert!(right_dock_open(&workspace, cx), "a click must not close the right dock");
+        assert_eq!(
+            workspace.read_with(cx, |workspace, cx| workspace.right_dock().read(cx).position()),
+            DockPosition::Right
+        );
+        assert_eq!(tab_count(&workspace, cx), 3);
     }
 }

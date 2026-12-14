@@ -4,13 +4,16 @@
 
 use crate::ThreadState;
 use agent_ui::TerminalId;
-use gpui::{Action, App, AppContext as _, Entity, EntityId, Global, SharedString};
+use gpui::{
+    Action, App, AppContext as _, Entity, EntityId, EventEmitter, Global, SharedString, WeakEntity,
+};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
 };
+use workspace::Workspace;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThreadKind {
@@ -90,6 +93,17 @@ pub struct ReviewRows {
     prs: HashMap<EntityId, (Vec<PathBuf>, WorktreePr)>,
 }
 
+/// A click on a review row in the sidebar asks the Review panel of
+/// `workspace` to open the result of the review of `terminal_id` in the
+/// editor pane.
+#[derive(Clone, Debug)]
+pub struct OpenReviewResult {
+    pub workspace: WeakEntity<Workspace>,
+    pub terminal_id: TerminalId,
+}
+
+impl EventEmitter<OpenReviewResult> for ReviewRows {}
+
 struct GlobalReviewRows(Entity<ReviewRows>);
 
 impl Global for GlobalReviewRows {}
@@ -153,6 +167,23 @@ pub fn set_worktree_pr(
 pub fn review_row(terminal_id: TerminalId, cx: &App) -> Option<ReviewRow> {
     let rows = cx.try_global::<GlobalReviewRows>()?.0.read(cx);
     rows.row(terminal_id).cloned()
+}
+
+/// Opens the result tab of the review row of `terminal_id`: the Review panel
+/// of `workspace` opens it. Does nothing for a thread that is not a review.
+// An event, not an action: the workspace that the sidebar just activated is
+// not drawn yet, so an action would not reach its handlers.
+pub fn open_review_result(workspace: WeakEntity<Workspace>, terminal_id: TerminalId, cx: &mut App) {
+    if review_row(terminal_id, cx).is_none() {
+        return;
+    }
+    let store = ReviewRows::global(cx);
+    store.update(cx, |_, cx| {
+        cx.emit(OpenReviewResult {
+            workspace,
+            terminal_id,
+        })
+    });
 }
 
 /// The Review panel `source` reports the review rows of its threads.
@@ -234,6 +265,43 @@ mod tests {
             set_review_rows(source, Vec::new(), cx);
             assert_eq!(review_row(terminal_id, cx), None);
         });
+    }
+
+    #[gpui::test]
+    fn only_a_review_row_asks_to_open_its_result(cx: &mut gpui::TestAppContext) {
+        let review = TerminalId::from_key_string("6f1c1f0e-0000-4000-8000-000000000001")
+            .expect("a terminal id");
+        let plain = TerminalId::from_key_string("6f1c1f0e-0000-4000-8000-000000000004")
+            .expect("a terminal id");
+        let source = cx.update(|cx| cx.new(|_| ())).entity_id();
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _subscription = cx.update(|cx| {
+            let store = ReviewRows::global(cx);
+            let asked = asked.clone();
+            cx.subscribe(&store, move |_, event: &OpenReviewResult, _| {
+                asked.borrow_mut().push(event.terminal_id)
+            })
+        });
+        cx.update(|cx| {
+            set_review_rows(
+                source,
+                vec![(
+                    review,
+                    ReviewRow {
+                        kind: ThreadKind::GuidedReview,
+                        state: ThreadState::Done,
+                        line: "Ready: 0 of 3 chapters read".into(),
+                        steps: Vec::new(),
+                        next_action: None,
+                    },
+                )],
+                cx,
+            );
+            open_review_result(WeakEntity::new_invalid(), plain, cx);
+            open_review_result(WeakEntity::new_invalid(), review, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(*asked.borrow(), vec![review]);
     }
 
     #[gpui::test]

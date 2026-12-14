@@ -25,10 +25,18 @@ pub fn review_rows(state: &PanelState) -> Vec<(TerminalId, ReviewRow)> {
         .collect()
 }
 
-/// What the next action of the review thread `terminal_id` opens.
-pub fn next_action_target(state: &PanelState, terminal_id: &str) -> Option<crate::OpenReview> {
-    (state.actions.thread(ReviewAction::AgentReview) == Some(terminal_id))
-        .then_some(crate::OpenReview::Findings)
+/// The result tab of the review thread `terminal_id`, which a click on its
+/// row and its next action open. None for a thread that is not a review.
+pub fn result_target(state: &PanelState, terminal_id: &str) -> Option<crate::OpenReview> {
+    let action = ReviewAction::ALL
+        .iter()
+        .find(|action| state.actions.thread(**action) == Some(terminal_id))?;
+    match action {
+        ReviewAction::AgentReview => Some(crate::OpenReview::Findings),
+        ReviewAction::ManualTest => Some(crate::OpenReview::AcceptanceTest),
+        ReviewAction::GuidedReview => Some(crate::OpenReview::Guide),
+        ReviewAction::Fix => None,
+    }
 }
 
 /// The PR of the worktree, for its heading in the sidebar.
@@ -712,22 +720,36 @@ mod tests {
     }
 
     #[test]
-    fn the_next_action_of_the_agent_review_thread_opens_its_findings() {
+    fn each_review_thread_opens_its_own_result() {
         let Some(review) = fixture("pr-47233") else {
             return;
         };
-        let thread = "6f1c1f0e-0000-4000-8000-000000000001";
-        review
-            .set_action_thread(ReviewAction::AgentReview, thread)
-            .expect("save the action store");
+        let threads = [
+            (ReviewAction::AgentReview, "6f1c1f0e-0000-4000-8000-000000000001"),
+            (ReviewAction::ManualTest, "6f1c1f0e-0000-4000-8000-000000000002"),
+            (ReviewAction::GuidedReview, "6f1c1f0e-0000-4000-8000-000000000003"),
+        ];
+        for (action, thread) in threads {
+            review
+                .set_action_thread(action, thread)
+                .expect("save the action store");
+        }
         let github = review.github();
         let state = review.panel_state(&github);
         assert_eq!(
-            next_action_target(&state, thread),
+            result_target(&state, threads[0].1),
             Some(crate::OpenReview::Findings)
         );
         assert_eq!(
-            next_action_target(&state, "6f1c1f0e-0000-4000-8000-000000000009"),
+            result_target(&state, threads[1].1),
+            Some(crate::OpenReview::AcceptanceTest)
+        );
+        assert_eq!(
+            result_target(&state, threads[2].1),
+            Some(crate::OpenReview::Guide)
+        );
+        assert_eq!(
+            result_target(&state, "6f1c1f0e-0000-4000-8000-000000000004"),
             None
         );
     }

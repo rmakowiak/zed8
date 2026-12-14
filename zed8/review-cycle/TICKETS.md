@@ -191,13 +191,23 @@ Notes (rc/t07):
 
 **Blocked by:** 05
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] A click on each kind of review row opens the right terminal and the right tab.
-- [ ] A click on a row never opens or closes the right dock.
-- [ ] A second click focuses the open tab, and does not open a second one.
-- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [x] A click on each kind of review row opens the right terminal and the right tab.
+- [x] A click on a row never opens or closes the right dock.
+- [x] A second click focuses the open tab, and does not open a second one.
+- [x] The visual baselines changed only for the views this ticket changes, on purpose.
 - [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+Notes (rc/t08):
+
+- A click on a terminal row (mouse or Enter) still opens its terminal in the Agent panel (left dock). Then the sidebar calls `thread_board::open_review_result(workspace, terminal_id)`, which emits `OpenReviewResult` on the `ReviewRows` store, only for a thread that has a review row. It is an event, not an action: a workspace that the sidebar just activated is not drawn yet, so an action would not reach its handlers. The Review panel of that workspace subscribes and calls `open_result`.
+- Seam 1: `review_state::result_target(state, terminal_id)` replaces `next_action_target`: agent review thread -> `OpenReview::Findings`, acceptance test -> `OpenReview::AcceptanceTest`, guided review -> `OpenReview::Guide`, any other thread -> None. The next action button ("Review 3 findings") uses the same path. `OpenReview::Guide` opens the first chapter that is not read (chapter 1 when none is read): the Guide tab itself is ticket 20, which should point `OpenReview::Guide` at it.
+- Each open path reuses an open tab (`activate_item`), so a second click focuses it. Changed on the way: a new findings tab used to close every chapter tab without comments, and a chapter closed the findings tab. Now a chapter replaces only an older chapter and findings replace only older findings (`ChapterKey::is_findings`), so the Findings, Acceptance test and chapter tabs stay open side by side, as the boards show.
+- Seam 2: `panel::result_tab_tests` (workspace with the Review panel on the PR 47233 fixture, fake GitHub): each kind opens its tab, a second click focuses the open tab with no new tab, a plain terminal opens nothing, the right dock stays closed, and an open right dock stays open. `sidebar_tests::test_clicking_a_review_row_asks_for_its_result_and_leaves_the_right_dock`: a click on a review row asks for its result for the workspace of the row, a plain terminal row does not, and the right dock does not change. `review_row::tests::only_a_review_row_asks_to_open_its_result`, `review_state::tests::each_review_thread_opens_its_own_result`.
+- Visual: three new cases, `review_cycle_open_agent_review`, `review_cycle_open_acceptance_test` and `review_cycle_open_guided_review` (1280 x 800 window with the sidebar, the Agent panel with display-only terminals, and the Review panel; the case clicks the row with `Sidebar::open_terminal_row_of` and checks that the right dock stays closed). First baselines saved. The eight other `review_cycle_*` cases match (six with 0 different pixels; the two sidebar cases with 787 different pixels, inside the threshold). Screenshots: `fixtures/built/t08-open-agent-review.png`, `t08-open-acceptance-test.png`, `t08-open-guided-review.png`.
+- Compared with `AgentReview`, `AcceptanceTest` and `GuidedReview`: the terminal of the row is in the Agent panel on the left and its result tab is in the editor pane, with the right dock closed, as on the boards. Left as is: the terminals are empty (display-only, no Claude output); the window is 1280 px and shows the sidebar, so the Agent panel (its default width) and the tab are narrower than the board's 1920 px; the Findings tab still has "Tick Medium and up" and "Ask Claude" (ticket 09); the guided review opens chapter 1, not the Guide tab (ticket 20); the board's tab titles ("Guide · PR #47233") come with ticket 20.
+- Not done: the "Built" board on the claude.ai canvas (this run has no write access to the canvas).
 
 ### 09: Findings tab cleanup
 

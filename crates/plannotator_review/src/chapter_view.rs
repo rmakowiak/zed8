@@ -95,6 +95,13 @@ pub struct ChapterKey {
     pub chapter: usize,
 }
 
+impl ChapterKey {
+    /// The findings tab of the agent review, not a chapter of a guide.
+    pub fn is_findings(&self) -> bool {
+        self.guide_id.starts_with("findings-")
+    }
+}
+
 /// The chapter card above the diff: its place in the guide and its overview.
 #[derive(Clone)]
 pub struct ChapterIntro {
@@ -244,8 +251,13 @@ impl ChapterDiffView {
                 });
                 view.update(cx, |view, cx| view.add_note_threads(note_placements, window, cx));
 
+                // A chapter replaces the chapter before it, and findings replace
+                // older findings. The findings tab and a chapter tab are the
+                // results of two reviews, so they stay open side by side.
+                let is_findings = view.read(cx).key().is_findings();
                 let old_views: Vec<Entity<Self>> = workspace
                     .items_of_type::<Self>(cx)
+                    .filter(|old| old.read(cx).key().is_findings() == is_findings)
                     .filter(|old| old.read(cx).review_comment_count(cx) == 0)
                     .collect();
                 workspace.active_pane().update(cx, |pane, cx| {
