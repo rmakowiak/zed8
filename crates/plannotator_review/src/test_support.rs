@@ -651,6 +651,64 @@ mod tests {
         assert_eq!(reviews[0]["event"], "REQUEST_CHANGES");
     }
 
+    /// A round file from before Verify was removed: a sent round 1 with a
+    /// finished verify run, and round 2 with an item that Verify carried
+    /// over. Round 2 posts as a plain review, with no reply on a thread.
+    #[test]
+    fn a_round_that_verify_carried_over_posts_without_a_verify_run() {
+        let Some(review) = fixture("pr-47233") else {
+            return;
+        };
+        let github = review.github();
+        let pr = review.pull_request.clone();
+        let rounds = review.review_dir().join("rounds");
+        let sent = serde_json::json!({
+            "pr": 47233, "number": 1, "sha": pr.head_ref_oid, "state": "sent",
+            "decision": "requestChanges",
+            "items": [{ "key": "agent:f1", "source": "agent", "body": "Finding f1" }],
+            "sent": { "at": "2026-12-01T10:00:00Z", "decision": "requestChanges", "reviewId": 1, "commentIds": { "agent:f1": 77 } },
+            "verify": { "run": "done", "head": pr.head_ref_oid },
+        });
+        let carried = serde_json::json!({
+            "pr": 47233, "number": 2, "sha": pr.head_ref_oid, "state": "draft",
+            "decision": "requestChanges",
+            "items": [{
+                "key": "agent:f1", "source": "agent", "body": "Still open",
+                "carried": { "round": 1, "commentId": 77, "result": "partly", "evidence": "half done" },
+            }],
+        });
+        std::fs::write(rounds.join("round-1.json"), sent.to_string()).unwrap();
+        std::fs::write(rounds.join("round-2.json"), carried.to_string()).unwrap();
+
+        let state = review.panel_state(&github);
+        assert_eq!(state.rounds.len(), 2);
+        let round = state.rounds.last().cloned().expect("round 2");
+        let _data = review.use_data();
+        let posted = review_send::send_to_github(
+            &github,
+            &review.worktree,
+            &review.review_dir(),
+            &pr.head_ref_oid,
+            &pr.base_ref_name,
+            round,
+            false,
+            &|round| review_send::save_round(&review.review_dir(), round).unwrap(),
+        );
+
+        assert_eq!(posted.state, RoundState::Sent, "{}", posted.error);
+        let endpoints: Vec<String> = github
+            .calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                GitHubCall::Post { endpoint, .. } => Some(endpoint),
+                GitHubCall::Comment { .. } => None,
+            })
+            .collect();
+        assert_eq!(endpoints, ["repos/{owner}/{repo}/pulls/47233/reviews"]);
+        let saved = std::fs::read_to_string(rounds.join("round-2.json")).unwrap();
+        assert!(!saved.contains("verify") && !saved.contains("carried"), "{saved}");
+    }
+
     #[test]
     fn fake_agent_threads_record_what_they_start() {
         let threads = FakeAgentThreads::default();

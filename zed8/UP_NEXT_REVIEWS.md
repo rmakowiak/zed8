@@ -11,7 +11,7 @@ The model comes from the Raycast "My work" extension (`n8n-worktrees/raycast/src
 - Review row: one row in Up next for one PR that asks for your review, or one Linear issue with such PRs.
 - Request: GitHub asks you by name (`user-review-requested:@me`). A request to a team is not a request to you.
 - Re-request: a request after your own review. When you review, GitHub drops the request. So a new request means that the author asked again.
-- Review state: where your review is in Zed8. It comes from the Review panel files: the agent review, the draft round, and Verify.
+- Review state: where your review is in Zed8. It comes from the Review panel files: the agent review and the draft round.
 
 ## Data
 
@@ -48,7 +48,6 @@ Review state chip, first match wins:
 
 | Review state | Chip |
 |---|---|
-| The latest round is Sent and Verify is Ready or Done | `Verify ready` or `Verify done` |
 | The latest round is Pending on GitHub | `Pending on GitHub` |
 | The draft has items | `Draft · N items` |
 | Gate 2 waits | `Agent review · N findings` |

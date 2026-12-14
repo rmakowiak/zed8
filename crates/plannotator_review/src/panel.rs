@@ -195,7 +195,7 @@ pub struct ReviewPanel {
     _agent_files_load: Option<(i32, Task<()>)>,
     /// Approve of gate 2 from the card, for the session with this pid.
     _findings_approve: Option<(i32, Task<()>)>,
-    /// The review draft: composer, Verify and the header tools.
+    /// The review draft: composer and the header tools.
     draft: draft::DraftUi,
     _poll: Task<()>,
 }
@@ -292,7 +292,6 @@ impl ReviewPanel {
                     this.recover_sending(cx);
                     this.watch_draft_tabs(window, cx);
                     this.push_draft_keys(cx);
-                    this.follow_verify(window, cx);
                     this.apply_pending_open(window, cx);
                 })
                 .log_err();
@@ -1787,9 +1786,8 @@ impl ReviewPanel {
                 .into_any_element()
         });
         let hidden_rows: Vec<AnyElement> = hidden_rows.collect();
-        let verify = self.render_verify_card(cx);
         Self::render_section("Reviews".to_string(), cx)
-            .child(v_flex().gap_2().children(verify).children(cards).children(hidden_rows))
+            .child(v_flex().gap_2().children(cards).children(hidden_rows))
     }
 
     fn render_action_card(
@@ -1813,7 +1811,6 @@ impl ReviewPanel {
             ReviewAction::AgentReview => IconName::Sparkle,
             ReviewAction::ManualTest => IconName::PlayFilled,
             ReviewAction::GuidedReview => IconName::Book,
-            ReviewAction::Verify => IconName::Check,
             ReviewAction::Fix => IconName::ToolHammer,
         };
         let summary = match (status, progress.and_then(|progress| progress.summary.clone())) {

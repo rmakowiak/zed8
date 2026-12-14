@@ -3,7 +3,7 @@
 
 use crate::{
     panel::ReviewPanel,
-    review_round::{ItemResult, Round, RoundState, Source},
+    review_round::{Round, RoundState, Source},
 };
 use editor::Editor;
 use gpui::{
@@ -164,23 +164,6 @@ impl DraftView {
             (Some(path), None) => path.clone(),
             _ => "review body".to_string(),
         };
-        let result = item.carried.as_ref().and_then(|carried| carried.result.map(|result| (result, carried.evidence.clone())));
-        let result_chip = result.as_ref().map(|(result, _)| {
-            let (text, color) = match result {
-                ItemResult::Fixed => ("Fixed", Color::Success),
-                ItemResult::Partly => ("Partly", Color::Warning),
-                ItemResult::NotAddressed => ("Not addressed", Color::Error),
-                ItemResult::WillNotFix => ("Will not fix", Color::Muted),
-                ItemResult::ResolvedWithoutChange => ("Resolved without change", Color::Muted),
-                ItemResult::NoAnswer => ("No answer", Color::Error),
-            };
-            div()
-                .px_1p5()
-                .rounded_full()
-                .border_1()
-                .border_color(colors.border_variant)
-                .child(Label::new(text).size(LabelSize::XSmall).color(color))
-        });
         let panel = self.panel.clone();
         let include = item.include;
         let checkbox = Checkbox::new(("draft-item", ix), if include { ToggleState::Selected } else { ToggleState::Unselected })
@@ -230,7 +213,6 @@ impl DraftView {
                             .min_w_0()
                             .child(Label::new(item.title.clone().unwrap_or(place)).buffer_font(cx).truncate()),
                     )
-                    .children(result_chip)
                     .when(round.destination == Some(crate::review_round::Destination::Agent), |row| row.child(must_fix))
                     .when(item.edited, |row| {
                         row.child(Label::new("Edited").size(LabelSize::Small).color(Color::Accent))
@@ -278,16 +260,6 @@ impl DraftView {
                     .text_color(colors.text)
                     .child(SharedString::from(item.body.trim().to_string()))
                     .into_any_element(),
-            })
-            .when_some(result.map(|(_, evidence)| evidence).filter(|evidence| !evidence.is_empty()), |card, evidence| {
-                card.child(
-                    div()
-                        .ml_6()
-                        .pl_2()
-                        .border_l_2()
-                        .border_color(colors.border)
-                        .child(Label::new(format!("Verify: {evidence}")).size(LabelSize::Small).color(Color::Muted)),
-                )
             })
             .when(!item.attachments.is_empty(), |card| {
                 card.child(h_flex().pl_6().gap_2().flex_wrap().children(item.attachments.iter().map(|path| {

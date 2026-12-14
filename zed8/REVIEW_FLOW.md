@@ -1,5 +1,7 @@
 # Review flow: draft, send, verify
 
+> Verify is removed (review cycle ticket 02, `zed8/review-cycle/SPEC.md`): no Verify card, run, states or carried items. The Verify parts below are history.
+
 One review draft per PR collects items from the agent review, the acceptance test and the guided review. The draft is the only part that sends. Each send starts a round. When the fixes come back, Verify finds out which items they answer. Until then, it waits in standby.
 
 Mockups: https://claude.ai/artifact/9NQc11fQDEL3gL12vnghES

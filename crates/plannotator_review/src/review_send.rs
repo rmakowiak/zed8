@@ -180,8 +180,8 @@ pub fn reconcile(github: &dyn GitHub, root: &Path, mut round: Round) -> Round {
     round
 }
 
-/// Sends the round to GitHub: the acceptance test comment, then the review, then
-/// the replies on carried threads. Calls `save` after each step.
+/// Sends the round to GitHub: the acceptance test comment, then the review.
+/// Calls `save` after each step.
 pub fn send_to_github(
     github: &dyn GitHub,
     root: &Path,
@@ -200,12 +200,10 @@ pub fn send_to_github(
         let pending_found = review.state == "PENDING";
         round.sent.review_id = Some(review.id);
         round.sent.review_url = review.html_url.clone();
-        if round.sent.replied.len() >= round.included().filter(|item| item.carried.is_some()).count() {
-            round.state = if pending_found { RoundState::Pending } else { RoundState::Sent };
-            round.error.clear();
-            save(&round);
-            return round;
-        }
+        round.state = if pending_found { RoundState::Pending } else { RoundState::Sent };
+        round.error.clear();
+        save(&round);
+        return round;
     }
     round.state = review_round::next(round.state, &SendEvent::Start);
     round.error.clear();
@@ -275,25 +273,6 @@ pub fn send_to_github(
                 save(&round);
             }
             Err(error) => return fail(round, error.context("post the review"), posted_before),
-        }
-    }
-
-    for reply in &plan.replies {
-        if round.sent.replied.contains(&reply.key) {
-            continue;
-        }
-        let result = github.post(
-            root,
-            &format!("repos/{{owner}}/{{repo}}/pulls/{}/comments/{}/replies", round.pr, reply.comment_id),
-            &serde_json::json!({ "body": reply.body }),
-            &files,
-        );
-        match result {
-            Ok(_) => {
-                round.sent.replied.insert(reply.key.clone());
-                save(&round);
-            }
-            Err(error) => return fail(round, error.context("reply on a thread"), true),
         }
     }
 

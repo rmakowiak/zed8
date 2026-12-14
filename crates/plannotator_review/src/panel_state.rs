@@ -62,8 +62,6 @@ pub struct PanelState {
     /// For the newest sent round: commits on the PR since its commit, and
     /// whether that commit is still in the PR. Refreshed with the PR.
     pub since_sent: Option<(String, u32, bool)>,
-    /// The fix thread wrote its answers for the newest sent round.
-    pub answers: bool,
     /// What a finished agent review saved in the review folder.
     pub agent_saved: Option<SavedAgentReview>,
 }
@@ -217,10 +215,6 @@ pub fn load_state(github: &dyn crate::github::GitHub, roots: Vec<PathBuf>, previ
         }
         _ => None,
     };
-    let answers = match (last_sent, &review_dir) {
-        (Some(round), Some(dir)) => dir.join("rounds").join(format!("round-{}.answers.json", round.number)).exists(),
-        _ => false,
-    };
     let agent_dir = match (&pr, root.as_deref()) {
         (Some(pr), Some(root)) => crate::findings::agent_review_dir(&crate::paths::reviews_dir(), pr.number, root),
         _ => None,
@@ -245,7 +239,6 @@ pub fn load_state(github: &dyn crate::github::GitHub, roots: Vec<PathBuf>, previ
         rounds,
         me,
         since_sent,
-        answers,
         branch_ahead,
         tools,
         local_n8n,

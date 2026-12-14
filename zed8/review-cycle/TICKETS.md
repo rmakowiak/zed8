@@ -44,14 +44,23 @@ Notes (rc/t01):
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** in progress
 
-- [ ] No Verify card, button or state shows anywhere in the dock or the draft.
-- [ ] Posting a draft does not wait for a verify run.
-- [ ] The Verify step of the agent review row (the skill's own verify pass) is not affected.
-- [ ] Tests that covered Verify are removed. The other review tests pass.
-- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [x] No Verify card, button or state shows anywhere in the dock or the draft.
+- [x] Posting a draft does not wait for a verify run.
+- [x] The Verify step of the agent review row (the skill's own verify pass) is not affected.
+- [x] Tests that covered Verify are removed. The other review tests pass.
+- [x] The visual baselines changed only for the views this ticket changes, on purpose.
 - [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+Notes (rc/t02):
+
+- Removed: the Verify card and its `Verify round N` button, the auto start and the finish of the verify run, `ReviewAction::Verify` (`/sdlc:review-verify`), the verify states (`VerifyState`, `VerifyRun`, `VerifyRecord`, `PrNow`), `round-<n>.verify.json` and the next round it made, the carried items (`Carried`, `ItemResult`, the "Verify: ..." line and the result chip in the draft tab, the "carried over" chip), the replies on carried threads in the GitHub send, the `answers` flag, and the `Verify ready` / `Verify done` chips of Up next. `up_next_chip` takes only the PR number and the worktree now.
+- Old round files with `verify`, `carried` or `replied` still load: serde skips the fields, and the next save drops them.
+- The agent review row is not touched: its steps come from the skill's progress file.
+- Tests: `a_sent_round_never_shows_a_verify_chip` (seam 1) and `a_round_that_verify_carried_over_posts_without_a_verify_run` (fixture PR 47233 with the fake GitHub: one review post, no reply, no wait). No GPUI test: the panel has no GPUI test harness yet, and the visual cases render the dock and the draft.
+- Visual: all seven `review_cycle_*` cases match their baselines (0 different pixels). The fixture's round is a draft, so the Verify card never showed in the dock case; no baseline changed. Screenshots: `fixtures/built/t02-dock.png`, `t02-draft.png`. The dock still differs from `ReviewDock.dc.html` in the parts of tickets 10, 12 and 18 (cards, tabs, band); no Verify step shows, as the board wants.
+- Not done: the "Built" board on the claude.ai canvas (this run has no write access to the canvas).
 
 ### 03: The agent review ends when it writes its findings
 

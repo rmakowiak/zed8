@@ -100,13 +100,7 @@ pub(crate) fn compute_entries(manager: &Manager, cache: &ReviewCache, mine: &[Is
         let row = row_with_worktree(issue, meta);
         let root = row.worktree.as_ref().map(|name| manager.checkout_dir(name));
         let chip = pr.and_then(|pr| {
-            plannotator_review::up_next_chip(
-                u64::from(pr.number),
-                &pr.head_oid,
-                pr.re_requested(),
-                pr.commits_since_review,
-                root.as_deref(),
-            )
+            plannotator_review::up_next_chip(u64::from(pr.number), root.as_deref())
         });
         ReviewEntry { row, review, chip }
     };
@@ -456,7 +450,6 @@ mod tests {
         assert_eq!(with_worktree(Some("Agent review · running")).target(), OpenReview::Panel);
         assert_eq!(with_worktree(Some("Draft · 5 items")).target(), OpenReview::Draft);
         assert_eq!(with_worktree(Some("Pending on GitHub")).target(), OpenReview::Draft);
-        assert_eq!(with_worktree(Some("Verify ready")).target(), OpenReview::Panel);
         assert_eq!(with_worktree(None).target(), OpenReview::Panel);
         assert_eq!(with_worktree(None).start_label(), "Open review");
     }

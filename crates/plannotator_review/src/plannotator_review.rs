@@ -97,25 +97,8 @@ pub fn open_review(workspace: &mut Workspace, target: OpenReview, window: &mut W
 
 /// What Up next shows about your review of a PR: see
 /// `review_round::up_next_chip`. `root` is the worktree of the review, if any.
-pub fn up_next_chip(
-    pr: u64,
-    head: &str,
-    asked_again: bool,
-    commits_since_review: u32,
-    root: Option<&std::path::Path>,
-) -> Option<String> {
+pub fn up_next_chip(pr: u64, root: Option<&std::path::Path>) -> Option<String> {
     let rounds = review_send::load_rounds(&review_send::review_dir(pr));
-    let commits_since = match rounds.last() {
-        Some(round) if round.sha != head => commits_since_review.max(1),
-        _ => 0,
-    };
-    let now = review_round::PrNow {
-        open: true,
-        head: head.to_string(),
-        asked_again,
-        commits_since,
-        ..Default::default()
-    };
     let agent = root.and_then(|root| {
         actions::load_progress(&paths::actions_dir(), root).remove(&actions::ReviewAction::AgentReview)
     });
@@ -124,7 +107,7 @@ pub fn up_next_chip(
         .and_then(|dir| std::fs::read_to_string(dir.join("gate2-annotations.json")).ok())
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
         .and_then(|value| value["annotations"].as_array().map(Vec::len));
-    review_round::up_next_chip(&rounds, &now, agent.as_ref(), findings)
+    review_round::up_next_chip(&rounds, agent.as_ref(), findings)
 }
 
 /// The worktree name of a review folder whose `pr.json` names the PR: agent-review
