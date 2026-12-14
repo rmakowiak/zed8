@@ -110,13 +110,23 @@ impl LoadedGuide {
 }
 
 /// The newest saved guide made for `branch` or for the commit `head_sha`.
+/// Plannotator keeps guides in one folder for each repository. A copy of
+/// guides, such as the review fixtures, may keep them in `dir` itself.
 pub fn find_guide(dir: &Path, branch: Option<&str>, head_sha: Option<&str>) -> Option<LoadedGuide> {
-    let repo_dirs = std::fs::read_dir(dir).ok()?;
-    repo_dirs
-        .filter_map(|entry| std::fs::read_dir(entry.ok()?.path()).ok())
+    let entries: Vec<PathBuf> = std::fs::read_dir(dir).ok()?.flatten().map(|entry| entry.path()).collect();
+    let in_repo_dirs = entries
+        .iter()
+        .filter(|path| path.is_dir())
+        .filter_map(|repo_dir| std::fs::read_dir(repo_dir).ok())
         .flatten()
-        .filter_map(|entry| {
-            let path = entry.ok()?.path();
+        .flatten()
+        .map(|entry| entry.path());
+    entries
+        .iter()
+        .filter(|path| path.is_file())
+        .cloned()
+        .chain(in_repo_dirs)
+        .filter_map(|path| {
             if path.extension()? != "json" {
                 return None;
             }
@@ -203,5 +213,12 @@ mod tests {
 
         assert!(find_guide(root.path(), Some("nope"), None).is_none());
         assert_eq!(find_guide(root.path(), None, Some("abc")).unwrap().id, "other");
+    }
+
+    #[test]
+    fn finds_a_guide_that_sits_in_the_guides_folder_itself() {
+        let root = tempfile::tempdir().unwrap();
+        write_guide(root.path(), "flat", "feature", 1);
+        assert_eq!(find_guide(root.path(), Some("feature"), None).unwrap().id, "flat");
     }
 }

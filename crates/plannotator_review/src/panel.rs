@@ -153,6 +153,7 @@ pub(crate) struct CodeSent {
 pub struct ReviewPanel {
     workspace: WeakEntity<Workspace>,
     http: Arc<dyn HttpClient>,
+    github: Arc<dyn crate::github::GitHub>,
     focus_handle: FocusHandle,
     position: DockPosition,
     state: PanelState,
@@ -231,7 +232,10 @@ impl ReviewPanel {
     pub fn new(workspace: &Workspace, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let workspace_handle = workspace.weak_handle();
         let http: Arc<dyn HttpClient> = workspace.client().http_client();
-        let poll = cx.spawn_in(window, async move |this, cx| {
+        let github = crate::github::github(cx);
+        let poll = cx.spawn_in(window, {
+            let github = github.clone();
+            async move |this, cx| {
             let mut first_load = true;
             let Ok(window_key) = this.update(cx, |_, cx| format!("{}-{}", std::process::id(), cx.entity_id()))
             else {
@@ -247,10 +251,12 @@ impl ReviewPanel {
                     .background_executor()
                     .spawn({
                         let window_key = window_key.clone();
+                        let github = github.clone();
                         async move {
-                        announce_roots(&window_key, &roots);
-                        load_state(roots, previous)
-                    }})
+                            announce_roots(&window_key, &roots);
+                            load_state(github.as_ref(), roots, previous)
+                        }
+                    })
                     .await;
                 let Ok((reveal, workspace)) = this.update(cx, |this, cx| {
                     // A new guide or a new session means Claude just started a review.
@@ -292,10 +298,11 @@ impl ReviewPanel {
                 .log_err();
                 cx.background_executor().timer(POLL_INTERVAL).await;
             }
-        });
+        }});
         Self {
             workspace: workspace_handle,
             http,
+            github,
             focus_handle: cx.focus_handle(),
             position: DockPosition::Right,
             state: PanelState::default(),
@@ -1064,6 +1071,16 @@ impl ReviewPanel {
             return false;
         };
         let dir = crate::paths::actions_dir();
+        if let Some(threads) = cx.try_global::<crate::start::GlobalAgentThreads>().map(|global| global.0.clone()) {
+            let Some(key) = threads.start(action.title(), &command, &root) else {
+                return false;
+            };
+            self.started.insert(action, Instant::now());
+            self.state.actions.threads.insert(action.key().to_string(), key);
+            actions::save_store(&dir, &root, &self.state.actions).log_err();
+            cx.notify();
+            return true;
+        }
         let Some(workspace) = self.workspace.upgrade() else {
             return false;
         };
@@ -1570,6 +1587,16 @@ impl ReviewPanel {
         Some((results.cases.len(), failed + blocked))
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn open_results_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_results(window, cx);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn open_chapter(&mut self, chapter: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_chapter(chapter, None, window, cx);
+    }
+
     fn open_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((path, results)) = self.state.manual_results.clone() else {
             return;
@@ -1628,12 +1655,13 @@ impl ReviewPanel {
         };
         let body_file = view.read(cx).path().with_file_name("pr-comment.md");
         let workspace = self.workspace.clone();
+        let github = self.github.clone();
         cx.spawn_in(window, async move |_, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
                     std::fs::write(&body_file, &comment.body)?;
-                    tools::post_pr_comment(&root, pr.number, &body_file, &comment.attachments)
+                    github.comment(&root, pr.number, &body_file, &comment.attachments)
                 })
                 .await;
             let message = match &result {

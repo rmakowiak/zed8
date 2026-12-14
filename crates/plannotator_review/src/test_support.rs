@@ -1,0 +1,668 @@
+//! Review data for tests and the visual runner: a copy of a fixture review
+//! from `zed8/review-cycle/fixtures`, a git worktree with the PR's diff, a
+//! fake GitHub client and fake agent threads.
+
+use crate::{
+    github::GitHub,
+    panel::ReviewPanel,
+    panel_state::{PanelState, load_state},
+    paths::DataRootGuard,
+    review_round::GitHubReview,
+    start::{AgentThreads, PullRequest},
+    tools::PrTools,
+};
+use anyhow::{Context as _, Result};
+use gpui::{AppContext as _, Context, Entity, Window};
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::Mutex,
+};
+use workspace::Workspace;
+
+/// The fixture folder of the review cycle work: `n8n-reviews/` and
+/// `plannotator-guides/`. It is not in git, so it may be missing.
+pub fn fixtures_dir() -> Option<PathBuf> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../zed8/review-cycle/fixtures");
+    let dir = dir.canonicalize().ok()?;
+    dir.join("n8n-reviews").is_dir().then_some(dir)
+}
+
+/// A copy of one fixture review in a temp folder, so a test may write to it.
+pub struct FixtureReview {
+    pub target: String,
+    /// The folder for `ZED8_REVIEW_DATA`.
+    pub data_root: PathBuf,
+    /// A git worktree on the PR branch, with the PR's diff when the fixture has `diff.patch`.
+    pub worktree: PathBuf,
+    pub pull_request: PullRequest,
+    _temp: tempfile::TempDir,
+}
+
+impl FixtureReview {
+    /// Copies `target`, such as `pr-47233`, and its guides. Returns None when
+    /// the fixtures are missing.
+    pub fn load(target: &str) -> Result<Option<Self>> {
+        let Some(fixtures) = fixtures_dir() else {
+            return Ok(None);
+        };
+        Self::load_from(&fixtures, target).map(Some)
+    }
+
+    pub fn load_from(fixtures: &Path, target: &str) -> Result<Self> {
+        let temp = tempfile::tempdir()?;
+        let base = temp.path().canonicalize()?;
+        let data_root = base.join("data");
+        let source = fixtures.join("n8n-reviews").join(target);
+        anyhow::ensure!(source.is_dir(), "no fixture review {}", source.display());
+        copy_dir(&source, &data_root.join("n8n-reviews").join(target))?;
+
+        let guides = data_root.join("plannotator-guides");
+        std::fs::create_dir_all(&guides)?;
+        let needle = format!("-{target}-");
+        for entry in std::fs::read_dir(fixtures.join("plannotator-guides"))?.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let is_backup = name.ends_with(".orig.json");
+            if name.contains(&needle) && !is_backup {
+                let target = guides.join(&name);
+                std::fs::copy(entry.path(), &target)?;
+                if name.ends_with(".json") {
+                    pin_guide_age(&target)?;
+                }
+            }
+        }
+
+        let pr_json = std::fs::read_to_string(source.join("pr.json")).context("read pr.json")?;
+        let pull_request: PullRequest = serde_json::from_str(&pr_json).context("parse pr.json")?;
+        let pr_value: serde_json::Value = serde_json::from_str(&pr_json)?;
+        let branch = pr_value["headRefName"]
+            .as_str()
+            .unwrap_or("review-fixture")
+            .to_string();
+        let patch = std::fs::read_to_string(source.join("diff.patch")).ok();
+        let worktree = base.join("worktrees").join(target).join("n8n");
+        make_worktree(&worktree, &branch, patch.as_deref())?;
+
+        Ok(Self {
+            target: target.to_string(),
+            data_root,
+            worktree,
+            pull_request,
+            _temp: temp,
+        })
+    }
+
+    pub fn review_dir(&self) -> PathBuf {
+        self.data_root.join("n8n-reviews").join(&self.target)
+    }
+
+    /// Points the review folders of this thread at the copy.
+    pub fn use_data(&self) -> DataRootGuard {
+        crate::paths::override_data_root(self.data_root.clone())
+    }
+
+    /// A fake GitHub that knows this PR and its diff.
+    pub fn github(&self) -> FakeGitHub {
+        let patch =
+            std::fs::read_to_string(self.review_dir().join("diff.patch")).unwrap_or_default();
+        FakeGitHub::new(Some(self.pull_request.clone()), patch)
+    }
+
+    /// What the Review panel loads for the worktree, with `github`.
+    pub fn panel_state(&self, github: &dyn GitHub) -> PanelState {
+        let _data = self.use_data();
+        load_state(github, vec![self.worktree.clone()], PanelState::default())
+    }
+}
+
+/// The Review panel shows the guide's age, such as "5 h ago". A fixed age
+/// keeps screenshots of the copy the same from day to day.
+const GUIDE_AGE_MS: u64 = 5 * 60 * 60 * 1000 + 60 * 1000;
+
+fn pin_guide_age(path: &Path) -> Result<()> {
+    let mut envelope: serde_json::Value = serde_json::from_slice(&std::fs::read(path)?)?;
+    envelope["savedAt"] = serde_json::json!(crate::now_ms().saturating_sub(GUIDE_AGE_MS));
+    std::fs::write(path, serde_json::to_vec_pretty(&envelope)?)?;
+    Ok(())
+}
+
+fn copy_dir(from: &Path, to: &Path) -> Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)?.flatten() {
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
+}
+
+fn git(dir: &Path, args: &[&str]) -> Result<()> {
+    let output = Command::new("git")
+        .current_dir(dir)
+        .args([
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.com",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .output()
+        .context("run git")?;
+    anyhow::ensure!(
+        output.status.success(),
+        "git {}: {}",
+        args.join(" "),
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(())
+}
+
+/// A repo whose `master` and `origin/master` hold the old side of `patch`,
+/// and whose `branch` holds the new side.
+fn make_worktree(dir: &Path, branch: &str, patch: Option<&str>) -> Result<()> {
+    std::fs::create_dir_all(dir)?;
+    git(dir, &["init", "--quiet", "--initial-branch=master"])?;
+    if let Some(patch) = patch {
+        for (path, text) in old_sides(patch) {
+            let file = dir.join(&path);
+            if let Some(parent) = file.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(file, text)?;
+        }
+    }
+    git(dir, &["add", "-A"])?;
+    git(dir, &["commit", "--quiet", "--allow-empty", "-m", "base"])?;
+    git(dir, &["update-ref", "refs/remotes/origin/master", "HEAD"])?;
+    git(dir, &["checkout", "--quiet", "-b", branch])?;
+    if let Some(patch) = patch {
+        let patch_file = dir.join(".git").join("fixture.patch");
+        std::fs::write(&patch_file, patch)?;
+        git(
+            dir,
+            &[
+                "apply",
+                "--whitespace=nowarn",
+                &patch_file.display().to_string(),
+            ],
+        )?;
+    }
+    git(dir, &["add", "-A"])?;
+    git(dir, &["commit", "--quiet", "--allow-empty", "-m", "PR"])?;
+    Ok(())
+}
+
+/// The old text of each changed file that the patch shows, enough for `git
+/// apply`: the hunk lines sit at their line numbers, and the lines that no
+/// hunk shows are empty.
+fn old_sides(patch: &str) -> Vec<(String, String)> {
+    let mut files: Vec<(String, Vec<Option<String>>)> = Vec::new();
+    let mut old_line = 0usize;
+    let mut in_file = false;
+    for line in patch.lines() {
+        if line.starts_with("diff --git ") {
+            in_file = false;
+        } else if let Some(path) = line.strip_prefix("--- a/") {
+            files.push((path.to_string(), Vec::new()));
+            in_file = true;
+        } else if line.starts_with("--- /dev/null") {
+            in_file = false;
+        } else if let Some(header) = line.strip_prefix("@@ -") {
+            let start = header
+                .split([',', ' '])
+                .next()
+                .and_then(|start| start.parse::<usize>().ok())
+                .unwrap_or(1);
+            old_line = start.max(1);
+        } else if in_file
+            && !line.starts_with("+++ ")
+            && let Some((_, lines)) = files.last_mut()
+        {
+            let text = match line.chars().next() {
+                Some(' ') | Some('-') => &line[1..],
+                None => "",
+                _ => continue,
+            };
+            if lines.len() < old_line {
+                lines.resize(old_line, None);
+            }
+            lines[old_line - 1] = Some(text.to_string());
+            old_line += 1;
+        }
+    }
+    files
+        .into_iter()
+        .map(|(path, lines)| {
+            let mut text = lines
+                .into_iter()
+                .map(Option::unwrap_or_default)
+                .collect::<Vec<_>>()
+                .join("\n");
+            text.push('\n');
+            (path, text)
+        })
+        .collect()
+}
+
+/// One call that changed something on the fake GitHub.
+#[derive(Clone, Debug, PartialEq)]
+pub enum GitHubCall {
+    Post {
+        endpoint: String,
+        body: serde_json::Value,
+    },
+    Comment {
+        pr: u64,
+        body: String,
+        attachments: Vec<PathBuf>,
+    },
+}
+
+/// A GitHub that answers from memory and records what Zed posts.
+pub struct FakeGitHub {
+    state: Mutex<FakeGitHubState>,
+}
+
+struct FakeGitHubState {
+    pull_request: Option<PullRequest>,
+    login: String,
+    patch: String,
+    reviews: Vec<GitHubReview>,
+    calls: Vec<GitHubCall>,
+    next_id: u64,
+}
+
+impl FakeGitHub {
+    pub fn new(pull_request: Option<PullRequest>, patch: String) -> Self {
+        Self {
+            state: Mutex::new(FakeGitHubState {
+                pull_request,
+                login: "reviewer".to_string(),
+                patch,
+                reviews: Vec::new(),
+                calls: Vec::new(),
+                next_id: 1000,
+            }),
+        }
+    }
+
+    pub fn set_login(&self, login: &str) {
+        if let Ok(mut state) = self.state.lock() {
+            state.login = login.to_string();
+        }
+    }
+
+    pub fn calls(&self) -> Vec<GitHubCall> {
+        self.state
+            .lock()
+            .map(|state| state.calls.clone())
+            .unwrap_or_default()
+    }
+}
+
+impl GitHub for FakeGitHub {
+    fn pull_request(&self, _root: &Path) -> Option<PullRequest> {
+        self.state.lock().ok()?.pull_request.clone()
+    }
+
+    fn pr_tools(&self, _root: &Path, _pr: u64) -> Result<PrTools> {
+        Ok(PrTools::default())
+    }
+
+    fn login(&self, _root: &Path) -> String {
+        self.state
+            .lock()
+            .map(|state| state.login.clone())
+            .unwrap_or_default()
+    }
+
+    fn attaches(&self) -> bool {
+        true
+    }
+
+    fn compare(&self, _root: &Path, sha: &str, head: &str) -> Result<(u32, bool)> {
+        Ok((u32::from(sha != head), true))
+    }
+
+    fn patch(&self, _root: &Path, _pr: u64, _sha: &str, _base: &str) -> Result<String> {
+        self.state
+            .lock()
+            .map(|state| state.patch.clone())
+            .map_err(|_| anyhow::anyhow!("fake GitHub poisoned"))
+    }
+
+    fn reviews(&self, _root: &Path, _pr: u64) -> Result<Vec<GitHubReview>> {
+        self.state
+            .lock()
+            .map(|state| state.reviews.clone())
+            .map_err(|_| anyhow::anyhow!("fake GitHub poisoned"))
+    }
+
+    fn find_comment(&self, _root: &Path, _pr: u64, marker: &str) -> Option<String> {
+        let state = self.state.lock().ok()?;
+        state.calls.iter().find_map(|call| match call {
+            GitHubCall::Comment { pr, body, .. } if body.contains(marker) => Some(format!(
+                "https://github.com/n8n-io/n8n/pull/{pr}#issuecomment"
+            )),
+            _ => None,
+        })
+    }
+
+    fn review_comment_ids(&self, _root: &Path, _pr: u64, _review_id: u64) -> Result<Vec<u64>> {
+        Ok(Vec::new())
+    }
+
+    fn post(
+        &self,
+        _root: &Path,
+        endpoint: &str,
+        body: &serde_json::Value,
+        _scratch: &Path,
+    ) -> Result<String> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| anyhow::anyhow!("fake GitHub poisoned"))?;
+        state.calls.push(GitHubCall::Post {
+            endpoint: endpoint.to_string(),
+            body: body.clone(),
+        });
+        state.next_id += 1;
+        let id = state.next_id;
+        if endpoint.ends_with("/reviews") {
+            state.reviews.push(GitHubReview {
+                id,
+                body: body["body"].as_str().unwrap_or_default().to_string(),
+                state: if body["event"].is_string() {
+                    "COMMENTED".to_string()
+                } else {
+                    "PENDING".to_string()
+                },
+                html_url: format!("https://github.com/n8n-io/n8n/pull/0#pullrequestreview-{id}"),
+                submitted_at: None,
+            });
+        }
+        Ok(serde_json::json!({ "id": id, "html_url": format!("https://github.com/n8n-io/n8n/pull/0#pullrequestreview-{id}") })
+            .to_string())
+    }
+
+    fn comment(
+        &self,
+        _root: &Path,
+        pr: u64,
+        body_file: &Path,
+        attachments: &[PathBuf],
+    ) -> Result<String> {
+        let body = std::fs::read_to_string(body_file)?;
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| anyhow::anyhow!("fake GitHub poisoned"))?;
+        state.calls.push(GitHubCall::Comment {
+            pr,
+            body,
+            attachments: attachments.to_vec(),
+        });
+        Ok(format!(
+            "https://github.com/n8n-io/n8n/pull/{pr}#issuecomment-1"
+        ))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StartedThread {
+    pub title: String,
+    pub command: String,
+    pub root: PathBuf,
+}
+
+/// Agent threads that only record what they were asked to start.
+#[derive(Default)]
+pub struct FakeAgentThreads {
+    started: RefCell<Vec<StartedThread>>,
+}
+
+impl FakeAgentThreads {
+    pub fn started(&self) -> Vec<StartedThread> {
+        self.started.borrow().clone()
+    }
+}
+
+impl AgentThreads for FakeAgentThreads {
+    fn start(&self, title: &str, command: &str, root: &Path) -> Option<String> {
+        let mut started = self.started.borrow_mut();
+        started.push(StartedThread {
+            title: title.to_string(),
+            command: command.to_string(),
+            root: root.to_path_buf(),
+        });
+        Some(format!("fake-thread-{}", started.len()))
+    }
+}
+
+/// A review view that the visual runner renders.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReviewView {
+    /// The saved findings of the agent review.
+    Findings,
+    AcceptanceTest,
+    /// A chapter of the guided review.
+    GuideChapter(usize),
+    /// The review draft tab, where the items are edited today.
+    Draft,
+}
+
+/// Opens `view` from the Review panel, as its buttons do.
+pub fn open_review_view(
+    panel: &Entity<ReviewPanel>,
+    view: ReviewView,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) {
+    panel.update(cx, |panel, cx| match view {
+        ReviewView::Findings => panel.request_open(crate::OpenReview::Findings, window, cx),
+        ReviewView::AcceptanceTest => panel.open_results_tab(window, cx),
+        ReviewView::GuideChapter(chapter) => panel.open_chapter(chapter, window, cx),
+        ReviewView::Draft => panel.open_draft_tab(window, cx),
+    });
+}
+
+/// Opens a spec review tab for `spec`, served by a fake Plannotator session.
+pub fn open_spec_review(
+    workspace: &mut Workspace,
+    spec_path: &Path,
+    spec: String,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Entity<crate::spec_view::SpecReviewView> {
+    let plan = serde_json::json!({ "plan": spec, "filePath": spec_path.display().to_string() })
+        .to_string();
+    let http = http_client::FakeHttpClient::create(move |request| {
+        let plan = plan.clone();
+        async move {
+            let body = if request.uri().path() == "/api/plan" {
+                plan
+            } else {
+                "{}".to_string()
+            };
+            Ok(http_client::Response::builder()
+                .status(200)
+                .body(body.into())?)
+        }
+    });
+    let session = crate::session::Session {
+        pid: 0,
+        url: "http://fixture.plannotator".to_string(),
+        mode: "annotate".to_string(),
+        target: Some(spec_path.display().to_string()),
+        started_at: String::new(),
+        ancestors: Vec::new(),
+        ancestor_cwds: Vec::new(),
+    };
+    let view = cx.new(|cx| crate::spec_view::SpecReviewView::new(session, http, None, window, cx));
+    workspace.active_pane().update(cx, |pane, cx| {
+        pane.add_item(Box::new(view.clone()), true, true, None, window, cx);
+    });
+    view
+}
+
+/// Adds the Review panel to `workspace`, as `init` does for every workspace.
+pub fn add_review_panel(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Entity<ReviewPanel> {
+    let panel = cx.new(|cx| ReviewPanel::new(workspace, window, cx));
+    workspace.add_panel(panel.clone(), window, cx);
+    panel
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{review_round::RoundState, review_send};
+
+    fn fixture(target: &str) -> Option<FixtureReview> {
+        let review = FixtureReview::load(target).unwrap();
+        if review.is_none() {
+            eprintln!("skipped: zed8/review-cycle/fixtures is missing");
+        }
+        review
+    }
+
+    #[test]
+    fn pr_47233_loads_its_agent_review_acceptance_test_and_guide() {
+        let Some(review) = fixture("pr-47233") else {
+            return;
+        };
+        let github = review.github();
+        let state = review.panel_state(&github);
+
+        assert_eq!(state.pr.as_ref().map(|pr| pr.number), Some(47233));
+        assert_eq!(state.branch.as_deref(), Some("context-mcp-qa-skill"));
+        let saved = state.agent_saved.expect("the agent review of PR 47233");
+        let high = saved
+            .findings
+            .iter()
+            .filter(|finding| finding.severity.as_deref() == Some("High"))
+            .count();
+        assert_eq!(high, 3);
+        let (_, results) = state
+            .manual_results
+            .expect("the acceptance test of PR 47233");
+        assert_eq!(results.cases.len(), 12);
+        assert_eq!(
+            results
+                .cases
+                .iter()
+                .filter(|case| case.status == "fail")
+                .count(),
+            5
+        );
+        let guide = state.guide.expect("the guide of PR 47233");
+        assert_eq!(guide.envelope.guide.sections.len(), 3);
+        assert_eq!(state.rounds.len(), 1);
+        assert_eq!(state.me, "reviewer");
+    }
+
+    #[test]
+    fn the_worktree_of_a_fixture_holds_the_pr_diff() {
+        let Some(review) = fixture("pr-47461") else {
+            return;
+        };
+        let output = Command::new("git")
+            .current_dir(&review.worktree)
+            .args(["diff", "--name-only", "origin/master"])
+            .output()
+            .unwrap();
+        let changed = String::from_utf8_lossy(&output.stdout).lines().count();
+        let pr: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(review.review_dir().join("pr.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(changed, pr["files"].as_array().unwrap().len());
+    }
+
+    #[test]
+    fn loading_a_fixture_writes_nothing_into_the_fixtures() {
+        let Some(fixtures) = fixtures_dir() else {
+            return;
+        };
+        let review = FixtureReview::load_from(&fixtures, "pr-47233").unwrap();
+        assert!(!review.data_root.starts_with(&fixtures));
+        assert!(!review.worktree.starts_with(&fixtures));
+        let github = review.github();
+        let state = review.panel_state(&github);
+        assert!(state.review_dir.unwrap().starts_with(&review.data_root));
+    }
+
+    /// PR 47233's cases have no screenshots, so today they post in the review body.
+    #[test]
+    fn sending_the_draft_of_pr_47233_posts_one_review_with_its_acceptance_cases() {
+        let Some(review) = fixture("pr-47233") else {
+            return;
+        };
+        let github = review.github();
+        let state = review.panel_state(&github);
+        let round = state.rounds.last().cloned().expect("the open round");
+        let pr = state.pr.expect("the PR");
+
+        let _data = review.use_data();
+        let sent = review_send::send_to_github(
+            &github,
+            &review.worktree,
+            &review.review_dir(),
+            &pr.head_ref_oid,
+            &pr.base_ref_name,
+            round,
+            false,
+            &|_| {},
+        );
+
+        assert_eq!(sent.state, RoundState::Sent, "{}", sent.error);
+        let calls = github.calls();
+        assert!(
+            !calls
+                .iter()
+                .any(|call| matches!(call, GitHubCall::Comment { .. }))
+        );
+        let reviews: Vec<&serde_json::Value> = calls
+            .iter()
+            .filter_map(|call| match call {
+                GitHubCall::Post { endpoint, body }
+                    if endpoint.ends_with("/pulls/47233/reviews") =>
+                {
+                    Some(body)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reviews.len(), 1);
+        let body = reviews[0]["body"].as_str().unwrap_or_default();
+        for case in ["AT3", "AT5", "AT8", "AT9", "X1"] {
+            assert!(body.contains(case), "the review body misses {case}");
+        }
+        assert_eq!(reviews[0]["event"], "REQUEST_CHANGES");
+    }
+
+    #[test]
+    fn fake_agent_threads_record_what_they_start() {
+        let threads = FakeAgentThreads::default();
+        let key = threads.start("Fix", "claude /fix", Path::new("/worktree"));
+        assert_eq!(key.as_deref(), Some("fake-thread-1"));
+        assert_eq!(
+            threads.started(),
+            vec![StartedThread {
+                title: "Fix".into(),
+                command: "claude /fix".into(),
+                root: "/worktree".into()
+            }]
+        );
+    }
+}

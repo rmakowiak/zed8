@@ -424,9 +424,12 @@ fn claude_dir() -> PathBuf {
 /// Written by the Review crate's session recorder, so that a thread whose
 /// Claude has exited still shows its last session.
 fn sessions_map_file() -> PathBuf {
-    util::paths::home_dir()
-        .join(".plannotator")
-        .join("zed-claude-terminal-sessions.json")
+    // `plannotator_review::paths` moves this folder with the same variable.
+    let plannotator = match std::env::var_os("ZED8_REVIEW_DATA").filter(|value| !value.is_empty()) {
+        Some(root) => PathBuf::from(root).join("plannotator"),
+        None => util::paths::home_dir().join(".plannotator"),
+    };
+    plannotator.join("zed-claude-terminal-sessions.json")
 }
 
 #[derive(Deserialize)]

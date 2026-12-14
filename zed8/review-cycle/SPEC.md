@@ -19,6 +19,7 @@ This work must not change the Zed8 that Roman uses every day.
 - `SPEC.md`: this spec.
 - `DECISIONS.md`: Roman's decisions from the canvas comments.
 - `TICKETS.md`: the tickets made from this spec.
+- `dev.sh`: builds the dev Zed8 and starts it on the fixtures (`ZED8_REVIEW_DATA`).
 - `canvas/`: the design canvas boards (`*.dc.html`) and `canvas.json`. Each board is the UI requirement for its part.
 - `screenshots/`: the real acceptance test screenshots that the boards use.
 - `fixtures/n8n-reviews/`: three review folders for the dev build and the tests.
