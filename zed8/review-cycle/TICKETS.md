@@ -115,14 +115,25 @@ Notes (rc/t04):
 
 **Blocked by:** 04
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] The acceptance test row of PR 47233 shows "Done: 7 passed, 5 failed" and a red Results step.
-- [ ] The guided review row shows one step per chapter and "Ready: 0 of 3 chapters read".
-- [ ] A plain terminal thread keeps its own icon and no steps.
-- [ ] The review state tests cover both kinds.
-- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [x] The acceptance test row of PR 47233 shows "Done: 7 passed, 5 failed" and a red Results step.
+- [x] The guided review row shows one step per chapter and "Ready: 0 of 3 chapters read".
+- [x] A plain terminal thread keeps its own icon and no steps.
+- [x] The review state tests cover both kinds.
+- [x] The visual baselines changed only for the views this ticket changes, on purpose.
 - [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+Notes (rc/t05):
+
+- Seam 1: `review_state::acceptance_test_row(results, progress, waits)` and `review_state::guided_review_row(guide, progress, waits)`, beside `agent_review_row`. `PanelState::review_rows` holds the row of each review by action, and `review_rows` maps them to the threads of the action store. A running review of any kind shows its progress steps as the agent review does (shared `running_row`).
+- Acceptance test: done when its progress says done, or with no progress when `results.json` exists. The line is "Done: N passed, N failed", with ", N blocked" when a case is blocked ("Done: 25 passed, 3 failed, 3 blocked" for PR 46664). The steps are Charter, Instance, Run, Results; Results is red when a case failed.
+- Guided review: once the guide exists, one step per chapter, labeled with its number and the first word of its title that is not an article ("1 Skill", "2 Harness", "3 Smoke"), green when the chapter is read. The line is "Ready: N of M chapters read", and "Done: M of M chapters read" when all are read; the row state is done (green dot), as on the boards. While the skill writes a guide (progress before its last step, Feedback), the row runs with the skill's steps (Guide, Chapters, Feedback); the skill's Feedback step does not hide the chapters.
+- The acceptance test row has a new `Flask` icon (`assets/icons/flask.svg`, the board's flask), on a teal tile; the guided review keeps the book on a purple tile.
+- Tests: `review_state::tests` on PR 47233, PR 46664 and PR 47461 (both kinds, running and done, chapter labels, a plain thread gets no row).
+- Visual: only `review_cycle_sidebar` changed (baseline updated on purpose); the other six cases match with 0 different pixels. The case now sets the acceptance test and guided review threads, gives the acceptance test the board's age (57m, so the order is the board's), and adds a plain terminal thread "CONTEXT-624 MCP server lifecycle". Screenshot: `fixtures/built/t05-sidebar.png`.
+- Differences with `SidebarB2`, `SidebarAT` and `SidebarGR` that stay: the plain terminal thread has no gray tile and no "Done" line, because the case has no live thread board state for it (rows without board state show only the icon, as before). The plain thread sits in the same worktree group, not in a second "n8n master" group. Filters, the worktree heading and the footer are tickets 06 and 07. No row is selected in the case.
+- Not done: the "Built" board on the claude.ai canvas (this run has no write access to the canvas).
 
 ### 06: Status filters in the sidebar
 

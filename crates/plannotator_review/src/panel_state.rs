@@ -64,8 +64,8 @@ pub struct PanelState {
     pub since_sent: Option<(String, u32, bool)>,
     /// What a finished agent review saved in the review folder.
     pub agent_saved: Option<SavedAgentReview>,
-    /// The sidebar row of the agent review thread.
-    pub agent_row: Option<thread_board::ReviewRow>,
+    /// The sidebar row of each review that started or left a result.
+    pub review_rows: BTreeMap<ReviewAction, thread_board::ReviewRow>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -235,14 +235,30 @@ pub fn load_state(github: &dyn crate::github::GitHub, roots: Vec<PathBuf>, previ
             .and_then(|text| crate::findings::saved_summary(&text));
         (!findings.is_empty() || summary.is_some()).then_some(SavedAgentReview { summary, findings })
     });
-    let agent_progress = progress.get(&ReviewAction::AgentReview);
-    let agent_row = crate::review_state::agent_review_row(
-        agent_dir.as_deref(),
-        agent_progress,
-        agent_progress.is_some_and(|progress| progress.waits(None)),
-    );
+    let review_rows = ReviewAction::ALL
+        .into_iter()
+        .filter_map(|action| {
+            let action_progress = progress.get(&action);
+            let waits = action_progress.is_some_and(|progress| progress.waits(None));
+            let row = match action {
+                ReviewAction::AgentReview => {
+                    crate::review_state::agent_review_row(agent_dir.as_deref(), action_progress, waits)
+                }
+                ReviewAction::ManualTest => crate::review_state::acceptance_test_row(
+                    manual_results.as_ref().map(|(_, results)| results),
+                    action_progress,
+                    waits,
+                ),
+                ReviewAction::GuidedReview => {
+                    crate::review_state::guided_review_row(guide.as_ref(), action_progress, waits)
+                }
+                ReviewAction::Fix => None,
+            }?;
+            Some((action, row))
+        })
+        .collect();
     PanelState {
-        agent_row,
+        review_rows,
         agent_saved,
         review_dir,
         rounds,

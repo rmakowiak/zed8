@@ -3997,7 +3997,8 @@ fn run_review_cycle_workspace_cases(
     Ok(())
 }
 
-/// The threads sidebar of the PR 47233 worktree, with the three review threads.
+/// The threads sidebar of the PR 47233 worktree, with the three review
+/// threads and a plain terminal thread.
 #[cfg(target_os = "macos")]
 fn run_review_cycle_sidebar_case(
     fixture: &plannotator_review::test_support::FixtureReview,
@@ -4016,8 +4017,14 @@ fn run_review_cycle_sidebar_case(
         let path_list = util::path_list::PathList::new(&[fixture.worktree.clone()]);
         let threads = [
             ("6f1c1f0e-0000-4000-8000-000000000001", "Agent review", 10),
-            ("6f1c1f0e-0000-4000-8000-000000000002", "Acceptance test", 2),
+            ("6f1c1f0e-0000-4000-8000-000000000002", "Acceptance test", 57),
             ("6f1c1f0e-0000-4000-8000-000000000003", "Guided review", 17),
+            // A plain terminal thread keeps the terminal icon and has no steps.
+            (
+                "6f1c1f0e-0000-4000-8000-000000000004",
+                "CONTEXT-624 MCP server lifecycle",
+                24 * 60,
+            ),
         ];
         let store = TerminalThreadMetadataStore::global(cx);
         // Ages from now, as the Today board shows, keep the row times the same every day.
@@ -4037,11 +4044,23 @@ fn run_review_cycle_sidebar_case(
         Ok(())
     })?;
     settle(cx);
-    // The Review panel tells the sidebar the row of the agent review thread.
-    fixture.set_action_thread(
-        plannotator_review::ReviewAction::AgentReview,
-        "6f1c1f0e-0000-4000-8000-000000000001",
-    )?;
+    // The Review panel tells the sidebar the row of each review thread.
+    for (action, thread) in [
+        (
+            plannotator_review::ReviewAction::AgentReview,
+            "6f1c1f0e-0000-4000-8000-000000000001",
+        ),
+        (
+            plannotator_review::ReviewAction::ManualTest,
+            "6f1c1f0e-0000-4000-8000-000000000002",
+        ),
+        (
+            plannotator_review::ReviewAction::GuidedReview,
+            "6f1c1f0e-0000-4000-8000-000000000003",
+        ),
+    ] {
+        fixture.set_action_thread(action, thread)?;
+    }
 
     let window = open_sidebar_test_window(vec![project], app_state, cx)?;
     window.update(cx, |multi_workspace, window, cx| {

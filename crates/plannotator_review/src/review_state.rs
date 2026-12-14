@@ -3,6 +3,8 @@
 
 use crate::{
     actions::{ActionProgress, ReviewAction},
+    guide::LoadedGuide,
+    manual_test_view::ManualTestResults,
     panel_state::PanelState,
 };
 use agent_ui::TerminalId;
@@ -12,74 +14,47 @@ use util::ResultExt as _;
 
 /// The sidebar row of each review thread of the worktree, by thread.
 pub fn review_rows(state: &PanelState) -> Vec<(TerminalId, ReviewRow)> {
-    let agent_thread = state
-        .actions
-        .thread(ReviewAction::AgentReview)
-        .and_then(|id| TerminalId::from_key_string(id).log_err());
-    agent_thread
-        .zip(state.agent_row.clone())
-        .into_iter()
+    ReviewAction::ALL
+        .iter()
+        .filter_map(|action| {
+            let row = state.review_rows.get(action)?;
+            let thread = state.actions.thread(*action)?;
+            let thread = TerminalId::from_key_string(thread).log_err()?;
+            Some((thread, row.clone()))
+        })
         .collect()
 }
 
-/// The row of the agent review: done when it wrote its findings, else the
-/// step that runs now. None when the review has not started.
-pub fn agent_review_row(
-    review_dir: Option<&Path>,
-    progress: Option<&ActionProgress>,
-    waits: bool,
-) -> Option<ReviewRow> {
-    let action = ReviewAction::AgentReview;
-    let labels: Vec<String> = match progress.filter(|progress| !progress.steps.is_empty()) {
+fn step_labels(action: ReviewAction, progress: Option<&ActionProgress>) -> Vec<String> {
+    match progress.filter(|progress| !progress.steps.is_empty()) {
         Some(progress) => progress.steps.clone(),
         None => action
             .default_steps()
             .iter()
             .map(|step| step.to_string())
             .collect(),
-    };
-    let findings = review_dir.and_then(|dir| {
-        let json = std::fs::read_to_string(dir.join("findings-merged.json")).ok()?;
-        crate::findings::saved_findings(&json)
-            .map_err(|error| log::warn!("plannotator: cannot read findings-merged.json: {error:#}"))
-            .ok()
-    });
-    // A review that runs again keeps its old findings until it reports done.
-    let done = match progress {
-        Some(progress) => progress.done,
-        None => findings.is_some(),
-    };
-    let steps = |state_of: &dyn Fn(usize) -> StepState| {
-        labels
-            .iter()
-            .enumerate()
-            .map(|(ix, label)| ReviewStep {
-                label: label.clone().into(),
-                state: state_of(ix),
-            })
-            .collect::<Vec<_>>()
-    };
-    if done {
-        let line = match (
-            &findings,
-            progress.and_then(|progress| progress.summary.as_deref()),
-        ) {
-            (Some(findings), _) => crate::findings::result_line(
-                findings
-                    .iter()
-                    .filter_map(|finding| finding.severity.as_deref()),
-            ),
-            (None, Some(summary)) => format!("Done: {summary}"),
-            (None, None) => "Done".to_string(),
-        };
-        return Some(ReviewRow {
-            kind: ThreadKind::AgentReview,
-            state: ThreadState::Done,
-            line: line.into(),
-            steps: steps(&|_| StepState::Done),
-        });
     }
-    let progress = progress?;
+}
+
+fn steps_with(labels: &[String], state_of: impl Fn(usize) -> StepState) -> Vec<ReviewStep> {
+    labels
+        .iter()
+        .enumerate()
+        .map(|(ix, label)| ReviewStep {
+            label: label.clone().into(),
+            state: state_of(ix),
+        })
+        .collect()
+}
+
+/// A review that runs: the steps before the current one are done, and the
+/// current one runs, or waits on you when the skill asks in its thread.
+fn running_row(
+    kind: ThreadKind,
+    labels: &[String],
+    progress: &ActionProgress,
+    waits: bool,
+) -> ReviewRow {
     let current = progress
         .step
         .unwrap_or(0)
@@ -97,16 +72,198 @@ pub fn agent_review_row(
         let line = what.unwrap_or_else(|| format!("Running: {current_label}"));
         (ThreadState::Running, StepState::Running, line)
     };
-    Some(ReviewRow {
-        kind: ThreadKind::AgentReview,
+    ReviewRow {
+        kind,
         state,
         line: line.into(),
-        steps: steps(&|ix| match ix.cmp(&current) {
+        steps: steps_with(labels, |ix| match ix.cmp(&current) {
             std::cmp::Ordering::Less => StepState::Done,
             std::cmp::Ordering::Equal => current_state,
             std::cmp::Ordering::Greater => StepState::ToDo,
         }),
+    }
+}
+
+/// The row of the agent review: done when it wrote its findings, else the
+/// step that runs now. None when the review has not started.
+pub fn agent_review_row(
+    review_dir: Option<&Path>,
+    progress: Option<&ActionProgress>,
+    waits: bool,
+) -> Option<ReviewRow> {
+    let labels = step_labels(ReviewAction::AgentReview, progress);
+    let findings = review_dir.and_then(|dir| {
+        let json = std::fs::read_to_string(dir.join("findings-merged.json")).ok()?;
+        crate::findings::saved_findings(&json)
+            .map_err(|error| log::warn!("plannotator: cannot read findings-merged.json: {error:#}"))
+            .ok()
+    });
+    // A review that runs again keeps its old findings until it reports done.
+    let done = match progress {
+        Some(progress) => progress.done,
+        None => findings.is_some(),
+    };
+    if !done {
+        return Some(running_row(
+            ThreadKind::AgentReview,
+            &labels,
+            progress?,
+            waits,
+        ));
+    }
+    let line = match (
+        &findings,
+        progress.and_then(|progress| progress.summary.as_deref()),
+    ) {
+        (Some(findings), _) => crate::findings::result_line(
+            findings
+                .iter()
+                .filter_map(|finding| finding.severity.as_deref()),
+        ),
+        (None, Some(summary)) => format!("Done: {summary}"),
+        (None, None) => "Done".to_string(),
+    };
+    Some(ReviewRow {
+        kind: ThreadKind::AgentReview,
+        state: ThreadState::Done,
+        line: line.into(),
+        steps: steps_with(&labels, |_| StepState::Done),
     })
+}
+
+/// The row of the acceptance test: done when it wrote its results, with a
+/// red Results step when a case failed. None when the test has not started.
+pub fn acceptance_test_row(
+    results: Option<&ManualTestResults>,
+    progress: Option<&ActionProgress>,
+    waits: bool,
+) -> Option<ReviewRow> {
+    let labels = step_labels(ReviewAction::ManualTest, progress);
+    // A test that runs again keeps its old results until it reports done.
+    let done = match progress {
+        Some(progress) => progress.done,
+        None => results.is_some(),
+    };
+    if !done {
+        return Some(running_row(
+            ThreadKind::AcceptanceTest,
+            &labels,
+            progress?,
+            waits,
+        ));
+    }
+    let (line, failed) = match (
+        results,
+        progress.and_then(|progress| progress.summary.as_deref()),
+    ) {
+        (Some(results), _) => {
+            let (passed, failed, blocked) = results.counts();
+            let mut line = format!("Done: {passed} passed, {failed} failed");
+            if blocked > 0 {
+                line.push_str(&format!(", {blocked} blocked"));
+            }
+            (line, failed > 0)
+        }
+        (None, Some(summary)) => (format!("Done: {summary}"), false),
+        (None, None) => ("Done".to_string(), false),
+    };
+    let last = labels.len().saturating_sub(1);
+    Some(ReviewRow {
+        kind: ThreadKind::AcceptanceTest,
+        state: ThreadState::Done,
+        line: line.into(),
+        steps: steps_with(&labels, |ix| {
+            if failed && ix == last {
+                StepState::Failed
+            } else {
+                StepState::Done
+            }
+        }),
+    })
+}
+
+/// The row of the guided review: once the guide is written, one step for
+/// each chapter, done when you read it. None when the review has not started.
+pub fn guided_review_row(
+    guide: Option<&LoadedGuide>,
+    progress: Option<&ActionProgress>,
+    waits: bool,
+) -> Option<ReviewRow> {
+    let labels = step_labels(ReviewAction::GuidedReview, progress);
+    // The skill stays on its last step (Feedback) while you read the guide
+    // it wrote, so only an earlier step means a new guide is being written.
+    let writing = progress.filter(|progress| {
+        !progress.done && (guide.is_none() || progress.step.unwrap_or(0) + 1 < labels.len())
+    });
+    if let Some(progress) = writing {
+        return Some(running_row(
+            ThreadKind::GuidedReview,
+            &labels,
+            progress,
+            waits,
+        ));
+    }
+    let Some(guide) = guide else {
+        let progress = progress?;
+        let line = match &progress.summary {
+            Some(summary) => format!("Done: {summary}"),
+            None => "Done".to_string(),
+        };
+        return Some(ReviewRow {
+            kind: ThreadKind::GuidedReview,
+            state: ThreadState::Done,
+            line: line.into(),
+            steps: steps_with(&labels, |_| StepState::Done),
+        });
+    };
+    let chapters = &guide.envelope.guide.sections;
+    let read = (0..chapters.len())
+        .filter(|chapter| guide.is_reviewed(*chapter))
+        .count();
+    let word = if read == chapters.len() {
+        "Done"
+    } else {
+        "Ready"
+    };
+    Some(ReviewRow {
+        kind: ThreadKind::GuidedReview,
+        state: ThreadState::Done,
+        line: format!("{word}: {read} of {} chapters read", chapters.len()).into(),
+        steps: chapters
+            .iter()
+            .enumerate()
+            .map(|(ix, chapter)| ReviewStep {
+                label: chapter_label(ix + 1, &chapter.title).into(),
+                state: if guide.is_reviewed(ix) {
+                    StepState::Done
+                } else {
+                    StepState::ToDo
+                },
+            })
+            .collect(),
+    })
+}
+
+/// The chapter number and the first word of its title that is not an
+/// article, such as "1 Skill" for "The skill and its plugin link": the step
+/// labels share one sidebar row.
+fn chapter_label(number: usize, title: &str) -> String {
+    let word = title
+        .split_whitespace()
+        .map(|word| word.trim_matches(|character: char| !character.is_alphanumeric()))
+        .find(|word| {
+            !word.is_empty() && !matches!(word.to_lowercase().as_str(), "the" | "a" | "an")
+        });
+    let Some(word) = word else {
+        return number.to_string();
+    };
+    let mut characters = word.chars();
+    let first: String = characters
+        .next()
+        .into_iter()
+        .flat_map(char::to_uppercase)
+        .collect();
+    format!("{number} {first}{}", characters.as_str())
 }
 
 #[cfg(test)]
@@ -260,6 +417,211 @@ mod tests {
         assert_eq!(row.state, ThreadState::Running);
         assert_eq!(row.line.as_ref(), "Running: Plan");
         assert_eq!(row.steps[0].state, StepState::Running);
+    }
+
+    fn acceptance_results(target: &str) -> Option<ManualTestResults> {
+        let path = review_folder(target)?
+            .join("acceptance-test")
+            .join("results.json");
+        crate::manual_test_view::load_results(&path)
+    }
+
+    fn fixture_guide(branch: &str) -> Option<LoadedGuide> {
+        let dir = crate::test_support::fixtures_dir()?.join("plannotator-guides");
+        crate::guide::find_guide(&dir, Some(branch), None)
+    }
+
+    #[test]
+    fn the_acceptance_test_of_pr_47233_is_done_with_5_failed_cases() {
+        let Some(results) = acceptance_results("pr-47233") else {
+            return;
+        };
+        let row = acceptance_test_row(Some(&results), None, false)
+            .expect("the acceptance test of PR 47233");
+        assert_eq!(row.kind, ThreadKind::AcceptanceTest);
+        assert_eq!(row.state, ThreadState::Done);
+        assert_eq!(row.line.as_ref(), "Done: 7 passed, 5 failed");
+        assert_eq!(
+            states(&row),
+            vec![
+                ("Charter", StepState::Done),
+                ("Instance", StepState::Done),
+                ("Run", StepState::Done),
+                ("Results", StepState::Failed),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_acceptance_test_with_no_failed_case_has_a_green_results_step() {
+        let Some(results) = acceptance_results("pr-47461") else {
+            return;
+        };
+        let row = acceptance_test_row(Some(&results), None, false)
+            .expect("the acceptance test of PR 47461");
+        assert_eq!(row.line.as_ref(), "Done: 8 passed, 0 failed, 1 blocked");
+        assert!(row.steps.iter().all(|step| step.state == StepState::Done));
+    }
+
+    #[test]
+    fn the_acceptance_test_of_pr_46664_counts_its_blocked_cases() {
+        let Some(results) = acceptance_results("pr-46664") else {
+            return;
+        };
+        let row = acceptance_test_row(Some(&results), None, false)
+            .expect("the acceptance test of PR 46664");
+        assert_eq!(row.line.as_ref(), "Done: 25 passed, 3 failed, 3 blocked");
+        assert_eq!(row.steps[3].state, StepState::Failed);
+    }
+
+    #[test]
+    fn a_running_acceptance_test_shows_the_step_that_runs_now() {
+        let running = progress(r#"{"step":2,"detail":"Run 3/8"}"#);
+        let row = acceptance_test_row(None, Some(&running), false).expect("a running test");
+        assert_eq!(row.kind, ThreadKind::AcceptanceTest);
+        assert_eq!(row.state, ThreadState::Running);
+        assert_eq!(row.line.as_ref(), "Run 3/8");
+        assert_eq!(
+            states(&row),
+            vec![
+                ("Charter", StepState::Done),
+                ("Instance", StepState::Done),
+                ("Run", StepState::Running),
+                ("Results", StepState::ToDo),
+            ]
+        );
+        assert_eq!(acceptance_test_row(None, None, false), None);
+    }
+
+    #[test]
+    fn the_guided_review_of_pr_47233_has_one_step_per_chapter() {
+        let Some(guide) = fixture_guide("context-mcp-qa-skill") else {
+            return;
+        };
+        let row = guided_review_row(Some(&guide), None, false).expect("the guide of PR 47233");
+        assert_eq!(row.kind, ThreadKind::GuidedReview);
+        assert_eq!(row.state, ThreadState::Done);
+        assert_eq!(row.line.as_ref(), "Ready: 0 of 3 chapters read");
+        assert_eq!(
+            states(&row),
+            vec![
+                ("1 Skill", StepState::ToDo),
+                ("2 Harness", StepState::ToDo),
+                ("3 Smoke", StepState::ToDo),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_read_chapter_is_a_done_step() {
+        let Some(mut guide) = fixture_guide("context-mcp-qa-skill") else {
+            return;
+        };
+        guide.envelope.reviewed = vec![true, false, false];
+        let row = guided_review_row(Some(&guide), None, false).expect("a guide");
+        assert_eq!(row.line.as_ref(), "Ready: 1 of 3 chapters read");
+        assert_eq!(row.steps[0].state, StepState::Done);
+        assert_eq!(row.steps[1].state, StepState::ToDo);
+
+        guide.envelope.reviewed = vec![true, true, true];
+        let row = guided_review_row(Some(&guide), None, false).expect("a guide");
+        assert_eq!(row.line.as_ref(), "Done: 3 of 3 chapters read");
+        assert!(row.steps.iter().all(|step| step.state == StepState::Done));
+    }
+
+    #[test]
+    fn a_chapter_step_is_named_by_the_first_word_of_its_title() {
+        assert_eq!(chapter_label(1, "The skill and its plugin link"), "1 Skill");
+        assert_eq!(chapter_label(4, "Contract: text-files route"), "4 Contract");
+        assert_eq!(chapter_label(7, "UI: the collection picker"), "7 UI");
+        assert_eq!(chapter_label(2, ""), "2");
+    }
+
+    #[test]
+    fn a_guide_that_is_being_written_runs_with_the_steps_of_the_skill() {
+        let writing = progress(r#"{"step":0,"summary":"Reading the diff"}"#);
+        let row = guided_review_row(None, Some(&writing), false).expect("a running guide");
+        assert_eq!(row.kind, ThreadKind::GuidedReview);
+        assert_eq!(row.state, ThreadState::Running);
+        assert_eq!(row.line.as_ref(), "Reading the diff");
+        assert_eq!(
+            states(&row),
+            vec![
+                ("Guide", StepState::Running),
+                ("Chapters", StepState::ToDo),
+                ("Feedback", StepState::ToDo),
+            ]
+        );
+        assert_eq!(guided_review_row(None, None, false), None);
+    }
+
+    #[test]
+    fn a_new_guide_run_on_an_old_guide_runs_until_it_writes_the_guide() {
+        let Some(guide) = fixture_guide("context-mcp-qa-skill") else {
+            return;
+        };
+        let started = progress(r#"{"step":0}"#);
+        let row = guided_review_row(Some(&guide), Some(&started), false).expect("a guide");
+        assert_eq!(row.state, ThreadState::Running);
+        // The skill waits for feedback on the guide it wrote: you read the chapters.
+        let feedback = progress(r#"{"step":2}"#);
+        let row = guided_review_row(Some(&guide), Some(&feedback), false).expect("a guide");
+        assert_eq!(row.line.as_ref(), "Ready: 0 of 3 chapters read");
+    }
+
+    #[test]
+    fn each_review_thread_of_pr_47233_gets_its_row_and_a_plain_thread_gets_none() {
+        let Some(review) = fixture("pr-47233") else {
+            return;
+        };
+        let threads = [
+            (
+                ReviewAction::AgentReview,
+                "6f1c1f0e-0000-4000-8000-000000000001",
+            ),
+            (
+                ReviewAction::GuidedReview,
+                "6f1c1f0e-0000-4000-8000-000000000002",
+            ),
+            (
+                ReviewAction::ManualTest,
+                "6f1c1f0e-0000-4000-8000-000000000003",
+            ),
+        ];
+        for (action, thread) in threads {
+            review
+                .set_action_thread(action, thread)
+                .expect("save the action store");
+        }
+        let github = review.github();
+        let rows = review_rows(&review.panel_state(&github));
+        let lines: Vec<(TerminalId, ThreadKind, &str)> = rows
+            .iter()
+            .map(|(id, row)| (*id, row.kind, row.line.as_ref()))
+            .collect();
+        let id = |key: &str| TerminalId::from_key_string(key).expect("a terminal id");
+        assert_eq!(
+            lines,
+            vec![
+                (
+                    id(threads[0].1),
+                    ThreadKind::AgentReview,
+                    "Done: 3 High findings"
+                ),
+                (
+                    id(threads[2].1),
+                    ThreadKind::AcceptanceTest,
+                    "Done: 7 passed, 5 failed"
+                ),
+                (
+                    id(threads[1].1),
+                    ThreadKind::GuidedReview,
+                    "Ready: 0 of 3 chapters read"
+                ),
+            ]
+        );
+        let plain = id("6f1c1f0e-0000-4000-8000-000000000004");
+        assert!(rows.iter().all(|(thread, _)| *thread != plain));
     }
 
     #[test]
