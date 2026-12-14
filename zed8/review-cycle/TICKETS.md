@@ -449,14 +449,25 @@ Notes (rc/t17):
 
 **Blocked by:** 17
 
-**Status:** ready-for-agent
+**Status:** in progress
 
-- [ ] Before posting: yellow, with "Not posted", the round and the count.
-- [ ] After posting to GitHub: green, with the event, the round, the count, the time and a link to the review.
-- [ ] After sending to the agent: green, with the round, the count, the time and a link to the agent thread.
-- [ ] After either one, the draft cannot be edited.
-- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [x] Before posting: yellow, with "Not posted", the round and the count.
+- [x] After posting to GitHub: green, with the event, the round, the count, the time and a link to the review.
+- [x] After sending to the agent: green, with the round, the count, the time and a link to the agent thread.
+- [x] After either one, the draft cannot be edited.
+- [x] The visual baselines changed only for the views this ticket changes, on purpose.
 - [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+Notes (rc/t18):
+
+- Seam 1: `review_state::posted_round(state)` is the newest round when it went out and the PR head is still the head it went out at (`sent.head`, new in the round file; an older round file falls back to the round's `sha`). `review_state::dock_band(state, offset)` gives the band: yellow "Needs your attention" / "Not posted · round 1 · 6 of 8 in draft"; green "Posted to GitHub" / "Request changes · round 1 · 6 items · 3:12 PM" with "Open on GitHub" (the review URL); green "Sent to coding agent" / "Round 1 · 6 items · 3:12 PM" with "Open agent thread" (the fix thread's key, `sent.thread_id`, new in the round file). After a round went out, `draft_sections` lists that round read only ("6 of 8 posted" / "6 of 8 sent", the posted cases stay listed with their ticks) and `draft_footer` is None. Tests: the three bands, and new commits on the PR after posting open round 2 (yellow, editable). The PR 47461 fixture (round 1 approved at its head) now shows round 1 posted, not an empty round 2.
+- Rule for the next round: the posted draft stays read only until the PR head moves past the head it went out at; then the dock opens the next round as before. Not in the spec; the spec only says "read only after it is posted or sent".
+- Read only: the dock has no send controls, no "+ Add", no pencils, and disabled ticks. `edit_draft`, `tick_case`, your case edits, case screenshot ticks, "+ Add" cases and deletes refuse with a toast ("Round 1 is posted. The draft is read only."), so the item tabs cannot change the posted round either (their fields still show as editable).
+- Seam 2 (`panel::draft::tests`): Submit review turns the band green with a link, hides the footer and "+ Add", and a tick in the dock, a finding tick and a case untick change neither the saved round nor the state; Send to agent gives the band the thread key of the fake agent thread, also saved in the round.
+- The round line above the draft ("Round 1 sent ... · round 2 in draft") now shows only for pending, sending, partly sent, failed and checking rounds (the out of scope send states); the band covers draft and sent.
+- Visual: `review_cycle_dock` baseline updated on purpose (the yellow band above Send to); new cases `review_cycle_dock_posted` and `review_cycle_dock_agent` (fixture `FixtureReview::sent_at_3_12_pm`: br-01 and the five cases, sent at 3:12 PM local time). The other sixteen cases match. Screenshots: `fixtures/built/t18-dock.png`, `t18-dock-posted.png`, `t18-dock-agent.png`.
+- Differences from ReviewDock, ReviewDockPosted and ReviewDockAgent left: the band's second line wraps instead of the board's ellipsis, because at the dock width the ellipsis cuts off the count and the time beside "Open on GitHub"; the band is a few pixels taller (Zed label line heights); the boards' grey helper text under the band is a design note, not UI.
+- Not done: the "Built" board on the claude.ai canvas (this run has no write access to the canvas).
 
 ### 20: Guide tab with the visual and the chapters
 

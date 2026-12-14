@@ -223,6 +223,9 @@ pub fn draft_footer(state: &PanelState, sending: bool) -> Option<DraftFooter> {
     use crate::review_round::{Decision, Destination, RoundState};
 
     let pr = state.pr.as_ref()?;
+    if posted_round(state).is_some() {
+        return None;
+    }
     let author = pr.author_login();
     let own_pr = !state.me.is_empty() && author.eq_ignore_ascii_case(&state.me);
     let round = state.rounds.last().filter(|round| round.state != RoundState::Sent);
@@ -249,6 +252,110 @@ pub fn draft_footer(state: &PanelState, sending: bool) -> Option<DraftFooter> {
         event,
         primary,
         save_pending: destination == Destination::GitHub && round_state != RoundState::Pending,
+    })
+}
+
+/// The round that went out and that the dock still shows, read only: the
+/// newest round, sent, while the PR head is where it was when it went out.
+/// New commits open the next round.
+pub fn posted_round(state: &PanelState) -> Option<&crate::review_round::Round> {
+    let round = state
+        .rounds
+        .last()
+        .filter(|round| round.state == crate::review_round::RoundState::Sent)?;
+    let head = &state.pr.as_ref()?.head_ref_oid;
+    // A round saved before the head was kept went out at its own commit.
+    let sent_at = if round.sent.head.is_empty() { &round.sha } else { &round.sent.head };
+    (sent_at == head).then_some(round)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BandTone {
+    /// Yellow: the review did not go out yet.
+    Attention,
+    /// Green: the review went out.
+    Done,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BandLink {
+    /// The posted review on GitHub.
+    GitHubReview(String),
+    /// The thread key of the coding agent's fix thread.
+    AgentThread(String),
+}
+
+impl BandLink {
+    pub fn label(&self) -> &'static str {
+        match self {
+            BandLink::GitHubReview(_) => "Open on GitHub",
+            BandLink::AgentThread(_) => "Open agent thread",
+        }
+    }
+}
+
+/// The status band above the dock footer: whether the review went out.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DockBand {
+    pub tone: BandTone,
+    pub title: &'static str,
+    pub line: String,
+    pub link: Option<BandLink>,
+}
+
+/// The band of the worktree's PR. None without a PR. `offset` is the local
+/// time zone, for the time the review went out.
+pub fn dock_band(state: &PanelState, offset: &chrono::FixedOffset) -> Option<DockBand> {
+    use crate::review_round::Destination;
+
+    state.pr.as_ref()?;
+    let Some(round) = posted_round(state) else {
+        let draft = draft_sections(state);
+        return Some(DockBand {
+            tone: BandTone::Attention,
+            title: "Needs your attention",
+            line: format!("Not posted · round {} · {}", draft.number, draft.count),
+            link: None,
+        });
+    };
+    let items = match round.included().count() {
+        1 => "1 item".to_string(),
+        count => format!("{count} items"),
+    };
+    let time = chrono::DateTime::parse_from_rfc3339(&round.sent.at)
+        .map(|time| time.with_timezone(offset).format("%-I:%M %p").to_string())
+        .ok();
+    let agent = round.destination == Some(Destination::Agent) && round.sent.decision.is_none();
+    let (title, first, link) = if agent {
+        (
+            "Sent to coding agent",
+            format!("Round {}", round.number),
+            Some(round.sent.thread_id.clone())
+                .filter(|key| !key.is_empty())
+                .map(BandLink::AgentThread),
+        )
+    } else {
+        (
+            "Posted to GitHub",
+            format!(
+                "{} · round {}",
+                round.sent.decision.unwrap_or(round.decision).label(),
+                round.number
+            ),
+            Some(round.sent.review_url.clone())
+                .filter(|url| !url.is_empty())
+                .map(BandLink::GitHubReview),
+        )
+    };
+    Some(DockBand {
+        tone: BandTone::Done,
+        title,
+        line: [Some(first), Some(items), time]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · "),
+        link,
     })
 }
 
@@ -304,10 +411,14 @@ pub struct DraftSection {
 /// The review draft as the dock lists it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DraftSections {
+    /// The round that the dock shows.
+    pub number: u32,
     /// "Your review · round 1".
     pub line: String,
-    /// "6 of 8 in draft".
+    /// "6 of 8 in draft", or "6 of 8 posted" after the round went out.
     pub count: String,
+    /// The round went out: the dock shows it and takes no changes.
+    pub read_only: bool,
     pub sections: Vec<DraftSection>,
 }
 
@@ -690,10 +801,13 @@ fn ticked_meta(rows: &[DraftRow]) -> String {
 pub fn draft_sections(state: &PanelState) -> DraftSections {
     use crate::review_round::{RoundState, Source};
 
-    let open_round = state
-        .rounds
-        .last()
-        .filter(|round| round.state != RoundState::Sent);
+    let posted = posted_round(state);
+    let open_round = posted.or_else(|| {
+        state
+            .rounds
+            .last()
+            .filter(|round| round.state != RoundState::Sent)
+    });
     let number = match (open_round, state.rounds.last()) {
         (Some(round), _) => round.number,
         (None, Some(sent)) => sent.number + 1,
@@ -771,7 +885,10 @@ pub fn draft_sections(state: &PanelState) -> DraftSections {
         .iter()
         .flat_map(|(_, results)| results.cases.iter())
         .filter(|case| case.status == "fail" || case.include || case.is_yours())
-        .filter(|case| case.posted_at.is_empty() && !sent_cases.contains(&case.id))
+        .filter(|case| {
+            let in_posted = posted.is_some_and(|round| round.items.iter().any(|item| item.key == format!("manual:{}", case.id)));
+            in_posted || (case.posted_at.is_empty() && !sent_cases.contains(&case.id))
+        })
         .map(|case| {
             let key = format!("manual:{}", case.id);
             let in_draft = item(&key);
@@ -797,7 +914,10 @@ pub fn draft_sections(state: &PanelState) -> DraftSections {
                     "pass" => Some("Pass".to_string()),
                     _ => None,
                 },
-                ticked: case.include && !untitled,
+                ticked: match posted {
+                    Some(_) => in_draft.is_some_and(|item| item.include),
+                    None => case.include && !untitled,
+                },
                 edited: in_draft.is_some_and(|item| item.edited),
                 tickable: !untitled,
                 key,
@@ -848,9 +968,16 @@ pub fn draft_sections(state: &PanelState) -> DraftSections {
         0 => "0".to_string(),
         count => format!("{count} Medium and Low"),
     };
+    let went_out = match posted {
+        Some(round) if round.destination == Some(crate::review_round::Destination::Agent) => "sent",
+        Some(_) => "posted",
+        None => "in draft",
+    };
     DraftSections {
+        number,
         line: format!("Your review · round {number}"),
-        count: format!("{ticked} of {total} in draft"),
+        count: format!("{ticked} of {total} {went_out}"),
+        read_only: posted.is_some(),
         sections: vec![
             DraftSection {
                 kind: DraftSectionKind::Findings,
@@ -2704,8 +2831,9 @@ mod tests {
         };
         let github = review.github();
         let draft = draft_sections(&review.panel_state(&github));
-        assert_eq!(draft.line, "Your review · round 2");
-        assert_eq!(draft.count, "0 of 0 in draft");
+        // Round 1 went out as an approval at the PR head: the dock shows it.
+        assert_eq!(draft.line, "Your review · round 1");
+        assert_eq!(draft.count, "0 of 0 posted");
         assert_eq!(section(&draft, DraftSectionKind::Findings).meta, "0");
         assert_eq!(section(&draft, DraftSectionKind::BelowTheFloor).meta, "2 Medium and Low");
     }
@@ -3239,6 +3367,126 @@ mod tests {
         let footer = draft_footer(&state, false).expect("the footer");
         assert_eq!(footer.primary, "Submit review");
         assert!(!footer.save_pending);
+    }
+
+    fn utc() -> chrono::FixedOffset {
+        chrono::FixedOffset::east_opt(0).expect("UTC")
+    }
+
+    /// PR 47233 with br-01 ticked, so the draft holds 6 of 8 items.
+    fn pr_47233_with_br_01() -> Option<PanelState> {
+        let review = fixture("pr-47233")?;
+        let github = review.github();
+        let mut state = review.panel_state(&github);
+        let finding = state
+            .agent_saved
+            .as_ref()
+            .and_then(|saved| saved.findings.iter().find(|finding| finding.id == "br-01"))
+            .map(crate::findings::draft_item)
+            .expect("finding br-01");
+        open_round(&mut state).add(finding);
+        Some(state)
+    }
+
+    /// Marks the open round as gone out at 3:12 PM, at the PR head.
+    fn send(state: &mut PanelState, destination: Destination) {
+        let head = state.pr.as_ref().map(|pr| pr.head_ref_oid.clone()).unwrap_or_default();
+        let round = state.rounds.last_mut().expect("the open round");
+        round.state = crate::review_round::RoundState::Sent;
+        round.destination = Some(destination);
+        round.sent.at = "2026-12-15T15:12:40Z".to_string();
+        round.sent.head = head;
+        match destination {
+            Destination::GitHub => {
+                round.sent.decision = Some(Decision::RequestChanges);
+                round.sent.review_url = "https://github.com/n8n-io/n8n/pull/47233#pullrequestreview-1".to_string();
+            }
+            Destination::Agent => {
+                round.sent.thread = "Fix".to_string();
+                round.sent.thread_id = "fa4e0000-0000-4000-8000-000000000001".to_string();
+            }
+        }
+    }
+
+    #[test]
+    fn before_posting_the_band_is_yellow_with_not_posted_the_round_and_the_count() {
+        let Some(state) = pr_47233_with_br_01() else {
+            return;
+        };
+        assert_eq!(
+            dock_band(&state, &utc()),
+            Some(DockBand {
+                tone: BandTone::Attention,
+                title: "Needs your attention",
+                line: "Not posted · round 1 · 6 of 8 in draft".to_string(),
+                link: None,
+            })
+        );
+        assert!(!draft_sections(&state).read_only);
+        assert_eq!(dock_band(&PanelState::default(), &utc()), None);
+    }
+
+    #[test]
+    fn after_posting_to_github_the_band_is_green_with_the_event_the_time_and_a_link() {
+        let Some(mut state) = pr_47233_with_br_01() else {
+            return;
+        };
+        send(&mut state, Destination::GitHub);
+        assert_eq!(
+            dock_band(&state, &utc()),
+            Some(DockBand {
+                tone: BandTone::Done,
+                title: "Posted to GitHub",
+                line: "Request changes · round 1 · 6 items · 3:12 PM".to_string(),
+                link: Some(BandLink::GitHubReview(
+                    "https://github.com/n8n-io/n8n/pull/47233#pullrequestreview-1".to_string()
+                )),
+            })
+        );
+        let draft = draft_sections(&state);
+        assert!(draft.read_only);
+        assert_eq!(draft.line, "Your review · round 1");
+        assert_eq!(draft.count, "6 of 8 posted");
+        assert_eq!(section(&draft, DraftSectionKind::Findings).meta, "1 of 3");
+        assert_eq!(section(&draft, DraftSectionKind::AcceptanceCases).meta, "5 of 5", "the posted cases stay listed");
+        assert_eq!(draft_footer(&state, false), None, "nothing more to send");
+    }
+
+    #[test]
+    fn after_sending_to_the_agent_the_band_is_green_with_a_link_to_the_agent_thread() {
+        let Some(mut state) = pr_47233_with_br_01() else {
+            return;
+        };
+        send(&mut state, Destination::Agent);
+        assert_eq!(
+            dock_band(&state, &utc()),
+            Some(DockBand {
+                tone: BandTone::Done,
+                title: "Sent to coding agent",
+                line: "Round 1 · 6 items · 3:12 PM".to_string(),
+                link: Some(BandLink::AgentThread("fa4e0000-0000-4000-8000-000000000001".to_string())),
+            })
+        );
+        let draft = draft_sections(&state);
+        assert!(draft.read_only);
+        assert_eq!(draft.count, "6 of 8 sent");
+        assert_eq!(draft_footer(&state, false), None);
+    }
+
+    #[test]
+    fn new_commits_after_posting_open_the_next_round() {
+        let Some(mut state) = pr_47233_with_br_01() else {
+            return;
+        };
+        send(&mut state, Destination::GitHub);
+        if let Some(pr) = state.pr.as_mut() {
+            pr.head_ref_oid = "a-newer-commit".to_string();
+        }
+        let band = dock_band(&state, &utc()).expect("the band");
+        assert_eq!(band.tone, BandTone::Attention);
+        assert!(band.line.starts_with("Not posted · round 2 · "), "{}", band.line);
+        assert!(!draft_sections(&state).read_only);
+        assert!(draft_footer(&state, false).is_some());
     }
 
     fn guide_of(target: &str) -> Option<(FixtureReview, GuideOverview)> {

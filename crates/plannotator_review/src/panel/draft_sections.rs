@@ -37,13 +37,16 @@ impl ReviewPanel {
         cx.notify();
     }
 
-    /// The round that the dock ticks into: open, or none yet, or sent (a
-    /// tick then starts the next round).
+    /// The round that the dock ticks into: open, or none yet, or sent
+    /// before the PR moved on (a tick then starts the next round). A round
+    /// that went out at the PR head is read only.
     fn draft_takes_ticks(&self) -> bool {
-        self.state
-            .rounds
-            .last()
-            .is_none_or(|round| round.is_open() || round.state == RoundState::Sent)
+        review_state::posted_round(&self.state).is_none()
+            && self
+                .state
+                .rounds
+                .last()
+                .is_none_or(|round| round.is_open() || round.state == RoundState::Sent)
     }
 
     /// Ticks or unticks one item of the draft. An acceptance case is ticked
@@ -211,6 +214,9 @@ impl ReviewPanel {
     /// it. Before the acceptance test wrote any results, the file starts
     /// with this case: the test keeps your cases when it runs.
     fn add_your_case(&mut self, kind: CaseKind, window: &mut Window, cx: &mut Context<Self>) {
+        if self.refuse_posted_edit(cx) {
+            return;
+        }
         let target = crate::actions::review_target(
             self.state.pr.as_ref().map(|pr| pr.number),
             self.state.branch.as_deref(),
@@ -273,6 +279,9 @@ impl ReviewPanel {
 
     /// Deletes a comment or a case from "+ Add", and closes its tab.
     pub(crate) fn delete_your_item(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.refuse_posted_edit(cx) {
+            return;
+        }
         if let Some(case_id) = key.strip_prefix("manual:") {
             let Some((path, mut results)) = self.state.manual_results.clone() else {
                 return;
@@ -356,6 +365,9 @@ impl ReviewPanel {
             self.toast("The review draft needs a PR.", cx);
             return;
         };
+        if self.refuse_posted_edit(cx) {
+            return;
+        }
         let Some((path, results)) = self.state.manual_results.as_mut() else {
             return;
         };
@@ -552,7 +564,7 @@ impl ReviewPanel {
                     }),
             )
             .children(tag)
-            .when(row.ticked || row.edited || is_case || review_round::is_added_comment(&key), |row_element| {
+            .when(takes_ticks && (row.ticked || row.edited || is_case || review_round::is_added_comment(&key)), |row_element| {
                 let edit = IconButton::new(SharedString::from(format!("draft-edit-{key}")), IconName::Pencil)
                     .icon_size(IconSize::XSmall)
                     .icon_color(Color::Muted)
@@ -570,12 +582,12 @@ impl ReviewPanel {
             .into_any_element()
     }
 
-    /// The status of the last round when it is not a plain draft: sent,
-    /// pending, sending or failed. The dock band of ticket 18 replaces it.
+    /// The status of the last round while it is on its way: pending,
+    /// sending, partly sent, failed or being checked. The dock band says
+    /// whether a draft or a sent round went out.
     pub(crate) fn render_round_status(&self) -> Option<AnyElement> {
         let last: &Round = self.state.rounds.last()?;
-        let sent_before = self.state.rounds.iter().any(|round| round.state == RoundState::Sent);
-        if last.state == RoundState::Draft && !sent_before {
+        if matches!(last.state, RoundState::Draft | RoundState::Sent) {
             return None;
         }
         self.render_round_line()

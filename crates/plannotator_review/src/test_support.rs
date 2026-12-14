@@ -29,6 +29,13 @@ pub fn fixtures_dir() -> Option<PathBuf> {
     dir.join("n8n-reviews").is_dir().then_some(dir)
 }
 
+/// Where a fixture round went out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SentTo {
+    GitHub,
+    Agent,
+}
+
 /// A copy of one fixture review in a temp folder, so a test may write to it.
 pub struct FixtureReview {
     pub target: String,
@@ -138,6 +145,51 @@ impl FixtureReview {
         let mut store = crate::actions::load_store(&dir, &self.worktree);
         store.threads.insert(action.key().to_string(), thread.to_string());
         crate::actions::save_store(&dir, &self.worktree, &store)
+    }
+
+    /// Round 1 gone out at 3:12 PM local time, with br-01 and the five
+    /// failed cases, as the ReviewDockPosted and ReviewDockAgent boards show it.
+    pub fn sent_at_3_12_pm(self, to: SentTo) -> Result<Self> {
+        use crate::review_round::{Decision, Destination, RoundState};
+        use chrono::TimeZone as _;
+
+        let github = self.github();
+        let state = self.panel_state(&github);
+        let finding = state
+            .agent_saved
+            .as_ref()
+            .and_then(|saved| saved.findings.iter().find(|finding| finding.id == "br-01"))
+            .map(crate::findings::draft_item)
+            .context("no finding br-01")?;
+        let mut round = state.rounds.last().cloned().context("no round 1")?;
+        round.add(finding);
+        round.state = RoundState::Sent;
+        let three_twelve = chrono::Local::now()
+            .date_naive()
+            .and_hms_opt(15, 12, 0)
+            .and_then(|time| chrono::Local.from_local_datetime(&time).single())
+            .context("no 3:12 PM today")?;
+        round.sent.at = three_twelve
+            .with_timezone(&chrono::Utc)
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        round.sent.head = self.pull_request.head_ref_oid.clone();
+        match to {
+            SentTo::GitHub => {
+                round.destination = Some(Destination::GitHub);
+                round.decision = Decision::RequestChanges;
+                round.sent.decision = Some(Decision::RequestChanges);
+                round.sent.review_url =
+                    format!("{}#pullrequestreview-1", self.pull_request.url);
+            }
+            SentTo::Agent => {
+                round.destination = Some(Destination::Agent);
+                round.decision = Decision::Comment;
+                round.sent.thread = crate::ReviewAction::Fix.title().to_string();
+                round.sent.thread_id = "fa4e0000-0000-4000-8000-000000000001".to_string();
+            }
+        }
+        crate::review_send::save_round(&self.review_dir(), &round)?;
+        Ok(self)
     }
 
     /// A fake GitHub that knows this PR and its diff.
