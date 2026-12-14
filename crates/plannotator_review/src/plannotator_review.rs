@@ -17,6 +17,7 @@ mod findings;
 pub mod github;
 mod guide;
 mod guide_diff;
+mod guide_view;
 mod input;
 mod manual_test_view;
 mod note_thread;
@@ -62,7 +63,7 @@ pub enum OpenReview {
     Findings,
     /// The Acceptance test tab with the results of the run.
     AcceptanceTest,
-    /// The guided review: the first chapter that you did not read yet.
+    /// The Guide tab of the guided review: its visual and its chapters.
     Guide,
     /// A chapter tab of the guided review, by its index.
     GuideChapter(usize),

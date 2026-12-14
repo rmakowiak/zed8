@@ -4,6 +4,7 @@
 use crate::{
     actions::{self, ReviewAction},
     chapter_view::{ChapterDiffView, ChapterIntro, ChapterKey, ChapterNavEvent},
+    guide_view::GuideView,
     findings::{self, AnnotationsResponse},
     manual_test_view::{ManualTestEvent, ManualTestView, PrComment},
     guide,
@@ -208,6 +209,7 @@ impl ReviewPanel {
                 }
                 this.update(cx, |this, cx| this.report_review_rows(cx)).log_err();
                 this.update(cx, |this, cx| this.refresh_results_tab(cx)).log_err();
+                this.update(cx, |this, cx| this.refresh_guide_tab(cx)).log_err();
                 this.update(cx, |this, cx| this.load_agent_files(cx)).log_err();
                 this.update_in(cx, |this, window, cx| this.handle_new_gates(window, cx)).log_err();
                 this.update_in(cx, |this, window, cx| {
@@ -306,6 +308,7 @@ impl ReviewPanel {
             }
         })
         .detach_and_log_err(cx);
+        self.refresh_guide_tab(cx);
     }
 
     fn approve(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -994,19 +997,56 @@ impl ReviewPanel {
                 None => self.open_saved_findings(window, cx),
             },
             crate::OpenReview::AcceptanceTest => self.open_results(window, cx),
-            crate::OpenReview::Guide => {
-                if let Some(guide) = self.state.guide.as_ref() {
-                    let count = guide.envelope.guide.sections.len();
-                    let chapter = (0..count).find(|chapter| !guide.is_reviewed(*chapter)).unwrap_or(0);
-                    self.show_chapter(chapter, None, window, cx);
-                }
-            }
+            crate::OpenReview::Guide => self.open_guide(window, cx),
             crate::OpenReview::GuideChapter(chapter) => self.show_chapter(chapter, None, window, cx),
             crate::OpenReview::Draft => self.open_draft_tab(window, cx),
             crate::OpenReview::RunAgentReview => self.start_action(ReviewAction::AgentReview, window, cx),
             crate::OpenReview::RunManualTest => self.start_action(ReviewAction::ManualTest, window, cx),
             crate::OpenReview::RunAll => self.start_review(window, cx),
             crate::OpenReview::Panel => {}
+        }
+    }
+
+    /// Opens the Guide tab of the worktree's guide, or focuses it.
+    fn open_guide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(workspace), Some(overview)) =
+            (self.workspace.upgrade(), crate::review_state::guide_overview(&self.state))
+        else {
+            return;
+        };
+        let session_url = self.session().map(|session| session.url.clone());
+        let existing = workspace.read(cx).items_of_type::<GuideView>(cx).next();
+        if let Some(view) = existing {
+            view.update(cx, |view, cx| view.set_overview(overview, session_url, cx));
+            workspace.update(cx, |workspace, cx| workspace.activate_item(&view, true, true, window, cx));
+            return;
+        }
+        let pr = self.state.pr.as_ref().map(|pr| pr.number);
+        let panel = cx.weak_entity();
+        workspace.update(cx, |workspace, cx| {
+            let view = cx.new(|cx| GuideView::new(overview, pr, session_url, panel, cx));
+            workspace.active_pane().update(cx, |pane, cx| {
+                pane.add_item(Box::new(view), true, true, None, window, cx);
+            });
+        });
+    }
+
+    /// Gives an open Guide tab the guide as it is now: its read chapters,
+    /// your notes and the findings on its parts.
+    fn refresh_guide_tab(&self, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let views: Vec<Entity<GuideView>> = workspace.read(cx).items_of_type::<GuideView>(cx).collect();
+        if views.is_empty() {
+            return;
+        }
+        let Some(overview) = crate::review_state::guide_overview(&self.state) else {
+            return;
+        };
+        let session_url = self.session().map(|session| session.url.clone());
+        for view in views {
+            view.update(cx, |view, cx| view.set_overview(overview.clone(), session_url.clone(), cx));
         }
     }
 
@@ -1432,6 +1472,7 @@ mod result_tab_tests {
     enum Tab {
         Findings,
         AcceptanceTest,
+        Guide,
         Chapter(usize),
         Other,
     }
@@ -1441,6 +1482,9 @@ mod result_tab_tests {
             let item = workspace.active_item(cx)?;
             if item.downcast::<ManualTestView>().is_some() {
                 return Some(Tab::AcceptanceTest);
+            }
+            if item.downcast::<crate::guide_view::GuideView>().is_some() {
+                return Some(Tab::Guide);
             }
             let Some(chapter) = item.downcast::<ChapterDiffView>() else {
                 return Some(Tab::Other);
@@ -1566,9 +1610,8 @@ mod result_tab_tests {
         assert_eq!(active_tab(&workspace, cx), Some(Tab::Findings));
         click_row(&workspace, ACCEPTANCE_TEST, cx);
         assert_eq!(active_tab(&workspace, cx), Some(Tab::AcceptanceTest));
-        // No chapter of the fixture guide is read yet: the guide opens at chapter 1.
         click_row(&workspace, GUIDED_REVIEW, cx);
-        assert_eq!(active_tab(&workspace, cx), Some(Tab::Chapter(0)));
+        assert_eq!(active_tab(&workspace, cx), Some(Tab::Guide));
         assert_eq!(tab_count(&workspace, cx), 3);
         assert!(!right_dock_open(&workspace, cx), "a click must not open the right dock");
 
@@ -1588,13 +1631,57 @@ mod result_tab_tests {
         cx.run_until_parked();
         assert!(right_dock_open(&workspace, cx));
         click_row(&workspace, GUIDED_REVIEW, cx);
-        assert_eq!(active_tab(&workspace, cx), Some(Tab::Chapter(0)));
+        assert_eq!(active_tab(&workspace, cx), Some(Tab::Guide));
         assert!(right_dock_open(&workspace, cx), "a click must not close the right dock");
         assert_eq!(
             workspace.read_with(cx, |workspace, cx| workspace.right_dock().read(cx).position()),
             DockPosition::Right
         );
         assert_eq!(tab_count(&workspace, cx), 3);
+    }
+
+    #[gpui::test]
+    async fn the_guide_tab_lights_the_part_of_the_chapter_you_point_at_and_opens_it_on_click(
+        cx: &mut TestAppContext,
+    ) {
+        let Some(review) = FixtureReview::load("pr-47233").unwrap() else {
+            eprintln!("skipped: zed8/review-cycle/fixtures is missing");
+            return;
+        };
+        review.set_action_thread(ReviewAction::GuidedReview, GUIDED_REVIEW).unwrap();
+        let _data = review.use_data();
+        cx.update(|cx| {
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+            cx.set_global(GlobalGitHub(Arc::new(review.github())));
+        });
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(&review.worktree, serde_json::json!({})).await;
+        let project = Project::test(fs, [review.worktree.as_path()], cx).await;
+        let (workspace, cx) = cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        workspace.update_in(cx, |workspace, window, cx| add_review_panel(workspace, window, cx));
+        cx.run_until_parked();
+
+        click_row(&workspace, GUIDED_REVIEW, cx);
+        let guide = workspace
+            .read_with(cx, |workspace, cx| {
+                workspace.active_item(cx)?.downcast::<crate::guide_view::GuideView>()
+            })
+            .expect("the Guide tab");
+        assert_eq!(guide.read_with(cx, |guide, _| guide.lit_parts()), Vec::<String>::new());
+
+        let chapter_2 = cx.debug_bounds("guide-chapter-2").expect("the row of chapter 2");
+        cx.simulate_mouse_move(chapter_2.center(), None, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(guide.read_with(cx, |guide, _| guide.lit_parts()), vec!["harness".to_string()]);
+
+        cx.simulate_click(chapter_2.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(active_tab(&workspace, cx), Some(Tab::Chapter(1)));
+        // The Guide tab stays open beside the chapter.
+        assert_eq!(tab_count(&workspace, cx), 2);
     }
 }
 

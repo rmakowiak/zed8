@@ -464,14 +464,26 @@ Notes (rc/t17):
 
 **Blocked by:** 08, S2 (n8n-sdlc-skills)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] The visual of PR 47233 shows its parts and links, with chapter numbers.
-- [ ] Orange links mark dependencies on routes that are not a public contract.
-- [ ] Pointing at a chapter turns its part blue.
-- [ ] Each chapter row shows its files, and the findings and failed cases on them.
-- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [x] The visual of PR 47233 shows its parts and links, with chapter numbers.
+- [x] Orange links mark dependencies on routes that are not a public contract.
+- [x] Pointing at a chapter turns its part blue.
+- [x] Each chapter row shows its files, and the findings and failed cases on them.
+- [x] The visual baselines changed only for the views this ticket changes, on purpose.
 - [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+Notes (rc/t20):
+
+- The guide reads `guide.diagram` (S2): `guide::Diagram`, `DiagramPart`, `DiagramLink`. A guide without it shows the tab with no visual.
+- Seam 1: `review_state::guide_overview(state)` gives the tab: the title without "PR #n: " and a "chore:" prefix, "4 files · +697", "Ready: 3 chapters", "0 of 3 read", "0 notes" (your own items on the guide's files), the visual, the three facts, the chapter rows and the main button ("Start with chapter 1", "Continue with chapter 2", "Read chapter 1 again"). `GuideVisual` has the parts (kind, chapter, added lines from the git stats, problems), the links (`internal_routes`), and the columns: a part sits one column right of the furthest part that links to it, and a column follows the order of the parts that link to it. `parts_of_chapter` and `link_is_pointed` give what turns blue.
+- Problems on a part or a chapter: the findings above the floor on its files ("3 High findings"), and the failed acceptance cases on them ("4 failed cases"). A failed case finds its file through `findings/acceptance-test.json` of the review folder: the case id is in the evidence file names (`evidence/AT8-run-6s.txt`). `PanelState::acceptance_findings` holds them by file. On PR 47233, SKILL.md also gets "1 failed case" (AT3); the board shows no chip there.
+- The facts come from the guide's `intent`: "What it adds" is the intent without the sentences that say what does not change; "Not changed" is those sentences (else the parts that exist and do not change); "Look closely" names each link with internal routes ("harness.mjs calls 5 internal routes of Disposable n8n that are not a public contract.") and the "Blast radius:" sentence of the intent. The skill writes no facts of its own, so the text differs from the board.
+- Seam 2 (`panel.rs` tests): a click on the guided review row now opens the Guide tab (`OpenReview::Guide`), not chapter 1. Pointing at the row of chapter 2 lights the harness part; a click on the row opens the chapter tab beside the Guide tab. A click on a part with a chapter opens its chapter too, and pointing at a part lights its chapter. The tab refreshes with the panel's poll and when a chapter is marked read.
+- The view is `guide_view::GuideView`. The links and their arrows are painted on a canvas behind the parts, their labels on a canvas above (a label wraps to fit the gap between two columns). A pane narrower than the columns need (120 px each) scrolls the graph sideways.
+- Visual: new case `review_cycle_guide` (chapter 2 pointed, as the board), and the `review_cycle_open_guided_review` baseline updated on purpose (the click opens the Guide tab). The other fourteen cases match. Screenshots: `fixtures/built/t20-guide.png`, `t20-open-guided-review.png`.
+- Differences from GuidedReview.dc.html and GuideVisual.dc.html left: the routes are listed under the graph, beside "How to read this", not inside the Disposable n8n part; the parts sit in six columns, the board puts the last column in a row below; internal route links use the theme's warning color, as the diff view's internal route bar of ticket 15 does (yellow in this theme, the board's orange is #E08855); the meta line has no "agent tooling only"; no "Changed in this PR" or "Written later" legend line shows when no part has that kind; the board's 1920 px window gives the visual more room than the 1280 px window of the visual case.
+- Not done: the "Built" board on the claude.ai canvas (this run has no write access to the canvas).
 
 ### 21: Chapter tab and its diff
 

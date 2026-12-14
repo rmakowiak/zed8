@@ -518,6 +518,8 @@ pub enum ReviewView {
     /// The saved findings of the agent review.
     Findings,
     AcceptanceTest,
+    /// The Guide tab of the guided review, with a chapter (from 1) pointed at.
+    Guide(Option<usize>),
     /// A chapter of the guided review.
     GuideChapter(usize),
     /// The review draft tab, where the items are edited today.
@@ -542,6 +544,7 @@ pub fn open_review_view(
         ReviewView::AcceptanceTest => {
             panel.request_open(crate::OpenReview::AcceptanceTest, window, cx)
         }
+        ReviewView::Guide(_) => panel.request_open(crate::OpenReview::Guide, window, cx),
         ReviewView::GuideChapter(chapter) => {
             panel.request_open(crate::OpenReview::GuideChapter(chapter), window, cx)
         }
@@ -552,6 +555,21 @@ pub fn open_review_view(
             panel.add_draft_item(crate::review_round::AddKind::GeneralComment, window, cx)
         }
     });
+}
+
+/// Points at chapter `chapter` (from 1) in the Guide tab of `workspace`, as
+/// the mouse over its row does.
+pub fn point_at_guide_chapter(
+    workspace: &mut Workspace,
+    chapter: Option<usize>,
+    cx: &mut Context<Workspace>,
+) -> Result<()> {
+    let view = workspace
+        .items_of_type::<crate::guide_view::GuideView>(cx)
+        .next()
+        .context("no Guide tab")?;
+    view.update(cx, |view, cx| view.point_at(chapter, cx));
+    Ok(())
 }
 
 /// Opens case `id` in the Acceptance test tab of `workspace`.
