@@ -16449,3 +16449,236 @@ fn sidebar_painted_background_at(position: Point<Pixels>, cx: &mut VisualTestCon
         u32::from(Rgba::from(color))
     })
 }
+
+mod status_filters {
+    use super::*;
+    use pretty_assertions::assert_eq;
+    use thread_board::{ReviewRow, StatusFilter, ThreadKind, ThreadState};
+
+    struct Row {
+        title: &'static str,
+        worktree: &'static str,
+        hour: u32,
+        state: Option<ThreadState>,
+    }
+
+    fn terminal_id(index: usize) -> TerminalId {
+        TerminalId::from_key_string(&format!("6f1c1f0e-0000-4000-8000-{index:012}"))
+            .expect("a terminal id")
+    }
+
+    /// Saves one terminal thread per row under `/project`, each in its
+    /// worktree, and reports a review row with its state when it has one.
+    fn save_rows(rows: &[Row], cx: &mut VisualTestContext) -> gpui::Entity<()> {
+        let source = cx.update(|_, cx| cx.new(|_| ()));
+        let mut review_rows = Vec::new();
+        for (index, row) in rows.iter().enumerate() {
+            let terminal_id = terminal_id(index + 1);
+            let metadata = TerminalThreadMetadata {
+                terminal_id,
+                title: row.title.into(),
+                custom_title: None,
+                created_at: chrono::TimeZone::with_ymd_and_hms(&Utc, 2024, 1, 1, row.hour, 0, 0)
+                    .unwrap(),
+                worktree_paths: WorktreePaths::from_path_lists(
+                    PathList::new(&[PathBuf::from("/project")]),
+                    PathList::new(&[PathBuf::from(row.worktree)]),
+                )
+                .unwrap(),
+                remote_connection: None,
+                working_directory: None,
+            };
+            cx.update(|_, cx| {
+                TerminalThreadMetadataStore::global(cx).update(cx, |store, cx| {
+                    store.save(metadata, cx);
+                });
+            });
+            if let Some(state) = row.state {
+                review_rows.push((
+                    terminal_id,
+                    ReviewRow {
+                        kind: ThreadKind::AgentReview,
+                        state,
+                        line: "".into(),
+                        steps: Vec::new(),
+                    },
+                ));
+            }
+        }
+        let source_id = source.entity_id();
+        cx.update(|_, cx| thread_board::set_review_rows(source_id, review_rows, cx));
+        source
+    }
+
+    fn set_state(
+        source: &gpui::Entity<()>,
+        states: &[(usize, ThreadState)],
+        cx: &mut VisualTestContext,
+    ) {
+        let rows = states
+            .iter()
+            .map(|(index, state)| {
+                (
+                    terminal_id(*index),
+                    ReviewRow {
+                        kind: ThreadKind::AgentReview,
+                        state: *state,
+                        line: "".into(),
+                        steps: Vec::new(),
+                    },
+                )
+            })
+            .collect();
+        let source_id = source.entity_id();
+        cx.update(|_, cx| thread_board::set_review_rows(source_id, rows, cx));
+        cx.run_until_parked();
+    }
+
+    async fn sidebar_with_rows<'a>(
+        rows: &[Row],
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<Sidebar>, gpui::Entity<()>, &'a mut VisualTestContext) {
+        let project = init_test_project("/project", cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let sidebar = setup_sidebar(&multi_workspace, cx);
+        let source = save_rows(rows, cx);
+        sidebar.update(cx, |sidebar, cx| sidebar.update_entries(cx));
+        cx.run_until_parked();
+        (sidebar, source, cx)
+    }
+
+    fn select(sidebar: &Entity<Sidebar>, filter: StatusFilter, cx: &mut VisualTestContext) {
+        sidebar.update(cx, |sidebar, cx| sidebar.select_status_filter(filter, cx));
+        cx.run_until_parked();
+    }
+
+    fn rows_in_order(sidebar: &Entity<Sidebar>, cx: &mut VisualTestContext) -> Vec<String> {
+        visible_entries_as_strings(sidebar, cx)
+            .into_iter()
+            .filter(|entry| entry.starts_with("  "))
+            .map(|entry| {
+                entry
+                    .trim()
+                    .split(" {")
+                    .next()
+                    .unwrap_or_default()
+                    .to_string()
+            })
+            .collect()
+    }
+
+    fn review_rows() -> Vec<Row> {
+        vec![
+            Row {
+                title: "Agent review",
+                worktree: "/worktrees/pr-47233",
+                hour: 10,
+                state: Some(ThreadState::Done),
+            },
+            Row {
+                title: "Guided review",
+                worktree: "/worktrees/pr-47233",
+                hour: 2,
+                state: Some(ThreadState::Waiting),
+            },
+            Row {
+                title: "Acceptance test",
+                worktree: "/worktrees/pr-46664",
+                hour: 5,
+                state: Some(ThreadState::Waiting),
+            },
+            Row {
+                title: "Plain terminal",
+                worktree: "/worktrees/pr-46664",
+                hour: 4,
+                state: None,
+            },
+        ]
+    }
+
+    #[gpui::test]
+    async fn each_filter_shows_its_count(cx: &mut TestAppContext) {
+        let (sidebar, _source, cx) = sidebar_with_rows(&review_rows(), cx).await;
+        let counts = sidebar.read_with(cx, |sidebar, cx| sidebar.status_filter_counts(cx));
+        let shown: Vec<_> = StatusFilter::ALL_FILTERS
+            .iter()
+            .map(|filter| (filter.label(), counts.get(*filter)))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("All", 4),
+                ("Done", 1),
+                ("Waits", 2),
+                ("Running", 0),
+                ("Stuck", 0)
+            ]
+        );
+    }
+
+    #[gpui::test]
+    async fn a_filter_keeps_the_rows_and_groups_in_their_order(cx: &mut TestAppContext) {
+        let (sidebar, _source, cx) = sidebar_with_rows(&review_rows(), cx).await;
+        assert_eq!(
+            rows_in_order(&sidebar, cx),
+            [
+                "Agent review",
+                "Guided review",
+                "Acceptance test",
+                "Plain terminal"
+            ]
+        );
+
+        // The newest row of PR 47233 is done, so its waiting row is older
+        // than the one of PR 46664. The group of PR 47233 still comes first.
+        select(&sidebar, StatusFilter::Waits, cx);
+        assert_eq!(
+            rows_in_order(&sidebar, cx),
+            ["Guided review", "Acceptance test"]
+        );
+
+        select(&sidebar, StatusFilter::All, cx);
+        assert_eq!(rows_in_order(&sidebar, cx).len(), 4);
+    }
+
+    #[gpui::test]
+    async fn a_filter_with_no_thread_cannot_be_selected(cx: &mut TestAppContext) {
+        let (sidebar, _source, cx) = sidebar_with_rows(&review_rows(), cx).await;
+        select(&sidebar, StatusFilter::Stuck, cx);
+        sidebar.read_with(cx, |sidebar, _| {
+            assert_eq!(sidebar.status_filter, StatusFilter::All);
+        });
+        assert_eq!(rows_in_order(&sidebar, cx).len(), 4);
+    }
+
+    #[gpui::test]
+    async fn a_filter_whose_rows_leave_says_so_and_show_all_brings_them_back(
+        cx: &mut TestAppContext,
+    ) {
+        let (sidebar, source, cx) = sidebar_with_rows(&review_rows(), cx).await;
+        select(&sidebar, StatusFilter::Waits, cx);
+        assert_eq!(rows_in_order(&sidebar, cx).len(), 2);
+
+        set_state(
+            &source,
+            &[
+                (1, ThreadState::Done),
+                (2, ThreadState::Done),
+                (3, ThreadState::Done),
+            ],
+            cx,
+        );
+        assert_eq!(rows_in_order(&sidebar, cx), Vec::<String>::new());
+        let empty = sidebar.read_with(cx, |sidebar, cx| sidebar.status_filter_no_match(cx));
+        let empty = empty.expect("an empty state for the filter");
+        assert_eq!(empty.title, "No thread waits on you");
+        assert_eq!(empty.text, "3 threads are done. Nothing needs you now.");
+
+        sidebar.update(cx, |sidebar, cx| sidebar.show_all_threads(cx));
+        cx.run_until_parked();
+        assert_eq!(rows_in_order(&sidebar, cx).len(), 4);
+        let empty = sidebar.read_with(cx, |sidebar, cx| sidebar.status_filter_no_match(cx));
+        assert_eq!(empty, None);
+    }
+}

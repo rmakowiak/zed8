@@ -130,13 +130,23 @@ Notes (rc/t04):
 
 **Blocked by:** 04
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Each filter shows its count.
-- [ ] A filter with no thread is disabled.
-- [ ] A filter does not reorder rows or groups.
-- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [x] Each filter shows its count.
+- [x] A filter with no thread is disabled.
+- [x] A filter does not reorder rows or groups.
+- [x] The visual baselines changed only for the views this ticket changes, on purpose.
 - [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+Notes (rc/t06):
+
+- Seam 1: `thread_board::status_filter` (`StatusFilter`, `FilterCounts`, `EmptyFilter`): the filters in the board's order (All, Done, Waits, Running, Stuck, as `SidebarB2` and `EmptySidebar` draw them; the ticket text lists Done last), the count of each, which are enabled, which rows a filter keeps, and the "filter with no match" text ("No thread waits on you" / "4 threads are done. Nothing needs you now."). `thread_board::thread_state` gives the state a terminal row shows (its review row first, with a gate, else the board).
+- The sidebar keeps every row before the status filter (`FilterRow`), so the counts are live: a terminal row reads its state from the thread board when the sidebar draws. An ACP thread counts as Running, Waits (waiting for confirmation), Stuck (error) or Done; a draft counts only under All. The filter hides rows after the worktrees are in order, so a worktree keeps its place when its newest row is hidden, and a worktree or project with no row left is hidden. With a filter on, folded worktrees and projects open, as with a search. A new thread state rebuilds the rows only while a filter is on.
+- A filter with no thread is disabled, unless it is the selected one: when its rows leave, it stays selected and the sidebar shows the "filter with no match" state with Show all (`EmptySidebar`, right board).
+- Seam 2: `sidebar_tests::status_filters` (counts, the group order under Waits, a disabled filter, the no-match state and Show all), with terminal rows whose states come from `set_review_rows`.
+- Visual: `review_cycle_sidebar` changed (the filter row; baseline updated on purpose) and the new case `review_cycle_sidebar_filter_empty` (Done is on, then the agent review moves to another thread) has its first baseline. The other six cases match with 0 different pixels. Screenshots: `fixtures/built/t06-sidebar.png`, `t06-sidebar-filter-empty.png`. The shared `review_cycle_sidebar` baseline now shows this branch only: after merging with 05 and 07, update it again.
+- Differences with the boards that stay: in Zed's UI font the five chips do not fit in one row of the 300 px sidebar, so Running and Stuck wrap to a second row (the board's row also wraps). The fixture has no waiting thread, so the empty case shows Done instead of the board's Waits. ACP threads of a folded project are not counted while no filter is on (they are not loaded).
+- Not done: the "Built" board on the claude.ai canvas (this run has no write access to the canvas).
 
 ### 07: Worktree heading, next action and footer
 

@@ -4,6 +4,7 @@
 use crate::{
     Period, ThreadBoard, ThreadSnapshot, ThreadState, ThreadView, format_tokens,
     review_row::{ReviewRow, ReviewStep, StepState, ThreadKind, review_row},
+    status_filter::{EmptyFilter, FilterCounts, StatusFilter},
     transcript::Spend,
 };
 use agent_ui::TerminalId;
@@ -55,6 +56,26 @@ fn view_of(
     let view = board.view(terminal_id, notified, Utc::now())?;
     let snapshot = board.snapshot(terminal_id)?.clone();
     Some((view, snapshot))
+}
+
+/// The state that the row of a terminal thread shows: the state of its
+/// review row when it has one, or the state the board reads.
+pub fn thread_state(terminal_id: TerminalId, notified: bool, cx: &App) -> Option<ThreadState> {
+    let board = ThreadBoard::global(cx);
+    if let Some(row) = review_row(terminal_id, cx) {
+        let gate = board.and_then(|board| board.read(cx).gate(terminal_id).cloned());
+        let row = match gate {
+            Some(label) => row.waiting_on(&label),
+            None => row,
+        };
+        return Some(row.state);
+    }
+    let board = board?;
+    let state = board
+        .read(cx)
+        .view(terminal_id, notified, Utc::now())
+        .map(|view| view.state);
+    state
 }
 
 /// Adds the state line, the elapsed time and the tokens to a terminal row.
@@ -639,4 +660,114 @@ impl Render for TokensPopover {
             )
             .into_any_element()
     }
+}
+
+fn filter_color(filter: StatusFilter, cx: &App) -> Option<Hsla> {
+    filter.state().map(|state| state_color(state, cx))
+}
+
+/// The status filters under the search box: All, Done, Waits, Running and
+/// Stuck, each with its count. A filter with no thread is disabled, unless
+/// it is the selected one.
+pub fn status_filter_bar(
+    selected: StatusFilter,
+    counts: FilterCounts,
+    on_select: impl Fn(StatusFilter, &mut Window, &mut App) + Clone + 'static,
+    cx: &App,
+) -> impl IntoElement {
+    let placeholder = cx.theme().colors().text_placeholder;
+    h_flex()
+        .w_full()
+        .flex_wrap()
+        .gap_1()
+        .px_2()
+        .pt_2()
+        .pb_1()
+        .children(StatusFilter::ALL_FILTERS.into_iter().map(|filter| {
+            let count = counts.get(filter);
+            let is_selected = filter == selected;
+            let is_enabled = counts.is_enabled(filter) || is_selected;
+            let color = match filter_color(filter, cx) {
+                Some(color) if is_enabled => Color::Custom(color),
+                Some(_) => Color::Custom(placeholder),
+                None if is_selected => Color::Default,
+                None => Color::Placeholder,
+            };
+            let on_select = on_select.clone();
+            div()
+                .rounded_sm()
+                .when(is_selected, |this| {
+                    this.bg(cx.theme().colors().ghost_element_selected)
+                })
+                .child(
+                    ButtonLike::new(SharedString::from(format!(
+                        "status-filter-{}",
+                        filter.label()
+                    )))
+                    .style(ButtonStyle::Subtle)
+                    .size(ButtonSize::Default)
+                    .toggle_state(is_selected)
+                    .disabled(!counts.is_enabled(filter))
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .px_1()
+                            .when_some(filter_color(filter, cx), |this, state_color| {
+                                let dot_color = if is_enabled { state_color } else { placeholder };
+                                this.child(
+                                    div()
+                                        .flex_none()
+                                        .size(px(5.25))
+                                        .rounded_full()
+                                        .bg(dot_color),
+                                )
+                            })
+                            .child(
+                                Label::new(format!("{} {count}", filter.label()))
+                                    .size(LabelSize::Default)
+                                    .color(color),
+                            ),
+                    )
+                    .on_click(move |_, window, cx| on_select(filter, window, cx)),
+                )
+        }))
+}
+
+/// The sidebar when the selected status filter keeps no row: what is
+/// missing, what the other threads do, and Show all.
+pub fn filter_empty_state(
+    empty: EmptyFilter,
+    on_show_all: impl Fn(&mut Window, &mut App) + 'static,
+    cx: &App,
+) -> impl IntoElement {
+    v_flex()
+        .id("status-filter-no-match")
+        .size_full()
+        .items_center()
+        .justify_center()
+        .gap_2()
+        .px(px(28.))
+        .child(
+            div()
+                .flex_none()
+                .size(px(7.))
+                .rounded_full()
+                .bg(cx.theme().colors().text_placeholder),
+        )
+        .child(Label::new(empty.title).weight(gpui::FontWeight::MEDIUM))
+        .child(
+            div().text_center().child(
+                Label::new(empty.text)
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+            ),
+        )
+        .child(
+            div().mt_1().child(
+                Button::new("status-filter-show-all", "Show all")
+                    .style(ButtonStyle::Outlined)
+                    .size(ButtonSize::Medium)
+                    .on_click(move |_, window, cx| on_show_all(window, cx)),
+            ),
+        )
 }
