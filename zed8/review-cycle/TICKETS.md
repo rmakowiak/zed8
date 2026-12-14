@@ -219,13 +219,23 @@ Notes (rc/t07):
 
 **Blocked by:** 05
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] No review cards and no tabs show in the dock.
-- [ ] The GitHub button opens the PR. The Linear button opens the ticket.
-- [ ] With no ticket key in the branch name, the PR title or the PR body, the Linear button is disabled.
-- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [x] No review cards and no tabs show in the dock.
+- [x] The GitHub button opens the PR. The Linear button opens the ticket.
+- [x] With no ticket key in the branch name, the PR title or the PR body, the Linear button is disabled.
+- [x] The visual baselines changed only for the views this ticket changes, on purpose.
 - [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+Notes (rc/t10):
+
+- Seam 1: `review_state::dock_header(state)` gives the title ("#47233 Add MCP exploratory QA skill and harness", the conventional prefix dropped as in the board and the sidebar heading), the byline ("scdekov · base origin/master"), the PR link and the Linear link. The Linear key comes from `meta.json`, the branch name, the PR title, and now the PR body (`gh pr view` reads `body`). In the body only a `linear.app/<workspace>/issue/<KEY>` link or a key after a closing word (Closes, Fixes, Resolves, Ref) counts, so words such as `UTF-8` never open a wrong ticket.
+- Seam 2: `panel/header.rs` is the header component (`DockHeaderBar`). GPUI tests click GitHub and Linear and check the opened URL; without a key the Linear button is disabled and opens nothing.
+- The dock now has the header, the round line ("Round 1 · drafting at …", until tickets 12 and 18 replace it), the no-PR card (ticket 22 restyles it) and the composer. Removed with the cards and the Tools tab: the card code (steps, chapters, guided footer, gate rows, hide/show), the spec list, the Tools tab (preview flags, flag picker, local n8n, telemetry), the "new guide" button, `ReviewControls`, and the gate 2 answer record of the findings tab. The default width stays 340 px.
+- The Acceptance test tab and the guide chapters opened only from the cards. They now open through `OpenReview::AcceptanceTest` and `OpenReview::GuideChapter(n)` of `request_open`, for ticket 08 to call from the sidebar rows. The visual cases use the same path.
+- Left for later: the panel still loads the PR labels (`PrTools`) with the PR, though nothing shows them now.
+- Visual: only `review_cycle_dock` changed (baseline updated on purpose); the other seven cases pass (sidebar cases 787 pixels off, under the threshold, as before this change). Screenshot: `fixtures/built/t10-dock.png`. Differences with `ReviewDock` that stay: the board's "Your review · round 1 · 6 of 8 in draft · + Add" line, the sections, the band and the new footer are tickets 12, 16, 17 and 18; the fixture has no ticket key, so the Linear button shows disabled.
+- Not done: the "Built" board on the claude.ai canvas (this run has no write access to the canvas).
 
 ### 11: Start review from the dock
 

@@ -30,20 +30,6 @@ pub struct Session {
     pub ancestor_cwds: Vec<PathBuf>,
 }
 
-impl Session {
-    /// The port, which is short enough to tell sessions apart in the panel.
-    pub fn port(&self) -> &str {
-        self.url.rsplit(':').next().unwrap_or(&self.url)
-    }
-
-    /// The local start time, such as `14:05`.
-    pub fn started_label(&self) -> String {
-        chrono::DateTime::parse_from_rfc3339(&self.started_at)
-            .map(|time| time.with_timezone(&chrono::Local).format("%H:%M").to_string())
-            .unwrap_or_default()
-    }
-}
-
 /// The live review sessions whose target is one of `roots`, or inside one,
 /// newest first. Several Claude threads can each run one on the same worktree.
 pub fn find_review_sessions(dir: &Path, roots: &[PathBuf]) -> Vec<Session> {

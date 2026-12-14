@@ -1,30 +1,22 @@
-//! The Tools of the Review panel: the PR preview environment, its feature
-//! flags and the local n8n of the worktree. They work as the "My Work"
-//! Raycast extension in `~/workspace/n8n-worktrees/raycast`:
+//! PR helpers of the Review panel: the labels and preview of a PR, PR
+//! comments through `gh`, and the Linear issue of a worktree.
 //!
 //! - Each flag of a preview is a `flag:<key>` label on the PR (`=false` and
 //!   `=<variant>` also work). The `cloud-preview` label starts a preview.
 //! - The n8n-assistant comment that starts with `<!-- pr-preview -->` has the
 //!   URL of the preview and the flags that it runs with.
-//! - The flag picker lists the flags of the PostHog Staging project, when
-//!   `POSTHOG_PERSONAL_API_KEY` is set, and the `flag:` labels of the repo.
-//!
-//! Zed only changes PR labels. It never changes PostHog.
 
 use anyhow::{Context as _, Result};
 use serde::Deserialize;
 use std::{
     collections::BTreeSet,
-    path::{Path, PathBuf},
+    path::Path,
     process::Command,
 };
 
 pub const PREVIEW_LABEL: &str = "cloud-preview";
 const FLAG_PREFIX: &str = "flag:";
 const PREVIEW_MARKER: &str = "<!-- pr-preview -->";
-const POSTHOG_HOST: &str = "https://eu.posthog.com";
-/// PR previews run on staging Cloud, so their flags come from PostHog Staging.
-const POSTHOG_STAGING_PROJECT: u32 = 142235;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PrTools {
@@ -210,134 +202,6 @@ pub fn fetch_pr_tools(root: &Path, pr: u64) -> Result<PrTools> {
     })
 }
 
-/// Adds and removes PR labels. A `flag:` label that the repo does not have
-/// yet is created first, with a description.
-pub fn apply_labels(root: &Path, pr: u64, change: &LabelChange) -> Result<()> {
-    for label in change.add.iter().filter(|label| label.starts_with(FLAG_PREFIX)) {
-        let key = flag_of(label).unwrap_or(label);
-        let description = format!("PR preview: turn on the {key} feature flag");
-        if let Err(error) = gh(root, &["label", "create", label, "--color", "5319e7", "--description", &description]) {
-            // The label exists already.
-            log::info!("plannotator: label {label} not created: {error}");
-        }
-    }
-    let number = pr.to_string();
-    let mut args = vec!["pr", "edit", number.as_str()];
-    let add = change.add.join(",");
-    let remove = change.remove.join(",");
-    if !change.add.is_empty() {
-        args.extend(["--add-label", add.as_str()]);
-    }
-    if !change.remove.is_empty() {
-        args.extend(["--remove-label", remove.as_str()]);
-    }
-    gh(root, &args)?;
-    Ok(())
-}
-
-/// The flags to pick from: PostHog Staging (newest first), then the `flag:`
-/// labels of the repo.
-pub fn flag_options(root: &Path) -> Vec<String> {
-    let mut options = posthog_staging_flags().unwrap_or_else(|error| {
-        log::info!("plannotator: no PostHog flags: {error:#}");
-        Vec::new()
-    });
-    if let Ok(json) = gh(root, &["label", "list", "--search", FLAG_PREFIX, "--limit", "200", "--json", "name"]) {
-        let labels: Vec<GhLabel> = serde_json::from_str(&json).unwrap_or_default();
-        for label in labels {
-            if let Some(key) = flag_of(&label.name)
-                && !options.iter().any(|option| option == key)
-            {
-                options.push(key.to_string());
-            }
-        }
-    }
-    options
-}
-
-fn posthog_staging_flags() -> Result<Vec<String>> {
-    let key = std::env::var("POSTHOG_PERSONAL_API_KEY").context("POSTHOG_PERSONAL_API_KEY is not set")?;
-    #[derive(Deserialize)]
-    struct Page {
-        next: Option<String>,
-        results: Vec<Flag>,
-    }
-    #[derive(Deserialize)]
-    struct Flag {
-        key: String,
-        #[serde(default)]
-        deleted: bool,
-    }
-    let mut flags = Vec::new();
-    let mut url = Some(format!("{POSTHOG_HOST}/api/projects/{POSTHOG_STAGING_PROJECT}/feature_flags/?limit=200"));
-    while let Some(next) = url.take() {
-        // The key goes through stdin, so it is not in the process list.
-        let mut child = Command::new("curl")
-            .args(["-sf", "-K", "-", &next])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .spawn()?;
-        if let Some(stdin) = child.stdin.as_mut() {
-            use std::io::Write as _;
-            writeln!(stdin, "header = \"Authorization: Bearer {key}\"")?;
-        }
-        let output = child.wait_with_output()?;
-        anyhow::ensure!(output.status.success(), "PostHog did not answer");
-        let page: Page = serde_json::from_slice(&output.stdout)?;
-        flags.extend(page.results.into_iter().filter(|flag| !flag.deleted).map(|flag| flag.key));
-        url = page.next;
-    }
-    flags.sort_by_key(|flag| std::cmp::Reverse(natural_key(flag)));
-    Ok(flags)
-}
-
-/// Sorts `136_skill_sync` after `99_x`: the leading number counts as a number.
-fn natural_key(key: &str) -> (u64, String) {
-    let digits: String = key.chars().take_while(char::is_ascii_digit).collect();
-    (digits.parse().unwrap_or(0), key.to_string())
-}
-
-/// The local n8n of an n8n-wt worktree: its port from `../meta.json`, and
-/// whether something listens on it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct LocalN8n {
-    /// The n8n-wt worktree name, for `n8n-wt <command> <name>`.
-    pub name: String,
-    /// The worktree folder, which holds `env.sh` and `meta.json`.
-    pub dir: PathBuf,
-    pub port: u16,
-    pub running: bool,
-    /// The shared telemetry capture, when the worktree sends to it.
-    pub telemetry: Option<TelemetryCapture>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct TelemetryCapture {
-    pub port: u16,
-    pub running: bool,
-}
-
-impl LocalN8n {
-    /// The same label as the `dev:be` task that n8n-wt writes to
-    /// `.zed/tasks.json`, so Zed treats both as one task.
-    pub fn backend_task_label(&self) -> String {
-        format!("n8n-wt: dev:be ({})", self.name)
-    }
-
-    pub fn backend_command(&self) -> String {
-        let env = self.dir.join("env.sh");
-        let env = env.to_string_lossy();
-        format!("source '{}' && pnpm dev:be", env.replace('\'', "'\\''"))
-    }
-
-    /// Starts the shared capture if it is down, then opens its TUI with only
-    /// the events of this worktree's n8n.
-    pub fn telemetry_command(&self) -> String {
-        let name = format!("'{}'", self.name.replace('\'', "'\\''"));
-        format!("n8n-wt telemetry up && exec n8n-wt telemetry tail {name}")
-    }
-}
-
 /// The Linear workspace of the issue links.
 const LINEAR_WORKSPACE: &str = "n8n";
 
@@ -346,10 +210,16 @@ pub fn linear_issue_url(key: &str) -> String {
 }
 
 /// The Linear issue of the worktree: the `issue` field of its `meta.json`,
-/// else the key in the branch name, else a key in the PR title. The same
-/// order as `n8n-worktree-manager context`, plus the title for a PR whose
-/// branch has no key.
-pub fn linear_issue(root: Option<&Path>, branch: Option<&str>, pr_title: Option<&str>) -> Option<String> {
+/// else the key in the branch name, else a key in the PR title, else a key
+/// that the PR body links or closes. The same order as
+/// `n8n-worktree-manager context`, plus the title and the body for a PR
+/// whose branch has no key.
+pub fn linear_issue(
+    root: Option<&Path>,
+    branch: Option<&str>,
+    pr_title: Option<&str>,
+    pr_body: Option<&str>,
+) -> Option<String> {
     let from_meta = root
         .and_then(|root| root.parent())
         .and_then(|dir| std::fs::read(dir.join("meta.json")).ok())
@@ -357,37 +227,40 @@ pub fn linear_issue(root: Option<&Path>, branch: Option<&str>, pr_title: Option<
         .and_then(|meta| meta.get("issue")?.as_str().map(str::to_string));
     from_meta
         .or_else(|| branch.and_then(n8n_worktree_manager::linear::issue_key_from_branch))
-        .or_else(|| {
-            pr_title?
-                .split(|character: char| !character.is_ascii_alphanumeric() && character != '-')
-                .find_map(n8n_worktree_manager::linear::issue_key_from_branch)
+        .or_else(|| words(pr_title?).find_map(n8n_worktree_manager::linear::issue_key_from_branch))
+        .or_else(|| issue_in_body(pr_body?))
+}
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|character: char| !character.is_ascii_alphanumeric() && character != '-')
+        .filter(|word| !word.is_empty())
+}
+
+/// Words that Linear's GitHub integration reads as "this PR is about the issue".
+const CLOSING_WORDS: &[&str] = &[
+    "close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved", "ref", "refs",
+];
+
+/// A body mentions many words that look like keys, such as `UTF-8`, so only
+/// a Linear link or a key after a closing word counts.
+fn issue_in_body(body: &str) -> Option<String> {
+    let linked = body.split("linear.app/").skip(1).find_map(|rest| {
+        let mut parts = rest.split('/');
+        parts.next()?;
+        if parts.next()? != "issue" {
+            return None;
+        }
+        words(parts.next()?).next().and_then(n8n_worktree_manager::linear::issue_key_from_branch)
+    });
+    linked.or_else(|| {
+        let words: Vec<&str> = words(body).collect();
+        words.windows(2).find_map(|pair| {
+            CLOSING_WORDS
+                .contains(&pair[0].to_ascii_lowercase().as_str())
+                .then(|| n8n_worktree_manager::linear::issue_key_from_branch(pair[1]))
+                .flatten()
         })
-}
-
-fn port_is_open(port: u16) -> bool {
-    std::net::TcpStream::connect_timeout(
-        &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
-        std::time::Duration::from_millis(200),
-    )
-    .is_ok()
-}
-
-pub fn local_n8n(root: &Path) -> Option<LocalN8n> {
-    let dir = root.parent()?.to_path_buf();
-    let meta = dir.join("meta.json");
-    let meta: serde_json::Value = serde_json::from_slice(&std::fs::read(meta).ok()?).ok()?;
-    let ports = meta.get("ports")?;
-    let port = u16::try_from(ports.get("n8n")?.as_u64()?).ok()?;
-    let name = meta.get("name")?.as_str()?.to_string();
-    let telemetry = meta
-        .get("telemetry")
-        .and_then(|telemetry| telemetry.as_bool())
-        .unwrap_or(false)
-        .then(|| ports.get("telemetry")?.as_u64())
-        .flatten()
-        .and_then(|port| u16::try_from(port).ok())
-        .map(|port| TelemetryCapture { port, running: port_is_open(port) });
-    Some(LocalN8n { name, dir, port, running: port_is_open(port), telemetry })
+    })
 }
 
 #[cfg(test)]
@@ -402,20 +275,37 @@ mod tests {
         let title = Some("feat(core): Review updates (CONTEXT-431)");
 
         assert_eq!(
-            linear_issue(Some(&root), Some("cat-bot/run-43401128653-1"), title).as_deref(),
+            linear_issue(Some(&root), Some("cat-bot/run-43401128653-1"), title, None).as_deref(),
             Some("CONTEXT-431")
         );
         assert_eq!(
-            linear_issue(Some(&root), Some("context-428-show-each-source"), title).as_deref(),
+            linear_issue(Some(&root), Some("context-428-show-each-source"), title, None).as_deref(),
             Some("CONTEXT-428")
         );
         std::fs::write(root.parent().expect("dir").join("meta.json"), r#"{"issue":"CONTEXT-429"}"#)
             .expect("meta");
         assert_eq!(
-            linear_issue(Some(&root), Some("context-428-show-each-source"), title).as_deref(),
+            linear_issue(Some(&root), Some("context-428-show-each-source"), title, None).as_deref(),
             Some("CONTEXT-429")
         );
-        assert_eq!(linear_issue(None, Some("main"), Some("chore: Bump deps")), None);
+        assert_eq!(linear_issue(None, Some("main"), Some("chore: Bump deps"), None), None);
+    }
+
+    #[test]
+    fn the_pr_body_names_the_linear_issue_by_its_link_or_a_closing_word() {
+        let issue = |body: &str| linear_issue(None, Some("main"), Some("chore: Bump deps"), Some(body));
+        assert_eq!(
+            issue("## Related tickets\n\nhttps://linear.app/n8n/issue/NODE-1234/fix-the-node\n").as_deref(),
+            Some("NODE-1234")
+        );
+        assert_eq!(issue("Closes CONTEXT-431.").as_deref(), Some("CONTEXT-431"));
+        assert_eq!(issue("fixes: ai-77").as_deref(), Some("AI-77"));
+        assert_eq!(issue("Reads UTF-8 files and keeps round-1 data."), None);
+        assert_eq!(issue(""), None);
+        assert_eq!(
+            linear_issue(None, Some("context-428-show-each-source"), None, Some("Closes CONTEXT-431")).as_deref(),
+            Some("CONTEXT-428")
+        );
     }
 
     #[test]
@@ -445,47 +335,4 @@ mod tests {
         assert_eq!(no_preview.label_change(&["x".into()]).add, vec!["cloud-preview".to_string(), "flag:x".into()]);
     }
 
-    #[test]
-    fn newest_flag_numbers_come_first() {
-        let mut keys = vec!["99_x", "136_skill_sync", "mcp"];
-        keys.sort_by_key(|key| std::cmp::Reverse(natural_key(key)));
-        assert_eq!(keys, vec!["136_skill_sync", "99_x", "mcp"]);
-    }
-
-    #[test]
-    fn reads_the_worktree_and_its_telemetry_capture() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let write_meta = |telemetry: bool| {
-            let meta = serde_json::json!({
-                "name": "context-433",
-                "telemetry": telemetry,
-                "ports": { "n8n": 1, "telemetry": 2 },
-            });
-            std::fs::write(dir.path().join("meta.json"), meta.to_string())
-        };
-        let root = dir.path().join("n8n");
-
-        write_meta(true)?;
-        let local = local_n8n(&root).context("no local n8n")?;
-        assert_eq!(local.name, "context-433");
-        assert_eq!(local.telemetry.map(|capture| capture.port), Some(2));
-
-        write_meta(false)?;
-        assert_eq!(local_n8n(&root).context("no local n8n")?.telemetry, None);
-
-        let local = LocalN8n {
-            name: "it's".to_string(),
-            dir: PathBuf::from("/wt/it's"),
-            port: 1,
-            running: false,
-            telemetry: None,
-        };
-        assert_eq!(
-            local.telemetry_command(),
-            "n8n-wt telemetry up && exec n8n-wt telemetry tail 'it'\\''s'"
-        );
-        assert_eq!(local.backend_task_label(), "n8n-wt: dev:be (it's)");
-        assert_eq!(local.backend_command(), "source '/wt/it'\\''s/env.sh' && pnpm dev:be");
-        Ok(())
-    }
 }

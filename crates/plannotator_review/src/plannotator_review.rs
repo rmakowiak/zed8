@@ -57,6 +57,10 @@ pub use start::start_claude;
 pub enum OpenReview {
     Panel,
     Findings,
+    /// The results tab of the acceptance test.
+    AcceptanceTest,
+    /// A chapter tab of the guided review, by its index.
+    GuideChapter(usize),
     Draft,
     RunAgentReview,
     RunManualTest,

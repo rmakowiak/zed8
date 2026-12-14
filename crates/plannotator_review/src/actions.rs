@@ -1,7 +1,7 @@
 //! The review actions of the Review panel: Agent review, Acceptance test and
 //! Guided review. Each one runs in its own Claude Code terminal thread.
 //!
-//! Zed keeps the thread of each action and the hidden actions in
+//! Zed keeps the thread of each action in
 //! `~/.plannotator/zed-actions/<worktree>.json`. Each skill writes its
 //! progress to `~/.plannotator/zed-actions/<worktree>/<action>.json`, in the
 //! format of `ActionProgress`. Zed passes that path with `--state`.
@@ -23,7 +23,7 @@ pub enum ReviewAction {
 }
 
 impl ReviewAction {
-    /// The cards of the Review panel.
+    /// The reviews that show as rows in the threads sidebar.
     pub const ALL: [ReviewAction; 3] = [Self::AgentReview, Self::ManualTest, Self::GuidedReview];
     /// Every action whose thread and progress Zed follows.
     pub const TRACKED: [ReviewAction; 4] = [Self::AgentReview, Self::ManualTest, Self::GuidedReview, Self::Fix];
@@ -90,7 +90,8 @@ pub struct ActionStore {
     /// The terminal thread of each started action, by action key.
     #[serde(default)]
     pub threads: BTreeMap<String, String>,
-    /// Hidden action keys, by PR number. Hiding is per PR.
+    /// Hidden action keys, by PR number, from the old review cards. Kept so
+    /// that a saved store keeps them.
     #[serde(default)]
     pub hidden: BTreeMap<String, BTreeSet<String>>,
     /// The `endedAt` of the acceptance test results that you opened, by target.
@@ -108,22 +109,6 @@ impl ActionStore {
         self.threads.get(action.key()).map(String::as_str)
     }
 
-    pub fn is_hidden(&self, action: ReviewAction, pr: Option<u64>) -> bool {
-        pr.and_then(|pr| self.hidden.get(&pr.to_string()))
-            .is_some_and(|keys| keys.contains(action.key()))
-    }
-
-    pub fn set_hidden(&mut self, action: ReviewAction, pr: u64, hidden: bool) {
-        let keys = self.hidden.entry(pr.to_string()).or_default();
-        if hidden {
-            keys.insert(action.key().to_string());
-        } else {
-            keys.remove(action.key());
-        }
-        if keys.is_empty() {
-            self.hidden.remove(&pr.to_string());
-        }
-    }
 }
 
 /// The progress that a skill writes. Every field is optional, so a skill
@@ -263,19 +248,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn store_round_trips_threads_and_hidden_actions() {
+    fn store_round_trips_threads() {
         let dir = tempfile::tempdir().unwrap();
         let root = Path::new("/Users/me/workspace/n8n-worktrees/n8n/pr-1/n8n");
         let mut store = ActionStore::default();
         store.threads.insert("agent-review".into(), "thread-1".into());
-        store.set_hidden(ReviewAction::GuidedReview, 43508, true);
         save_store(dir.path(), root, &store).unwrap();
 
         let loaded = load_store(dir.path(), root);
         assert_eq!(loaded.thread(ReviewAction::AgentReview), Some("thread-1"));
-        assert!(loaded.is_hidden(ReviewAction::GuidedReview, Some(43508)));
-        assert!(!loaded.is_hidden(ReviewAction::GuidedReview, Some(1)));
-        assert!(!loaded.is_hidden(ReviewAction::GuidedReview, None));
     }
 
     #[test]

@@ -149,20 +149,6 @@ fn write_posted(path: &Path, case_ids: &[String], at: &str) -> anyhow::Result<()
     Ok(())
 }
 
-/// Makes an empty `results.json` for the target, so you can report cases
-/// before the skill runs. An existing file stays as it is.
-pub fn ensure_results_file(path: &Path, target: &str, sha: &str) -> anyhow::Result<()> {
-    if path.exists() {
-        return Ok(());
-    }
-    if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder)?;
-    }
-    let value = serde_json::json!({ "target": target, "sha": sha, "cases": [] });
-    std::fs::write(path, serde_json::to_vec_pretty(&value)?)?;
-    Ok(())
-}
-
 /// A new case of yours with the next free id: `Y1`, `Y2`, and so on. It is
 /// in the review draft from the start.
 pub fn new_your_case(results: &ManualTestResults, kind: CaseKind) -> TestCase {
@@ -1751,13 +1737,12 @@ mod tests {
     fn your_case_is_saved_next_to_the_skill_cases() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("acceptance-test").join("results.json");
-        ensure_results_file(&path, "pr-1", "abc").unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
             &path,
             r#"{"target":"pr-1","cases":[{"id":"MT1","status":"fail","extra":"kept"},{"id":"Y1","by":"you","title":"Old"}]}"#,
         )
         .unwrap();
-        ensure_results_file(&path, "pr-1", "abc").unwrap();
 
         let results = load_results(&path).unwrap();
         let mut case = new_your_case(&results, CaseKind::Screenshot);
@@ -1778,16 +1763,6 @@ mod tests {
         delete_case(&path, "Y1").unwrap();
         let ids: Vec<String> = load_results(&path).unwrap().cases.into_iter().map(|case| case.id).collect();
         assert_eq!(ids, ["MT1", "Y2"]);
-    }
-
-    #[test]
-    fn a_new_results_file_has_the_target_and_no_cases() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("acceptance-test").join("results.json");
-        ensure_results_file(&path, "pr-7", "abc1234").unwrap();
-        let results = load_results(&path).unwrap();
-        assert_eq!((results.target.as_str(), results.sha.as_str()), ("pr-7", "abc1234"));
-        assert!(results.cases.is_empty());
     }
 
     #[test]

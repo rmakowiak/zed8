@@ -113,8 +113,6 @@ pub enum ChapterNavEvent {
     SendFeedback,
     Approve,
     Draft(DraftChange),
-    /// Gate 2 of the agent review got its answer from this tab.
-    FindingsSent { session: Session, approved: bool },
 }
 
 /// A change to the review draft from a tab.
@@ -510,7 +508,6 @@ impl ChapterDiffView {
                     if let Some(findings) = this.findings.as_mut() {
                         findings.sent = Some(approved);
                     }
-                    cx.emit(ChapterNavEvent::FindingsSent { session, approved });
                     cx.notify();
                 })
                 .log_err();

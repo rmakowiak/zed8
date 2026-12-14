@@ -33,6 +33,9 @@ pub struct PullRequest {
     pub number: u64,
     pub url: String,
     pub title: String,
+    /// The PR description, which may name the Linear issue.
+    #[serde(default)]
+    pub body: String,
     /// The last commit of the PR on GitHub.
     pub head_ref_oid: String,
     /// The branch that the PR merges into, such as `master`.
@@ -83,7 +86,7 @@ impl PullRequest {
 pub fn find_pull_request(root: &Path) -> Option<PullRequest> {
     let output = std::process::Command::new("gh")
         .current_dir(root)
-        .args(["pr", "view", "--json", "number,url,title,headRefOid,baseRefName,author,state,reviewRequests"])
+        .args(["pr", "view", "--json", "number,url,title,body,headRefOid,baseRefName,author,state,reviewRequests"])
         .output()
         .ok()?;
     if !output.status.success() {
@@ -175,48 +178,6 @@ pub fn start_claude(
     let spawn = panel.update(cx, |panel, cx| panel.spawn_task(&task, window, cx));
     cx.spawn(async move |_, _| spawn.await.log_err()).detach();
     crate::show_toast(workspace, "Started Claude Code in a new terminal.", cx);
-}
-
-/// Runs `command` through the system shell in a new terminal tab of the
-/// worktree. It takes the workspace entity, not `&mut Workspace`, because
-/// `TerminalPanel::spawn_task` reads the workspace, and GPUI panics on a read
-/// of an entity that is being updated.
-///
-/// With `single`, a second run waits for the running one and then reuses its
-/// terminal, so a double click never starts the command twice.
-pub fn run_in_terminal(
-    workspace: &Entity<Workspace>,
-    label: &str,
-    command: String,
-    single: bool,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let (panel, cwd) = workspace.read_with(cx, |workspace, cx| {
-        (
-            workspace.panel::<TerminalPanel>(cx),
-            crate::worktree_roots(workspace, cx).into_iter().next(),
-        )
-    });
-    let Some(panel) = panel else {
-        workspace.update(cx, |workspace, cx| {
-            crate::show_toast(workspace, "Zed cannot open a terminal in this project.", cx)
-        });
-        return;
-    };
-    let task = SpawnInTerminal {
-        label: label.to_string(),
-        full_label: if single { label.to_string() } else { command.clone() },
-        command_label: command.clone(),
-        command: Some(command),
-        cwd,
-        use_new_terminal: !single,
-        allow_concurrent_runs: !single,
-        reveal: RevealStrategy::Always,
-        ..SpawnInTerminal::default()
-    };
-    let spawn = panel.update(cx, |panel, cx| panel.spawn_task(&task, window, cx));
-    cx.spawn(async move |_| spawn.await.log_err()).detach();
 }
 
 /// A terminal that runs Claude Code.

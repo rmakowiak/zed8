@@ -477,8 +477,12 @@ pub fn open_review_view(
 ) {
     panel.update(cx, |panel, cx| match view {
         ReviewView::Findings => panel.request_open(crate::OpenReview::Findings, window, cx),
-        ReviewView::AcceptanceTest => panel.open_results_tab(window, cx),
-        ReviewView::GuideChapter(chapter) => panel.open_chapter(chapter, window, cx),
+        ReviewView::AcceptanceTest => {
+            panel.request_open(crate::OpenReview::AcceptanceTest, window, cx)
+        }
+        ReviewView::GuideChapter(chapter) => {
+            panel.request_open(crate::OpenReview::GuideChapter(chapter), window, cx)
+        }
         ReviewView::Draft => panel.open_draft_tab(window, cx),
     });
 }

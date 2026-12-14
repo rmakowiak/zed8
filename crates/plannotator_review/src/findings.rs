@@ -179,25 +179,6 @@ pub fn approval(message: &str) -> String {
     format!("{ZED8_DRAFT_NOTE}\n\n{message}")
 }
 
-/// The message for an Approve with no findings tab open: every finding as
-/// the session has it, in the shape that the tab sends.
-pub fn untouched_message(annotations: &[ExternalAnnotation], changed_files: &[String], worktree: &str) -> String {
-    let (diffs, general) = split(annotations, changed_files);
-    let inline: Vec<ExportedReviewComment> = diffs
-        .iter()
-        .flat_map(|diff| {
-            diff.notes.iter().map(|note| ExportedReviewComment {
-                file_path: diff.file.clone(),
-                line_start: note.line_start,
-                line_end: note.line_end,
-                text: note.text.clone(),
-            })
-        })
-        .collect();
-    let general: Vec<String> = general.iter().map(|annotation| general_note(annotation).text).collect();
-    message(&inline, &general, worktree)
-}
-
 /// The findings that `agent-review` saved in `findings-merged.json`, as the
 /// annotations of a gate 2 session, so the card shows them after the session.
 pub fn saved_findings(json: &str) -> anyhow::Result<Vec<ExternalAnnotation>> {
@@ -369,21 +350,6 @@ mod tests {
         assert!(diffs[0].notes[0].text.contains("```suggestion\nbreak;\n```"));
         assert_eq!(general.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), vec!["2", "3", "4"]);
         assert_eq!(general_note(&general[1]).text, "Not on a diff line: owners");
-    }
-
-    #[test]
-    fn an_approve_without_the_tab_sends_every_finding() {
-        let annotations = vec![
-            annotation(r#"{"id":"1","scope":"line","filePath":"a.ts","lineStart":4,"lineEnd":5,"text":"Loop"}"#),
-            annotation(r#"{"id":"2","scope":"general","text":"Review body: Good."}"#),
-            annotation(r#"{"id":"3","scope":"file","filePath":"b.ts","text":"Owners"}"#),
-        ];
-        let message = untouched_message(&annotations, &["a.ts".into(), "b.ts".into()], "/worktree");
-        assert!(message.contains("a.ts"));
-        assert!(message.contains("Loop"));
-        assert!(message.contains("## General\n\nReview body: Good.\n\nb.ts: Owners"));
-        assert!(approval(&message).starts_with(ZED8_DRAFT_NOTE));
-        assert!(approval(&message).ends_with(&message));
     }
 
     #[test]
