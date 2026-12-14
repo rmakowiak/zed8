@@ -102,6 +102,16 @@ impl FixtureReview {
         crate::paths::override_data_root(self.data_root.clone())
     }
 
+    /// Keeps `thread` as the thread of `action` in this worktree, as starting
+    /// the action does.
+    pub fn set_action_thread(&self, action: crate::actions::ReviewAction, thread: &str) -> Result<()> {
+        let _data = self.use_data();
+        let dir = crate::paths::actions_dir();
+        let mut store = crate::actions::load_store(&dir, &self.worktree);
+        store.threads.insert(action.key().to_string(), thread.to_string());
+        crate::actions::save_store(&dir, &self.worktree, &store)
+    }
+
     /// A fake GitHub that knows this PR and its diff.
     pub fn github(&self) -> FakeGitHub {
         let patch =

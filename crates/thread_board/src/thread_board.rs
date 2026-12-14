@@ -7,9 +7,13 @@
 //! panel reports Plannotator gates with [`set_gates`].
 
 mod board_ui;
+mod review_row;
 mod transcript;
 
 pub use board_ui::{BoardGroup, BoardThread, decorate_row, footer, heading_badges};
+pub use review_row::{
+    ReviewRow, ReviewRows, ReviewStep, StepState, ThreadKind, review_row, set_review_rows,
+};
 
 use agent_ui::{AgentPanel, TerminalId};
 use chrono::{DateTime, Duration as ChronoDuration, Local, NaiveDate, Utc};
@@ -157,6 +161,13 @@ impl ThreadBoard {
     pub fn global(cx: &App) -> Option<Entity<Self>> {
         cx.try_global::<GlobalThreadBoard>()
             .map(|global| global.0.clone())
+    }
+
+    /// The Plannotator gate that waits on you in this thread.
+    pub fn gate(&self, terminal_id: TerminalId) -> Option<&SharedString> {
+        self.gates
+            .values()
+            .find_map(|gates| gates.get(&terminal_id))
     }
 
     pub fn snapshot(&self, terminal_id: TerminalId) -> Option<&ThreadSnapshot> {

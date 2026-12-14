@@ -4027,8 +4027,21 @@ fn run_review_cycle_sidebar_case(
         Ok(())
     })?;
     settle(cx);
+    // The Review panel tells the sidebar the row of the agent review thread.
+    fixture.set_action_thread(
+        plannotator_review::ReviewAction::AgentReview,
+        "6f1c1f0e-0000-4000-8000-000000000001",
+    )?;
 
     let window = open_sidebar_test_window(vec![project], app_state, cx)?;
+    window.update(cx, |multi_workspace, window, cx| {
+        multi_workspace
+            .workspace()
+            .clone()
+            .update(cx, |workspace, cx| {
+                plannotator_review::test_support::add_review_panel(workspace, window, cx);
+            });
+    })?;
     settle(cx);
     let name = "review_cycle_sidebar";
     let result = run_visual_test_with_baseline(
