@@ -261,6 +261,17 @@ pub fn load_state(github: &dyn crate::github::GitHub, roots: Vec<PathBuf>, previ
             requirements,
         })
     });
+    if let (Some(dir), Some(saved), Some(round)) =
+        (&review_dir, &agent_saved, rounds.last_mut().filter(|round| round.is_open()))
+    {
+        let items: Vec<review_round::Item> =
+            saved.findings.iter().chain(saved.below_floor.iter().flatten()).map(crate::findings::draft_item).collect();
+        let before = round.clone();
+        review_round::sync_findings(round, &items);
+        if *round != before {
+            review_send::save_round(dir, round).log_err();
+        }
+    }
     let review_rows = ReviewAction::ALL
         .into_iter()
         .filter_map(|action| {
@@ -319,7 +330,7 @@ pub fn load_state(github: &dyn crate::github::GitHub, roots: Vec<PathBuf>, previ
 /// Keeps the manual items of the open round equal to the flagged cases that
 /// no sent round took yet. Such a case starts the next round when no round
 /// is open.
-fn sync_manual_items(
+pub(crate) fn sync_manual_items(
     dir: &std::path::Path,
     pr: &PullRequest,
     rounds: &mut Vec<Round>,

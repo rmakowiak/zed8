@@ -288,16 +288,28 @@ Notes (rc/t11):
 
 **Blocked by:** 10
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Each section shows how many of its items are ticked.
-- [ ] A line above the sections shows the round and the count: "Your review · round 1 · 6 of 8 in draft".
-- [ ] Failed acceptance cases are ticked by default.
-- [ ] An item with your text shows "Edited".
-- [ ] A new run of a review updates the source text and keeps your text.
-- [ ] GPUI tests tick and untick items and test the counts.
-- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [x] Each section shows how many of its items are ticked.
+- [x] A line above the sections shows the round and the count: "Your review · round 1 · 6 of 8 in draft".
+- [x] Failed acceptance cases are ticked by default.
+- [x] An item with your text shows "Edited".
+- [x] A new run of a review updates the source text and keeps your text.
+- [x] GPUI tests tick and untick items and test the counts.
+- [x] The visual baselines changed only for the views this ticket changes, on purpose.
 - [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+Notes (rc/t12):
+
+- The draft store stays the round file (`rounds/round-N.json`): each item has its source, its tick (`include`), and the source text apart from your text (`original` holds the source text once you edit; your text wins). Unticking now keeps the item and your text (`Round::set_ticked`), so a new tick brings your text back. `Round::remove` is gone: the Findings tab untick also only unticks.
+- A new run: `review_round::sync_findings` updates the source text, lines and severity of the agent items of the open round on each load and keeps your text; `sync_manual` already did this for cases, and now also keeps an edited case that you untick.
+- Failed cases are ticked by default: `load_results` treats a case with no `include` as ticked when its status is `fail`. A tick on a case in the dock writes `include` into `results.json`, as the Acceptance test tab does, so both agree.
+- Seam 1: `review_state::draft_sections(state)` gives the line ("Your review · round 1"), the count ("5 of 8 in draft" for the fixture; the board's "6 of 8" has one finding ticked) and the four sections. Findings are High and Critical, plus any agent item the draft holds. Acceptance cases are the failed cases, plus any ticked case and your own cases, minus posted or already sent ones. Your comments are the `you:` items. Below the floor lists Medium and Low (from `findings-below-floor.json`, now loaded) with no tick, collapsed by default. Only the first three count in "N of M in draft".
+- Seam 2: `panel/draft_sections.rs` tests open the dock on PR 47233 and click the ticks: a finding (count, section meta, round file), a failed case (count, `results.json`, round file), an edited case unticked and ticked again (your text stays), and the Below the floor and Findings section headers.
+- The finding title is the first sentence of the agent's text (the findings have no title field), so it reads "setMcpAccess(true) reads GET /rest/mcp/api-key on every call" where the board has "MCP off and on stores the redacted API key".
+- Left for other tickets: "+ Add" (16), the footer and band (17, 18). The old round line now shows only for a round that is not a plain first draft (sent, pending, failed), until ticket 18. The pencil shows on items that are in the store and opens the Draft tab until tickets 14 and 15 add item tabs; a click on the row does nothing yet.
+- Visual: only `review_cycle_dock` changed (baseline updated on purpose). `review_cycle_findings` and `review_cycle_open_agent_review` fail against baselines that rc/t09 rewrote at 23:15 in the shared baseline folder: this branch does not have ticket 09, and its Findings tab is unchanged. The other cases pass. Screenshot: `fixtures/built/t12-dock.png`. Rc/t11 also changes the dock: the merge must re-render `review_cycle_dock` after both.
+- Not done: the "Built" board on the claude.ai canvas (this run has no write access to the canvas).
 
 ### 13: Acceptance test tab redesign
 

@@ -127,11 +127,41 @@ impl ManualTestResults {
     }
 }
 
+/// Reads `results.json`. A failed case with no `include` is ticked: it goes
+/// into the review draft until you untick it.
 pub fn load_results(path: &Path) -> Option<ManualTestResults> {
     let bytes = std::fs::read(path).ok()?;
-    serde_json::from_slice(&bytes)
+    let parse = || -> serde_json::Result<ManualTestResults> {
+        let mut value: serde_json::Value = serde_json::from_slice(&bytes)?;
+        if let Some(cases) = value.get_mut("cases").and_then(|cases| cases.as_array_mut()) {
+            for case in cases.iter_mut().filter_map(|case| case.as_object_mut()) {
+                if !case.contains_key("include") {
+                    let failed = case.get("status").and_then(|status| status.as_str()) == Some("fail");
+                    case.insert("include".to_string(), serde_json::Value::Bool(failed));
+                }
+            }
+        }
+        serde_json::from_value(value)
+    };
+    parse()
         .map_err(|error| log::warn!("plannotator: cannot read {}: {error}", path.display()))
         .ok()
+}
+
+/// Ticks or unticks one case for the review draft, and keeps every other field.
+pub fn write_include(path: &Path, id: &str, include: bool) -> anyhow::Result<()> {
+    let mut value: serde_json::Value = serde_json::from_slice(&std::fs::read(path)?)?;
+    let cases = value
+        .get_mut("cases")
+        .and_then(|cases| cases.as_array_mut())
+        .ok_or_else(|| anyhow::anyhow!("no cases in {}", path.display()))?;
+    let case = cases
+        .iter_mut()
+        .find(|case| case.get("id").and_then(|case_id| case_id.as_str()) == Some(id))
+        .ok_or_else(|| anyhow::anyhow!("no case {id} in {}", path.display()))?;
+    case["include"] = serde_json::Value::Bool(include);
+    std::fs::write(path, serde_json::to_vec_pretty(&value)?)?;
+    Ok(())
 }
 
 /// Sets `postedAt` of the posted cases, keeping every other field.
@@ -1683,6 +1713,23 @@ mod tests {
         assert_eq!(results.counts(), (1, 1, 0));
         let raw = std::fs::read_to_string(&path).unwrap();
         assert!(raw.contains("\"extra\": \"kept\""));
+    }
+
+    #[test]
+    fn a_failed_case_is_ticked_until_you_untick_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("results.json");
+        std::fs::write(
+            &path,
+            r#"{"cases":[{"id":"AT1","status":"fail"},{"id":"AT2","status":"pass"},{"id":"AT3","status":"blocked"},{"id":"AT4","status":"fail","include":false}]}"#,
+        )
+        .unwrap();
+        let ticked = |results: &ManualTestResults| -> Vec<bool> { results.cases.iter().map(|case| case.include).collect() };
+        assert_eq!(ticked(&load_results(&path).unwrap()), [true, false, false, false]);
+
+        write_include(&path, "AT1", false).unwrap();
+        write_include(&path, "AT2", true).unwrap();
+        assert_eq!(ticked(&load_results(&path).unwrap()), [false, true, false, false]);
     }
 
     #[test]

@@ -30,6 +30,8 @@ pub(crate) struct DraftUi {
     pub decision_menu: PopoverMenuHandle<ContextMenu>,
     /// Draft events of every chapter and findings tab, by tab.
     pub tab_subscriptions: HashMap<EntityId, Subscription>,
+    /// Sections of the draft list that you opened or closed.
+    pub section_open: HashMap<crate::review_state::DraftSectionKind, bool>,
 }
 
 fn local_time(rfc3339: &str) -> String {
@@ -72,7 +74,7 @@ impl ReviewPanel {
     }
 
     /// Changes the open round, or starts the next one, and saves it.
-    fn edit_draft(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Round)) -> bool {
+    pub(crate) fn edit_draft(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Round)) -> bool {
         let (Some(pr), Some(dir)) = (self.state.pr.clone(), self.state.review_dir.clone()) else {
             self.toast("The review draft needs a PR.", cx);
             return false;
@@ -125,7 +127,7 @@ impl ReviewPanel {
                 }
             }
             DraftChange::Remove(key) => {
-                self.edit_draft(cx, |round| round.remove(key));
+                self.edit_draft(cx, |round| round.set_ticked(key, false));
             }
         }
     }
