@@ -264,14 +264,23 @@ Notes (rc/t10):
 
 **Blocked by:** 10
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] A PR with no review shows Start review in the dock.
-- [ ] Start review starts three threads, and their rows show in the sidebar.
-- [ ] Start review in the Work tab still works as today.
-- [ ] Both entry points call the same action.
-- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [x] A PR with no review shows Start review in the dock.
+- [x] Start review starts three threads, and their rows show in the sidebar.
+- [x] Start review in the Work tab still works as today.
+- [x] Both entry points call the same action.
+- [x] The visual baselines changed only for the views this ticket changes, on purpose.
 - [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+Notes (rc/t11):
+
+- Seam 1: `review_state::shows_start_review(state)` is true when the worktree is open, it has a PR, no review thread is recorded, no review left a result (no sidebar row) and the PR has no round. A review thread that started and wrote no progress yet now gets a row (`review_state::started_row`): its kind, Running, "Running: <first step>", so the three rows show in the sidebar as soon as the threads start. `FixtureReview::without_reviews()` gives PR 47233 before any review (only `pr.json` and `diff.patch` stay, no guides).
+- Seam 2 (`panel::start_review_tests`): a click on Start review in the dock starts "Acceptance test", "Guided review" and "Agent review" in the worktree, hides the button, and the sidebar store has the three running rows; `open_review(RunAll)` (the Work tab path) starts the same three threads with the same commands; a reviewed PR shows no button. `FakeAgentThreads` now returns thread keys that are terminal ids, so their rows reach the sidebar store.
+- One action: the dock button calls `request_open(OpenReview::RunAll)`, the same target the Work tab sends through `open_review`. `RunAll` calls `ReviewPanel::start_review`. The Work tab code did not change.
+- While Start review shows, the dock has only the header and the empty state (no round line, no composer), as on the board.
+- Visual: new case `review_cycle_dock_start` (its own copy of the fixture without reviews), baseline added on purpose; the other eleven cases pass (sidebar cases 787 pixels off, under the threshold, as before). Screenshot: `fixtures/built/t11-dock-start.png`. Follows `ReviewDockStart` (magnifier icon, title, text, "Start review" with the play icon, 24.5 px button). Differences left: the button is Zed's `Tinted(Accent)` style, as the other primary buttons of the review views; the fixture worktree HEAD is not the PR head, so the header shows the existing "Local HEAD is not the PR head" warning, which the board does not have; the `EmptyDock` variant (dot, "Not started" band) is tickets 18 and 22.
+- Not done: the "Built" board on the claude.ai canvas (this run has no write access to the canvas).
 
 ### 12: The draft store and the dock sections
 
