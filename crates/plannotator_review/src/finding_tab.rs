@@ -15,7 +15,7 @@ use gpui::{
 };
 use language::LanguageRegistry;
 use std::{ops::RangeInclusive, path::PathBuf, sync::Arc};
-use ui::{Tooltip, prelude::*};
+use ui::{ContextMenu, Indicator, PopoverMenu, Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::{Item, Workspace, item::ItemEvent};
 
@@ -57,6 +57,11 @@ pub struct FindingTab {
     workspace: WeakEntity<Workspace>,
     /// The worktree of the PR, where "Open diff" opens the file.
     root: Option<PathBuf>,
+    /// The review folder with the PR diff, for a comment of yours that
+    /// moves to another file.
+    review_dir: Option<PathBuf>,
+    /// The files of the PR that a comment of yours can go on.
+    files: Vec<String>,
     file: Option<DiffFile>,
     title: Entity<Editor>,
     body: Entity<Editor>,
@@ -77,17 +82,21 @@ impl FindingTab {
         panel: WeakEntity<ReviewPanel>,
         workspace: WeakEntity<Workspace>,
         root: Option<PathBuf>,
+        review_dir: Option<PathBuf>,
+        files: Vec<String>,
         languages: Option<Arc<LanguageRegistry>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let title = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
+            editor.set_placeholder_text("Title", window, cx);
             editor.set_text(edit.title.clone(), window, cx);
             editor
         });
         let body = cx.new(|cx| {
             let mut editor = Editor::auto_height(10, 40, window, cx);
+            editor.set_placeholder_text("Write in Markdown", window, cx);
             editor.set_text(edit.body.clone(), window, cx);
             editor
         });
@@ -121,6 +130,8 @@ impl FindingTab {
             panel,
             workspace,
             root,
+            review_dir,
+            files,
             file,
             title,
             body,
@@ -142,6 +153,11 @@ impl FindingTab {
     }
 
     #[cfg(test)]
+    pub(crate) fn title_editor(&self) -> Entity<Editor> {
+        self.title.clone()
+    }
+
+    #[cfg(test)]
     pub(crate) fn edit(&self) -> &FindingEdit {
         &self.edit
     }
@@ -152,7 +168,12 @@ impl FindingTab {
         if edit == self.edit {
             return;
         }
-        if !edit.edited {
+        if edit.tab_title() != self.edit.tab_title() {
+            cx.emit(ItemEvent::UpdateTab);
+        }
+        // Only this tab writes a comment of yours: its editors are newer
+        // than the store, which trims the title.
+        if !edit.edited && !edit.own {
             for (editor, text) in [(&self.title, &edit.title), (&self.body, &edit.body)] {
                 if editor.read(cx).text(cx) == *text {
                     continue;
@@ -206,6 +227,40 @@ impl FindingTab {
                 .log_err();
         });
         cx.notify();
+    }
+
+    /// Puts a comment of yours on another file of the PR, with no lines yet.
+    fn set_file(&mut self, path: String, cx: &mut Context<Self>) {
+        if self.edit.path.as_deref() == Some(path.as_str()) {
+            return;
+        }
+        self.file = self
+            .review_dir
+            .as_deref()
+            .and_then(|dir| crate::guide_diff::load_diff_file(dir, self.root.as_deref(), &path));
+        self.opened.clear();
+        self.last_lines = None;
+        self.edit.path = Some(path.clone());
+        self.edit.lines = None;
+        let key = self.edit.key.clone();
+        let panel = self.panel.clone();
+        cx.defer(move |cx| {
+            panel
+                .update(cx, |panel, cx| panel.set_comment_path(&key, Some(path), cx))
+                .log_err();
+        });
+        cx.notify();
+    }
+
+    fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let key = self.edit.key.clone();
+        let panel = self.panel.clone();
+        // The panel closes this tab.
+        window.defer(cx, move |window, cx| {
+            panel
+                .update(cx, |panel, cx| panel.delete_your_item(&key, window, cx))
+                .log_err();
+        });
     }
 
     fn reset_text(&mut self, cx: &mut Context<Self>) {
@@ -268,7 +323,7 @@ impl FindingTab {
             .map(|(first, last)| Mark {
                 lines: first..=last,
                 kind: LineMark::Finding,
-                tag: Some("This finding".into()),
+                tag: Some(if self.edit.own { "Your comment" } else { "This finding" }.into()),
             })
             .into_iter()
             .collect();
@@ -329,6 +384,28 @@ impl FindingTab {
             Some("Medium") => Color::Warning,
             _ => Color::Muted,
         };
+        if self.edit.own {
+            return h_flex()
+                .flex_none()
+                .gap_1p5()
+                .px_3p5()
+                .pt_2p5()
+                .child(Self::render_chip("Your comment", Color::Info, cx))
+                .child(
+                    div()
+                        .debug_selector(|| "finding-placement".into())
+                        .child(Self::render_chip(self.edit.placement(), Color::Muted, cx)),
+                )
+                .child(div().flex_1())
+                .child(
+                    div().debug_selector(|| "comment-delete".into()).child(
+                        Button::new("comment-delete", "Delete")
+                            .label_size(LabelSize::Small)
+                            .color(Color::Muted)
+                            .on_click(cx.listener(|this, _, window, cx| this.delete(window, cx))),
+                    ),
+                );
+        }
         h_flex()
             .flex_none()
             .gap_1p5()
@@ -373,7 +450,87 @@ impl FindingTab {
             .children(note.map(|note| Label::new(note).size(LabelSize::Small).color(Color::Info)))
     }
 
-    fn render_lines(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The PR files that a comment of yours can go on.
+    fn render_file_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let tab = cx.entity().downgrade();
+        let files = self.files.clone();
+        let current = self.edit.path.clone();
+        PopoverMenu::new("comment-file-menu")
+            .menu(move |window, cx| {
+                let (tab, files, current) = (tab.clone(), files.clone(), current.clone());
+                Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
+                    if files.is_empty() {
+                        return menu.header("The review folder has no diff of the PR");
+                    }
+                    for file in files {
+                        let tab = tab.clone();
+                        let checked = current.as_deref() == Some(file.as_str());
+                        menu = menu.toggleable_entry(
+                            file.clone(),
+                            checked,
+                            IconPosition::Start,
+                            None,
+                            move |_, cx| {
+                                let file = file.clone();
+                                tab.update(cx, |tab, cx| tab.set_file(file, cx)).log_err();
+                            },
+                        );
+                    }
+                    menu
+                }))
+            })
+            .anchor(gpui::Anchor::TopRight)
+            .trigger(
+                Button::new(
+                    "comment-file",
+                    if self.edit.path.is_some() { "Other file" } else { "Pick a file" },
+                )
+                .label_size(LabelSize::Small)
+                .color(Color::Muted)
+                .end_icon(Icon::new(IconName::ChevronDown).size(IconSize::XSmall).color(Color::Muted)),
+            )
+    }
+
+    /// A comment of yours with no file: a dashed box says where it goes.
+    fn render_no_lines(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = cx.theme().colors().clone();
+        v_flex()
+            .gap_1()
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .child(div().flex_1().child(Self::render_field_label("Lines", None)))
+                    .child(self.render_file_menu(cx)),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "comment-no-lines".into())
+                    .w_full()
+                    .px_2()
+                    .py_1p5()
+                    .rounded_sm()
+                    .border_1()
+                    .border_dashed()
+                    .border_color(colors.border)
+                    .bg(colors.editor_background)
+                    .flex()
+                    .justify_center()
+                    .child(
+                        Label::new(
+                            "No lines: it goes in the review body. Pick a file and drag on its line numbers to comment inline.",
+                        )
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_lines(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.edit.own && self.edit.path.is_none() {
+            return self.render_no_lines(cx);
+        }
+        let own = self.edit.own;
         let file = self.file.as_ref();
         let tab = cx.entity().downgrade();
         let diff = GuideDiff::new("finding-diff", self.rows())
@@ -404,7 +561,7 @@ impl FindingTab {
                 h_flex()
                     .gap_1p5()
                     .child(div().flex_1().child(Self::render_field_label(
-                        "The diff lines it comments on",
+                        if own { "Lines" } else { "The diff lines it comments on" },
                         None,
                     )))
                     .children(self.edit.path.as_deref().map(|path| {
@@ -442,6 +599,7 @@ impl FindingTab {
                                 ),
                         )
                     })
+                    .when(own, |row| row.child(self.render_file_menu(cx)))
                     .when(self.edit.path.is_some(), |row| {
                         row.child(
                             Button::new("finding-open-diff", "Open diff")
@@ -464,6 +622,7 @@ impl FindingTab {
                 .into_any_element(),
             })
             .child(Label::new(hint).size(LabelSize::Small).color(Color::Muted))
+            .into_any_element()
     }
 
     fn render_field(&self, editor: Entity<Editor>, edited: bool, cx: &App) -> Div {
@@ -535,8 +694,13 @@ impl FindingTab {
 impl EventEmitter<ItemEvent> for FindingTab {}
 
 impl Focusable for FindingTab {
-    fn focus_handle(&self, _cx: &App) -> FocusHandle {
-        self.focus_handle.clone()
+    /// A new comment of yours opens with the cursor in its title.
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        if self.edit.waits_for_title() {
+            self.title.focus_handle(cx)
+        } else {
+            self.focus_handle.clone()
+        }
     }
 }
 
@@ -548,7 +712,7 @@ impl Item for FindingTab {
     }
 
     fn tab_content_text(&self, _detail: usize, _cx: &App) -> SharedString {
-        let title = &self.edit.title;
+        let title = &self.edit.tab_title();
         if title.chars().count() > 36 {
             format!("{}…", title.chars().take(35).collect::<String>()).into()
         } else {
@@ -557,7 +721,11 @@ impl Item for FindingTab {
     }
 
     fn tab_tooltip_text(&self, _cx: &App) -> Option<SharedString> {
-        Some(format!("Finding {} · {}", self.edit.number, self.edit.title).into())
+        Some(if self.edit.own {
+            format!("Your comment · {}", self.edit.tab_title()).into()
+        } else {
+            format!("Finding {} · {}", self.edit.number, self.edit.title).into()
+        })
     }
 
     fn to_item_events(event: &ItemEvent, f: &mut dyn FnMut(ItemEvent)) {
@@ -576,6 +744,23 @@ impl Render for FindingTab {
             .bg(colors.editor_background)
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_drag(cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_drag(cx)))
+            .when(self.edit.waits_for_title(), |tab| {
+                tab.child(
+                    h_flex()
+                        .debug_selector(|| "comment-waits-for-title".into())
+                        .flex_none()
+                        .h(px(32.))
+                        .px_2p5()
+                        .gap_2()
+                        .border_b_1()
+                        .border_color(colors.border_variant)
+                        .child(Indicator::dot().color(Color::Warning))
+                        .child(
+                            Label::new("Not in the draft until it has a title")
+                                .color(Color::Warning),
+                        ),
+                )
+            })
             .child(
                 h_flex().flex_1().min_h_0().justify_center().child(
                     v_flex()
@@ -605,7 +790,9 @@ impl Render for FindingTab {
                                         .child(Self::render_field_label("Comment", edited.then_some("· your text")))
                                         .child(self.render_field(self.body.clone(), edited, cx)),
                                 )
-                                .child(self.render_agent_text(cx)),
+                                .when(!self.edit.own, |column| {
+                                    column.child(self.render_agent_text(cx))
+                                }),
                         ),
                 ),
             )
@@ -618,9 +805,11 @@ impl Render for FindingTab {
                     .border_color(colors.border_variant)
                     .bg(colors.status_bar_background)
                     .child(
-                        Label::new(
-                            "Your text saves as you type, and the dock shows it at once. A new run of the agent review keeps it.",
-                        )
+                        Label::new(if self.edit.own {
+                            "Your text saves as you type, and the dock shows it at once."
+                        } else {
+                            "Your text saves as you type, and the dock shows it at once. A new run of the agent review keeps it."
+                        })
                         .size(LabelSize::Small)
                         .color(Color::Muted),
                     ),

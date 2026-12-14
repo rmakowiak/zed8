@@ -399,13 +399,25 @@ Notes (rc/t15):
 
 **Blocked by:** 14, 15
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Each of the four kinds opens in a tab with empty fields.
-- [ ] The item stays out of the draft until it has a title.
-- [ ] The item shows in Your comments, or in Acceptance cases for a case.
-- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [x] Each of the four kinds opens in a tab with empty fields.
+- [x] The item stays out of the draft until it has a title.
+- [x] The item shows in Your comments, or in Acceptance cases for a case.
+- [x] The visual baselines changed only for the views this ticket changes, on purpose.
 - [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+Notes (rc/t16):
+
+- "+ Add" sits on the round line of the dock, after "N of M in draft" (an outlined compact button with a menu: Inline comment, General comment, Acceptance case, Screenshot case). It shows when the draft takes ticks.
+- Comments: `review_round::new_comment` makes `you:new-N` (source You, unticked, empty). `Round::set_comment_text` puts it in the draft with its first title and takes it out when the title is cleared; your untick stays while you type. `Round::set_comment_path` moves it to another file and drops the lines; `Round::delete_comment` removes it. `plan()` never posts a `you:new-` item with no title. An inline comment starts on the first file of `diff.patch` (`guide_diff::changed_files`) with no lines; you drag on the line numbers, as in the finding tab.
+- The comment tab is the finding tab (`FindingEdit::own`): a "Your comment" chip, the placement chip, Delete; the yellow band "Not in the draft until it has a title" while it has no title; Title and Comment placeholders; Lines with a file menu ("Pick a file" / "Other file"), or a dashed box with no file; no agent's text and no Reset. A new item opens with the cursor in its title.
+- Cases: a case of yours is written into `results.json` (`by: you`, id `Y<n>`, `include: false`) as the New case menu of the Acceptance test tab does; the case tab writes the fields of your own case into `results.json` (Why it fails is `error`, step numbers are stripped), so the Acceptance test tab shows the same text. Its first title ticks it, and with no title it is unticked. Before the acceptance test wrote results, "+ Add" makes `acceptance-test/results.json` with only this case (the skill keeps cases `by: you` when it runs). The case tab of your own case shows "Your case", the yellow band while it has no title and Delete instead of Reset.
+- Dock: an item with no title shows as "New comment" / "Y1 · New case" with "Not in the draft until it has a title", no tick, and does not count in "N of M in draft" or the section meta. A click on a `you:new-` row (or its pencil) opens its tab; comments from guide chapters still open the Draft tab.
+- Seam 1 (`review_state` tests): `an_added_comment_shows_in_your_comments_and_waits_for_its_title`, `an_added_inline_comment_goes_inline_once_it_has_lines`, `an_added_case_shows_in_acceptance_cases_and_waits_for_its_title`; unit tests in `review_round` and `guide_diff`.
+- Seam 2 (`panel::draft_sections` tests): + Add opens its menu, each kind opens a tab with empty fields and stays out of the count; typing a title puts the comment in Your comments ("6 of 9 in draft", round file) and clearing it takes it out; Delete closes the tab; an inline comment shows its dragged lines in the dock; a case gets its title and steps in `results.json` and shows in Acceptance cases. The menu entries call `add_draft_item`; the test calls it directly, because a test window draws no frame to give the menu focus.
+- Visual: new case `review_cycle_new_comment` (general comment, its own fixture copy), baseline added; `review_cycle_dock` baseline updated on purpose (the + Add button). The other 14 cases pass. Screenshots: `fixtures/built/t16-dock.png`, `t16-new-comment.png`. Differences from EmptyTabs and ReviewDock left: the line in the dashed box says "Pick a file and drag on its line numbers to comment inline" (the comment tab has a file menu, the board says "Open the diff and select lines"); the window is 1280 px wide, not 1000; the Add button is Zed's outlined compact button.
+- Not done: the "Built" board on the claude.ai canvas (this run has no write access to the canvas).
 
 ### 17: Send the draft
 

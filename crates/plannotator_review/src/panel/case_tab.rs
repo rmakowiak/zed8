@@ -95,7 +95,64 @@ impl ReviewPanel {
         text: String,
         cx: &mut Context<Self>,
     ) {
+        let own = self.state.manual_results.as_ref().is_some_and(|(_, results)| {
+            results
+                .cases
+                .iter()
+                .any(|case| case.id == case_id && case.is_yours())
+        });
+        if own {
+            self.set_your_case_field(case_id, field, text, cx);
+            return;
+        }
         self.edit_case(case_id, cx, |item, _| item.set_case_field(field, text));
+    }
+
+    /// A case of yours keeps its text in `results.json`, as in the
+    /// Acceptance test tab. Its first title ticks it into the draft, and
+    /// with no title it leaves the draft.
+    fn set_your_case_field(
+        &mut self,
+        case_id: &str,
+        field: CaseField,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((path, mut results)) = self.state.manual_results.clone() else {
+            return;
+        };
+        let Some(case) = results
+            .cases
+            .iter_mut()
+            .find(|case| case.id == case_id && case.is_yours())
+        else {
+            return;
+        };
+        let had_title = !case.title.trim().is_empty();
+        let text = text.trim().to_string();
+        match field {
+            CaseField::Title => case.title = text,
+            CaseField::Expected => case.expected = text,
+            CaseField::Observed => case.observed = text,
+            CaseField::Steps => {
+                case.steps = text
+                    .lines()
+                    .map(|step| without_step_number(step).to_string())
+                    .filter(|step| !step.is_empty())
+                    .collect()
+            }
+            CaseField::WhyItFails => case.error = text,
+        }
+        match (had_title, !case.title.is_empty()) {
+            (false, true) => case.include = true,
+            (_, false) => case.include = false,
+            (true, true) => {}
+        }
+        if let Err(error) = crate::manual_test_view::write_your_case(&path, case) {
+            self.toast(format!("Cannot save the case: {error:#}"), cx);
+            return;
+        }
+        self.set_manual_results(path, results, cx);
     }
 
     pub(crate) fn set_case_caption(
@@ -194,6 +251,16 @@ impl ReviewPanel {
         if let Some(error) = error {
             self.toast(format!("Cannot save the screenshot: {error}"), cx);
         }
+    }
+}
+
+/// "2. Open the page" is the step "Open the page": the tab numbers the steps.
+fn without_step_number(step: &str) -> &str {
+    let step = step.trim();
+    let digits = step.chars().take_while(char::is_ascii_digit).count();
+    match step[digits..].strip_prefix('.') {
+        Some(rest) if digits > 0 => rest.trim_start(),
+        _ => step,
     }
 }
 

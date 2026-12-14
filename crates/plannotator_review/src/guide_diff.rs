@@ -101,6 +101,16 @@ pub fn file_from_patch(patch: &str, path: &str) -> Option<DiffFile> {
     Some(file)
 }
 
+/// The files that a unified diff changes, on the new side, in patch order.
+/// A deleted file has no new side and is left out.
+pub fn changed_files(patch: &str) -> Vec<String> {
+    patch
+        .lines()
+        .filter_map(|text| text.strip_prefix("+++ b/"))
+        .map(|path| path.trim_end().to_string())
+        .collect()
+}
+
 impl DiffFile {
     /// The whole file from its text on disk, with the added lines of the patch.
     pub fn with_text(mut self, text: &str) -> Self {
@@ -458,6 +468,19 @@ mod tests {
         assert_eq!(file.added.len(), 480);
         assert_eq!(file.lines[160].trim(), "if (enabled) {");
         assert!(file_from_patch(&patch, "no/such/file.mjs").is_none());
+    }
+
+    #[test]
+    fn the_changed_files_of_a_patch_come_in_patch_order() {
+        let Some(patch) = fixture_patch() else {
+            return;
+        };
+        let files = changed_files(&patch);
+        assert!(files.contains(&HARNESS.to_string()));
+        assert!(files.iter().all(|file| !file.starts_with("b/") && !file.contains("/dev/null")));
+        let mut unique = files.clone();
+        unique.dedup();
+        assert_eq!(unique, files);
     }
 
     #[test]
