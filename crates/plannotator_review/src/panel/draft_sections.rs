@@ -2,6 +2,7 @@
 //! items, each item with a tick for the post.
 
 use super::*;
+use crate::finding_tab::FindingTab;
 use crate::{
     review_round::{Round, RoundState},
     review_state::{self, DraftRow, DraftSection, DraftSectionKind},
@@ -58,6 +59,131 @@ impl ReviewPanel {
             return;
         }
         self.edit_draft(cx, |round| round.set_ticked(key, ticked));
+    }
+
+    /// Makes sure the open round holds the finding `key`, unticked when it
+    /// is new, so your text and lines have a place to go.
+    fn edit_finding(&mut self, key: &str, cx: &mut Context<Self>, change: impl FnOnce(&mut Round)) {
+        let new_item = key
+            .strip_prefix("agent:")
+            .and_then(|id| self.finding_item(id))
+            .map(|mut item| {
+                item.include = false;
+                item
+            });
+        self.edit_draft(cx, |round| {
+            if !round.items.iter().any(|item| item.key == key)
+                && let Some(item) = new_item
+            {
+                round.items.push(item);
+            }
+            change(round);
+        });
+    }
+
+    pub(crate) fn set_finding_text(
+        &mut self,
+        key: &str,
+        title: Option<String>,
+        body: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit_finding(key, cx, |round| {
+            round.edit_item(key, title, body);
+        });
+    }
+
+    pub(crate) fn set_finding_lines(
+        &mut self,
+        key: &str,
+        lines: Option<(u32, u32)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit_finding(key, cx, |round| {
+            round.set_lines(key, lines);
+        });
+    }
+
+    /// Opens the finding `key` in its own tab, or focuses its tab.
+    pub(crate) fn open_finding_tab(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let Some(edit) = review_state::finding_edit(&self.state, key) else {
+            return;
+        };
+        let existing = workspace
+            .read(cx)
+            .items_of_type::<FindingTab>(cx)
+            .find(|tab| tab.read(cx).key() == key);
+        if let Some(tab) = existing {
+            workspace.update(cx, |workspace, cx| {
+                workspace.activate_item(&tab, true, true, window, cx)
+            });
+            return;
+        }
+        let root = self.state.roots.first().cloned();
+        let file = match (self.state.review_dir.as_deref(), edit.path.as_deref()) {
+            (Some(dir), Some(path)) => {
+                crate::guide_diff::load_diff_file(dir, root.as_deref(), path)
+            }
+            _ => None,
+        };
+        let panel = cx.weak_entity();
+        let weak_workspace = self.workspace.clone();
+        workspace.update(cx, |workspace, cx| {
+            let languages = Some(workspace.project().read(cx).languages().clone());
+            let tab = cx.new(|cx| {
+                FindingTab::new(
+                    edit,
+                    file,
+                    panel,
+                    weak_workspace,
+                    root,
+                    languages,
+                    window,
+                    cx,
+                )
+            });
+            workspace.active_pane().update(cx, |pane, cx| {
+                pane.add_item(Box::new(tab), true, true, None, window, cx);
+            });
+        });
+    }
+
+    /// Opens an item of the dock in its own tab. Until acceptance cases and
+    /// your comments have tabs of their own, they open the Draft tab.
+    pub(crate) fn open_draft_item(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if key.starts_with("agent:") {
+            self.open_finding_tab(key, window, cx);
+        } else {
+            self.open_draft_tab(window, cx);
+        }
+    }
+
+    /// Gives each open finding tab the finding as the draft holds it now.
+    pub(crate) fn refresh_finding_tabs(&self, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let tabs: Vec<Entity<FindingTab>> =
+            workspace.read(cx).items_of_type::<FindingTab>(cx).collect();
+        for tab in tabs {
+            let key = tab.read(cx).key().to_string();
+            if let Some(edit) = review_state::finding_edit(&self.state, &key) {
+                tab.update(cx, |tab, cx| tab.set_edit(edit, cx));
+            }
+        }
     }
 
     fn finding_item(&self, finding_id: &str) -> Option<crate::review_round::Item> {
@@ -209,7 +335,12 @@ impl ReviewPanel {
             .pr_1()
             .pl(rems(1.25))
             .rounded_sm()
+            .cursor_pointer()
             .hover(|style| style.bg(colors.ghost_element_hover))
+            .on_click(cx.listener({
+                let key = key.clone();
+                move |this, _, window, cx| this.open_draft_item(&key, window, cx)
+            }))
             .child(tick.unwrap_or_else(|| div().flex_none().w(Checkbox::container_size())))
             .child(
                 v_flex()
@@ -235,8 +366,11 @@ impl ReviewPanel {
                 IconButton::new(SharedString::from(format!("draft-edit-{key}")), IconName::Pencil)
                     .icon_size(IconSize::XSmall)
                     .icon_color(Color::Muted)
-                    .tooltip(Tooltip::text("Edit in the draft tab"))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_draft_tab(window, cx))),
+                    .tooltip(Tooltip::text("Edit in its own tab"))
+                    .on_click(cx.listener({
+                        let key = key.clone();
+                        move |this, _, window, cx| this.open_draft_item(&key, window, cx)
+                    })),
                 )
             })
             .into_any_element()
@@ -396,6 +530,194 @@ mod tests {
         let round = saved_round(&dock);
         let item = round.items.iter().find(|item| item.key == "manual:AT5").unwrap();
         assert_eq!(item.body, "My words");
+    }
+
+    fn finding_tabs(dock: &Dock, cx: &mut VisualTestContext) -> Vec<Entity<FindingTab>> {
+        let workspace = dock
+            .panel
+            .read_with(cx, |panel, _| panel.workspace.upgrade())
+            .unwrap();
+        workspace.read_with(cx, |workspace, cx| {
+            workspace.items_of_type::<FindingTab>(cx).collect()
+        })
+    }
+
+    fn finding_row(
+        dock: &Dock,
+        key: &str,
+        cx: &mut VisualTestContext,
+    ) -> crate::review_state::DraftRow {
+        draft(dock, cx)
+            .sections
+            .into_iter()
+            .flat_map(|section| section.rows)
+            .find(|row| row.key == key)
+            .unwrap()
+    }
+
+    fn center(selector: &'static str, cx: &mut VisualTestContext) -> gpui::Point<gpui::Pixels> {
+        cx.debug_bounds(selector)
+            .unwrap_or_else(|| panic!("the window shows no {selector}"))
+            .center()
+    }
+
+    #[gpui::test]
+    async fn a_finding_opens_in_its_own_tab_with_its_lines_inside_fold_rows(
+        cx: &mut TestAppContext,
+    ) {
+        let Some((dock, cx)) = open_dock(cx).await else {
+            return;
+        };
+        click("draft-row-agent:br-01", cx);
+        let tabs = finding_tabs(&dock, cx);
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(
+            tabs[0].read_with(cx, |tab, _| tab.key().to_string()),
+            "agent:br-01"
+        );
+        for shown in [
+            "finding-diff-fold-1",
+            "finding-diff-line-156",
+            "finding-diff-gutter-161",
+            "finding-diff-line-165",
+            "finding-diff-fold-166",
+        ] {
+            assert!(cx.debug_bounds(shown).is_some(), "the tab shows {shown}");
+        }
+        assert!(
+            cx.debug_bounds("finding-diff-line-155").is_none(),
+            "line 155 is folded"
+        );
+        assert_eq!(
+            tabs[0].read_with(cx, |tab, _| tab.edit().placement()),
+            "Goes inline on harness.mjs:161–164"
+        );
+
+        click("draft-row-agent:br-01", cx);
+        assert_eq!(
+            finding_tabs(&dock, cx).len(),
+            1,
+            "opening it again focuses its tab"
+        );
+        click("finding-diff-fold-166", cx);
+        assert!(
+            cx.debug_bounds("finding-diff-line-200").is_some(),
+            "a click on a fold row opens its lines"
+        );
+    }
+
+    #[gpui::test]
+    async fn dragging_the_bar_changes_the_lines_in_the_dock(cx: &mut TestAppContext) {
+        let Some((dock, cx)) = open_dock(cx).await else {
+            return;
+        };
+        click("draft-row-agent:br-01", cx);
+        let from = center("finding-diff-gutter-164", cx);
+        cx.simulate_mouse_down(from, gpui::MouseButton::Left, Modifiers::none());
+        // The context below the bar grows as the bar moves down.
+        let next = center("finding-diff-gutter-165", cx);
+        cx.simulate_mouse_move(next, gpui::MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        let to = center("finding-diff-gutter-166", cx);
+        cx.simulate_mouse_move(to, gpui::MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(to, gpui::MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+
+        assert_eq!(
+            finding_row(&dock, "agent:br-01", cx).detail,
+            "harness.mjs:161–166"
+        );
+        let round = saved_round(&dock);
+        let item = round
+            .items
+            .iter()
+            .find(|item| item.key == "agent:br-01")
+            .expect("the finding is in the draft");
+        assert_eq!(
+            (item.line, item.line_end, item.include),
+            (Some(161), Some(166), false)
+        );
+        assert!(
+            cx.debug_bounds("finding-diff-line-167").is_some(),
+            "the context follows the new lines"
+        );
+    }
+
+    #[gpui::test]
+    async fn removing_the_lines_moves_the_finding_to_the_review_body(cx: &mut TestAppContext) {
+        let Some((dock, cx)) = open_dock(cx).await else {
+            return;
+        };
+        click("draft-row-agent:br-01", cx);
+        click("finding-remove-lines", cx);
+        assert_eq!(finding_row(&dock, "agent:br-01", cx).detail, "Review body");
+        let tab = finding_tabs(&dock, cx).remove(0);
+        assert_eq!(
+            tab.read_with(cx, |tab, _| tab.edit().placement()),
+            "Goes in the review body"
+        );
+        click("draft-tick-agent:br-01", cx);
+        let round = saved_round(&dock);
+        let item = round
+            .items
+            .iter()
+            .find(|item| item.key == "agent:br-01")
+            .unwrap();
+        assert_eq!((item.line, item.include), (None, true));
+        let plan = crate::review_round::plan(
+            &round,
+            &crate::review_round::PlanContext {
+                commentable: &crate::review_round::commentable_lines(""),
+                sha_on_github: true,
+                pending: false,
+            },
+        );
+        assert!(plan.review.comments.is_empty());
+        assert_eq!(plan.moved_to_body, ["agent:br-01"]);
+    }
+
+    #[gpui::test]
+    async fn your_comment_shows_in_the_dock_and_reset_brings_back_the_agents_text(
+        cx: &mut TestAppContext,
+    ) {
+        let Some((dock, cx)) = open_dock(cx).await else {
+            return;
+        };
+        click("draft-row-agent:br-01", cx);
+        let tab = finding_tabs(&dock, cx).remove(0);
+        let comment = tab.read_with(cx, |tab, _| tab.comment_editor());
+        comment.update_in(cx, |editor, window, cx| {
+            editor.select_all(&editor::actions::SelectAll, window, cx);
+            editor.insert("Fetch the key only when the instance has none.", window, cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            finding_row(&dock, "agent:br-01", cx).edited,
+            "the dock shows Edited at once"
+        );
+        let round = saved_round(&dock);
+        let item = round
+            .items
+            .iter()
+            .find(|item| item.key == "agent:br-01")
+            .unwrap();
+        assert_eq!(item.body, "Fetch the key only when the instance has none.");
+        assert_eq!(
+            tab.read_with(cx, |tab, _| tab.edit().words_line()),
+            "156 words, yours has 9"
+        );
+
+        click("finding-reset", cx);
+        assert!(!finding_row(&dock, "agent:br-01", cx).edited);
+        let text = comment.read_with(cx, |editor, cx| editor.text(cx));
+        assert!(text.starts_with("`setMcpAccess(true)` reads"), "{text}");
+        let round = saved_round(&dock);
+        let item = round
+            .items
+            .iter()
+            .find(|item| item.key == "agent:br-01")
+            .unwrap();
+        assert!(!item.edited && item.body.starts_with("`setMcpAccess(true)` reads"));
     }
 
     #[gpui::test]

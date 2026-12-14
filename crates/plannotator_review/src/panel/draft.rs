@@ -151,6 +151,7 @@ impl ReviewPanel {
             view.update(cx, |view, cx| view.set_rounds(rounds.clone(), cx));
         }
         self.refresh_results_tab(cx);
+        self.refresh_finding_tabs(cx);
     }
 
     /// Follows the draft events of every chapter and findings tab.

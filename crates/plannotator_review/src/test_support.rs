@@ -488,6 +488,8 @@ pub enum ReviewView {
     GuideChapter(usize),
     /// The review draft tab, where the items are edited today.
     Draft,
+    /// An item of the draft in its own tab, by its key, such as `agent:br-01`.
+    Item(&'static str),
 }
 
 /// Opens `view` from the Review panel, as its buttons do.
@@ -506,6 +508,7 @@ pub fn open_review_view(
             panel.request_open(crate::OpenReview::GuideChapter(chapter), window, cx)
         }
         ReviewView::Draft => panel.open_draft_tab(window, cx),
+        ReviewView::Item(key) => panel.open_draft_item(key, window, cx),
     });
 }
 

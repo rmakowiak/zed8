@@ -3754,6 +3754,7 @@ const REVIEW_CYCLE_CASES: &[&str] = &[
     "review_cycle_acceptance_test",
     "review_cycle_guide_chapter",
     "review_cycle_draft",
+    "review_cycle_finding_tab",
     "review_cycle_spec",
     "review_cycle_sidebar",
     "review_cycle_sidebar_filter_empty",
@@ -4191,6 +4192,7 @@ fn run_review_cycle_workspace_cases(
         ("review_cycle_acceptance_test", ReviewView::AcceptanceTest),
         ("review_cycle_guide_chapter", ReviewView::GuideChapter(0)),
         ("review_cycle_draft", ReviewView::Draft),
+        ("review_cycle_finding_tab", ReviewView::Item("agent:br-01")),
     ];
     for (name, view) in tabs {
         if !selector.selected(name) {
