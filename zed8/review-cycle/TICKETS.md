@@ -343,10 +343,20 @@ Notes (rc/t01):
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** in progress
 
-- [ ] Commenting, Send feedback and Approve work as today.
-- [ ] Hovering a line shows "+", and a comment shows under its line with a blue bar.
-- [ ] The spec shows only in its tab, not in the dock and not as a sidebar step.
-- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [x] Commenting, Send feedback and Approve work as today.
+- [x] Hovering a line shows "+", and a comment shows under its line with a blue bar.
+- [x] The spec shows only in its tab, not in the dock and not as a sidebar step.
+- [x] The visual baselines changed only for the views this ticket changes, on purpose.
 - [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+Notes (rc/t23):
+
+- Only the canvas criterion is open: this run has no write access to the claude.ai canvas. The screenshot is `fixtures/built/t23-spec.png`.
+- The tab is "Spec · <file>". A 32 px status bar holds the state dot and "Waits on you" (or Approved, Sent), "Spec review · N comments" (and the answered questions), the round and the changed count when there are any, a "Linear document" link when the spec has a `linear.app` link, then Send feedback (outlined) and Approve (`Tinted(Accent)`, the main button). A 28 px footer has the two hints. The old header row and the `ReviewControls` bar are gone from the tab.
+- Line numbers are 44 px, right-aligned, in `editor_line_number`. A row with a comment gets a 3 px `text_accent` bar and the comment card under it ("Your comment", "line N", Delete). A changed block from the last round gets the same bar in `version_control_modified`, so the blue bar means a comment only.
+- The dock no longer lists specs under "Needs you" and no longer shows "Approved at" rows for them. A spec that waits when Zed starts opens its tab without focus, because the dock no longer reaches it. The gate still marks its thread in the sidebar as waiting ("Spec"); that is a thread state, not a step.
+- Left as is: Approve uses `Tinted(Accent)` (Zed's main button style), not the solid accent fill of the board. The board's "Select lines" hint is "Hover a line and click + to comment." because comments go on blocks, as today. The fixture spec has no Linear link, so the screenshot shows no link (the link is covered by a unit test).
+- Tests: `spec_view::tests` (GPUI tests with a fake Plannotator session: comment then Send feedback, Approve on a gate, Approve without a gate, deleted comment). The visual case `review_cycle_spec` now adds one comment on line 11 in memory.
+

@@ -13541,6 +13541,7 @@ dependencies = [
  "terminal",
  "terminal_view",
  "theme",
+ "theme_settings",
  "thread_board",
  "ui",
  "util",

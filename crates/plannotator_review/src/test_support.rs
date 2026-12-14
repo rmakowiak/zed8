@@ -505,7 +505,7 @@ pub fn open_spec_review(
         ancestors: Vec::new(),
         ancestor_cwds: Vec::new(),
     };
-    let view = cx.new(|cx| crate::spec_view::SpecReviewView::new(session, http, None, window, cx));
+    let view = cx.new(|cx| crate::spec_view::SpecReviewView::new(session, http, window, cx));
     workspace.active_pane().update(cx, |pane, cx| {
         pane.add_item(Box::new(view.clone()), true, true, None, window, cx);
     });

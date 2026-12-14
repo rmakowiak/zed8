@@ -3946,10 +3946,21 @@ fn run_review_cycle_workspace_cases(
             .context("read spec.md of the fixture")?;
         // The tab shows the path: a fixed one keeps the screenshot stable.
         let spec_path = PathBuf::from("/review-fixtures/pr-47233/spec.md");
-        window.update(cx, |workspace, window, cx| {
+        let spec_view = window.update(cx, |workspace, window, cx| {
             workspace.close_panel::<ReviewPanel>(window, cx);
-            open_spec_review(workspace, &spec_path, spec, window, cx);
+            open_spec_review(workspace, &spec_path, spec, window, cx)
         })?;
+        settle(cx);
+        // A comment shows the card under its line and the blue bar on the line.
+        cx.update(|cx| {
+            spec_view.update(cx, |view, cx| {
+                view.add_comment_on_line(
+                    11,
+                    "Say which behavior of n8n before the change the cases compare with.",
+                    cx,
+                )
+            })
+        });
         settle(cx);
         counts.record("review_cycle_spec", capture("review_cycle_spec", cx));
     }
