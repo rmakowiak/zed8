@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Guided review: terminal and guide tab</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#191A1C}
+button{font-family:inherit;cursor:pointer;border:0;background:transparent;color:inherit;padding:0;text-align:left}
+code{font-family:'JetBrains Mono',monospace;font-size:11.4px;background:#393B41;border-radius:3.5px;padding:0 3.5px}
+.ib{width:19.25px;height:19.25px;display:flex;align-items:center;justify-content:center;border-radius:3.5px;color:#B0B1B3}
+.ib:hover{background:#3C3E41}
+.mono{font-family:'JetBrains Mono',monospace}
+.btn{height:19.25px;display:flex;align-items:center;gap:3.5px;padding:0 5.25px;border-radius:3.5px;font-size:12.25px;color:#DFE1E5}
+.btn:hover{background:#3C3E41}
+.ch:hover{background:#2B2D30}
+.k{font-size:10.5px;color:#6F737A;letter-spacing:.02em;text-transform:uppercase}
+</style>
+</helmet>
+<div style="width: 1920px; height: 1040px; display: flex; background: #191A1C; color: #DFE1E5; font-family: Inter, system-ui, sans-serif; font-size: 12.25px">
+<dc-import name="SidebarGR" hint-size="300px,1040px"></dc-import>
+
+<section aria-label="Agent panel" style="width: 620px; flex: none; display: flex; flex-direction: column; border-right: 1px solid #26282C">
+<div style="height: 28px; flex: none; display: flex; align-items: center; gap: 5.25px; padding: 0 5.25px 0 7px; border-bottom: 1px solid #26282C">
+<span style="width: 14px; height: 14px; border-radius: 2px; background: #393B41; display: flex; align-items: center; justify-content: center"><svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="#B0B1B3" stroke-width="1.6" aria-hidden="true"><path d="M4 5l3 3-3 3M8.5 11h4"></path></svg></span>
+<span style="color: #B0B1B3">✳</span><span>Guided review</span>
+<span style="flex: 1"></span>
+<button class="ib" aria-label="New thread"><svg width="12.25" height="12.25" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 3v10M3 8h10"></path></svg></button>
+<button class="ib" aria-label="Zoom"><svg width="12.25" height="12.25" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M9.5 3H13v3.5M6.5 13H3V9.5M13 3L9 7M3 13l4-4"></path></svg></button>
+<button class="ib" aria-label="More"><svg width="12.25" height="12.25" viewBox="0 0 16 16" fill="currentColor"><circle cx="4" cy="8" r="1"></circle><circle cx="8" cy="8" r="1"></circle><circle cx="12" cy="8" r="1"></circle></svg></button>
+</div>
+<div style="flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; padding: 7px 10.5px 0; font-family: 'JetBrains Mono', monospace; font-size: 13px; line-height: 16.9px">
+<sc-for list="{{term}}" as="l" hint-placeholder-count="12"><div style="{{l.s}}">{{l.t}}</div></sc-for>
+</div>
+<div style="flex: none; padding: 3.5px 10.5px 7px; font-family: 'JetBrains Mono', monospace; font-size: 13px; line-height: 16.9px">
+<div style="border-top: 1px solid #393B41; padding-top: 3.5px">&gt; <span style="background: #CED0D6">&#160;</span><span style="color: #6F737A">why does the harness load the SDK from packages/cli?</span></div>
+<div style="color: #F2C55C">▸▸ auto mode on <span style="color: #6F737A">· PR </span><span style="color: #DFE1E5; text-decoration: underline">#47233</span></div>
+</div>
+</section>
+
+<section aria-label="Editor pane" style="flex: 1; min-width: 0; display: flex; flex-direction: column">
+<div style="height: 28px; flex: none; display: flex; align-items: stretch; border-bottom: 1px solid #26282C">
+<div style="display: flex; align-items: center; gap: 1.75px; padding: 0 5.25px; border-right: 1px solid #26282C">
+<button class="ib" aria-label="Go back"><svg width="12.25" height="12.25" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M13 8H3M7 4L3 8l4 4"></path></svg></button>
+<button class="ib" aria-label="Go forward"><svg width="12.25" height="12.25" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 8h10M9 4l4 4-4 4"></path></svg></button>
+</div>
+<div style="display: flex; align-items: center; gap: 5.25px; padding: 0 14px; border-right: 1px solid #26282C; color: #B0B1B3"><span>±</span><span>Findings · PR #47233</span></div>
+<div style="display: flex; align-items: center; gap: 5.25px; padding: 0 14px; border-right: 1px solid #26282C; margin-bottom: -1px; background: #191A1C"><svg width="12.25" height="12.25" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M3 2.5h7l3 3v8H3z"></path><path d="M5.5 7h5M5.5 9.5h5"></path></svg><span>Guide · PR #47233</span></div>
+<span style="flex: 1"></span>
+<div style="display: flex; align-items: center; gap: 1.75px; padding: 0 5.25px">
+<button class="ib" aria-label="New tab"><svg width="12.25" height="12.25" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 3v10M3 8h10"></path></svg></button>
+<button class="ib" aria-label="Split pane"><svg width="12.25" height="12.25" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="2.5" y="3" width="11" height="10" rx="1"></rect><path d="M8 3v10"></path></svg></button>
+<button class="ib" aria-label="Zoom"><svg width="12.25" height="12.25" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M9.5 3H13v3.5M6.5 13H3V9.5M13 3L9 7M3 13l4-4"></path></svg></button>
+</div>
+</div>
+
+<div style="height: 32px; flex: none; display: flex; align-items: center; gap: 7px; padding: 0 5.25px 0 10.5px; border-bottom: 1px solid #26282C">
+<span style="width: 5.25px; height: 5.25px; border-radius: 50%; background: #57965D"></span>
+<span style="color: #57965D">Ready: 3 chapters</span>
+<span style="color: #B0B1B3">0 of 3 read</span>
+<span style="color: #B0B1B3">0 notes</span>
+<span style="flex: 1"></span>
+<button class="btn">Open in Plannotator<svg width="10.5" height="10.5" viewBox="0 0 16 16" fill="none" stroke="#B0B1B3" stroke-width="1.5" aria-hidden="true"><path d="M5 11l6-6M6 5h5v5"></path></svg></button>
+</div>
+
+<div style="flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; gap: 14px; padding: 14px 14px 0">
+<div style="display: flex; align-items: baseline; gap: 10.5px">
+<h1 style="margin: 0; font-size: 17.5px; font-weight: 600">Add MCP exploratory QA skill and harness</h1>
+<span style="font-size: 10.5px; color: #B0B1B3">4 files · +697 · agent tooling only</span>
+</div>
+
+<dc-import name="GuideVisual" hint-size="970px,400px"></dc-import>
+
+<div style="display: grid; grid-template-columns: 1.35fr 1fr 1fr; gap: 21px; line-height: 19.6px">
+<div style="display: flex; flex-direction: column; gap: 3.5px"><span class="k">What it adds</span><span>The <code>n8n:context-mcp-qa</code> skill runs a live exploratory QA sweep of the instance MCP server. The harness boots a disposable n8n, signs up an owner, turns MCP on, mints scoped OAuth tokens and checks payloads against <code>outputSchema</code>. The agent writes scenarios, not plumbing.</span></div>
+<div style="display: flex; flex-direction: column; gap: 3.5px"><span class="k" style="color: #E08855">Look closely</span><span>The harness calls five internal REST routes that are not a public contract. When one of them changes, the smoke script is the only thing that shows it.</span></div>
+<div style="display: flex; flex-direction: column; gap: 3.5px"><span class="k">Not changed</span><span>No product code. The four files are agent tooling outside any package.</span></div>
+</div>
+
+<div style="display: flex; flex-direction: column">
+<div style="height: 28px; display: flex; align-items: center; gap: 7px; border-bottom: 1px solid #26282C">
+<span style="font-weight: 600">Chapters</span>
+<span style="font-size: 10.5px; color: #B0B1B3">Read them in order. Each one opens as its own tab.</span>
+</div>
+<sc-for list="{{chapters}}" as="c" hint-placeholder-count="3">
+<button class="ch" style="{{c.row}}">
+<span style="{{c.num}}">{{c.n}}</span>
+<span style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px">
+<span style="display: flex; align-items: center; gap: 7px"><span style="font-weight: 500">{{c.title}}</span><sc-if value="{{c.start}}" hint-placeholder-val="{{false}}"><span style="font-size: 10.5px; padding: 0 3.5px; border-radius: 3.5px; color: #3474F0; border: 1px solid #3474F055">Start here</span></sc-if></span>
+<span style="color: #B0B1B3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{c.summary}}</span>
+<span style="display: flex; align-items: center; gap: 7px; font-size: 10.5px; color: #B0B1B3"><span class="mono" style="font-size: 11px">{{c.files}}</span><sc-for list="{{c.chips}}" as="h" hint-placeholder-count="2"><span style="font-size: 10.5px; padding: 0 3.5px; border-radius: 3.5px; color: #FA6675; border: 1px solid #FA667555">{{h}}</span></sc-for></span>
+</span>
+<span style="font-size: 10.5px; color: #6F737A">Not read</span>
+<svg width="12.25" height="12.25" viewBox="0 0 16 16" fill="none" stroke="#B0B1B3" stroke-width="1.5" aria-hidden="true"><path d="M6 4l4 4-4 4"></path></svg>
+</button>
+</sc-for>
+</div>
+</div>
+
+<div style="height: 44px; flex: none; display: flex; align-items: center; gap: 7px; padding: 0 14px; border-top: 1px solid #26282C; background: #1F2024">
+<span style="flex: 1; font-size: 10.5px; color: #B0B1B3">Point at a chapter to light up its part of the visual. Notes you leave in a chapter go to the review draft.</span>
+<button style="height: 24.5px; display: flex; align-items: center; gap: 5.25px; padding: 0 10.5px; border-radius: 3.5px; font-size: 12.25px; font-weight: 500; background: #3474F0; color: #FFFFFF">Start with chapter 1<svg width="10.5" height="10.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6 4l4 4-4 4"></path></svg></button>
+</div>
+</section>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1920,"height":1040}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const term = [
+      ['b', '● The guide has three chapters: the skill and its plugin link, the harness, and the smoke check.'],
+      ['r', 'Ran 4 shell commands'],
+      ['b', '● The diff changes no product contract and no stored data. The one risk is the five internal REST routes that the harness calls.'],
+      ['b', '● The guide is imported into Plannotator and opens in Zed8 as the Guide tab.'],
+      ['m', '✻ Worked for 3m 40s']
+    ].map(([k, t]) => ({ t, s: { b: 'color:#DFE1E5;padding-left:14px;text-indent:-14px;margin-top:8.45px', r: 'color:#6F737A;padding-left:14px;margin-top:8.45px', m: 'color:#6F737A;margin-top:8.45px' }[k] }));
+    const ch = (n, title, summary, files, chips, focus, start) => ({
+      n, title, summary, files, chips, start: !!start,
+      row: `display:flex;align-items:center;gap:10.5px;padding:8px 7px;border-bottom:1px solid #26282C;${focus ? 'background:#21428326;box-shadow:inset 2px 0 0 #3474F0' : ''}`,
+      num: `width:22px;height:22px;flex:none;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:600;${focus ? 'background:#3474F0;color:#FFFFFF' : 'background:#393B41;color:#DFE1E5'}`
+    });
+    return {
+      term,
+      chapters: [
+        ch(1, 'The skill and its plugin link', 'The skill tells the agent how to scope, plan, run and report an MCP sweep. The symlink makes Claude Code load it under the n8n: plugin.', 'SKILL.md +93 · plugin link +1', [], false, true),
+        ch(2, 'The harness', 'harness.mjs holds all the plumbing, and the instance lifecycle. It calls internal REST routes that are not a public contract.', 'harness.mjs +480', ['3 High findings', '4 failed cases'], true),
+        ch(3, 'The smoke check', 'smoke.mjs is the baseline sweep with 15 checks, and the template for scenario scripts.', 'smoke.mjs +123', [])
+      ]
+    };
+  }
+}
+</script>
+</body>
+</html>

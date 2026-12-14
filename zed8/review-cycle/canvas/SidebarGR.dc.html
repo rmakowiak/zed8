@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sidebar B with the guided review selected</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#191A1C}
+button{font-family:inherit;cursor:pointer;border:0;background:transparent;color:inherit;padding:0;text-align:left}
+.row:hover{background:#3C3E41}
+.mono{font-family:'JetBrains Mono',monospace}
+</style>
+</helmet>
+<div style="width: 300px; height: 1040px; box-sizing: border-box; display: flex; flex-direction: column; background: #191A1C; color: #DFE1E5; font-family: Inter, system-ui, sans-serif; font-size: 12.25px; border-right: 1px solid #26282C">
+<div style="height: 34px; flex: none; display: flex; align-items: center; gap: 5.25px; padding: 0 5.25px 0 7px; border-bottom: 1px solid #26282C; color: #6F737A">
+<svg width="12.25" height="12.25" viewBox="0 0 16 16" fill="none" stroke="#B0B1B3" stroke-width="1.4" aria-hidden="true"><circle cx="7" cy="7" r="4.5"></circle><path d="M10.5 10.5L14 14"></path></svg>
+<span style="flex: 1">Search threads…</span>
+</div>
+<div style="display: flex; gap: 3.5px; padding: 7px 7px 3.5px; flex-wrap: wrap">
+<button style="height: 19.25px; padding: 0 7px; border-radius: 3.5px; background: #43454A; font-size: 12.25px">All 4</button>
+<button style="height: 19.25px; display: flex; align-items: center; gap: 3.5px; padding: 0 7px; border-radius: 3.5px; font-size: 12.25px; color: #57965D"><span style="width: 5.25px; height: 5.25px; border-radius: 50%; background: #57965D"></span>Done 4</button>
+<button style="height: 19.25px; display: flex; align-items: center; gap: 3.5px; padding: 0 7px; border-radius: 3.5px; font-size: 12.25px; color: #6F737A" disabled><span style="width: 5.25px; height: 5.25px; border-radius: 50%; background: #6F737A"></span>Waits 0</button>
+<button style="height: 19.25px; display: flex; align-items: center; gap: 3.5px; padding: 0 7px; border-radius: 3.5px; font-size: 12.25px; color: #6F737A" disabled><span style="width: 5.25px; height: 5.25px; border-radius: 50%; background: #6F737A"></span>Running 0</button>
+<button style="height: 19.25px; display: flex; align-items: center; gap: 3.5px; padding: 0 7px; border-radius: 3.5px; font-size: 12.25px; color: #6F737A" disabled><span style="width: 5.25px; height: 5.25px; border-radius: 50%; background: #6F737A"></span>Stuck 0</button>
+</div>
+<div style="display: flex; align-items: center; padding: 7px 5.25px 3.5px 7px">
+<span style="flex: 1; font-weight: 500">n8n</span>
+<button aria-label="New thread" style="width: 19.25px; height: 19.25px; display: flex; align-items: center; justify-content: center; border-radius: 3.5px; color: #B0B1B3"><svg width="12.25" height="12.25" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 3v10M3 8h10"></path></svg></button>
+</div>
+
+<sc-for list="{{rows}}" as="r" hint-placeholder-count="6">
+<sc-if value="{{r.isHead}}" hint-placeholder-val="{{false}}">
+<div style="display: flex; flex-direction: column; gap: 1.75px; padding: 7px 7px 3.5px">
+<div style="display: flex; align-items: center; gap: 5.25px">
+<svg width="10.5" height="10.5" viewBox="0 0 16 16" fill="none" stroke="#B0B1B3" stroke-width="1.6" aria-hidden="true"><path d="M4 6l4 4 4-4"></path></svg>
+<span style="flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600">{{r.title}}</span>
+<sc-if value="{{r.wait}}" hint-placeholder-val="{{false}}"><span style="min-width: 16px; height: 16px; border-radius: 9px; background: #F2C55C; color: #191A1C; font-size: 10.5px; font-weight: 600; display: flex; align-items: center; justify-content: center">1</span></sc-if>
+</div>
+<div style="display: flex; align-items: center; gap: 5.25px; padding-left: 15.75px; font-size: 10.5px; color: #B0B1B3">
+<span style="{{r.prStyle}}">{{r.pr}}</span>
+<svg width="10.5" height="10.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="5" cy="4" r="1.6"></circle><circle cx="5" cy="12" r="1.6"></circle><circle cx="11" cy="6" r="1.6"></circle><path d="M5 5.6v4.8M11 7.6c0 2-6 1.5-6 2.8"></path></svg>
+<span style="flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{r.branch}}</span>
+<span class="mono">{{r.tokens}}</span>
+</div>
+</div>
+</sc-if>
+<sc-if value="{{r.isRow}}" hint-placeholder-val="{{true}}">
+<button class="row" style="display: flex; flex-direction: column; gap: 1.75px; margin: 0 3.5px; padding: 3.5px 5.25px 3.5px 14px; border-radius: 3.5px; {{r.bg}}">
+<div style="height: 21px; display: flex; align-items: center; gap: 7px">
+<span style="{{r.tile}}">
+<sc-if value="{{r.kAgent}}" hint-placeholder-val="{{false}}"><svg width="12.25" height="12.25" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="7" cy="7" r="4"></circle><path d="M10 10l3.5 3.5"></path></svg></sc-if>
+<sc-if value="{{r.kGuide}}" hint-placeholder-val="{{false}}"><svg width="12.25" height="12.25" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M2.5 3.5h4a1.5 1.5 0 011.5 1.5v8a1.5 1.5 0 00-1.5-1.5h-4zM13.5 3.5h-4A1.5 1.5 0 008 5v8a1.5 1.5 0 011.5-1.5h4z"></path></svg></sc-if>
+<sc-if value="{{r.kTest}}" hint-placeholder-val="{{false}}"><svg width="12.25" height="12.25" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M6 2.5h4M6.75 2.5v4L3 13a1 1 0 00.9 1.5h8.2A1 1 0 0013 13L9.25 6.5v-4M4.5 10.5h7"></path></svg></sc-if>
+<sc-if value="{{r.kTerm}}" hint-placeholder-val="{{false}}"><svg width="12.25" height="12.25" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="1.5"></rect><path d="M4.5 6.5l2 1.5-2 1.5M8 10h3"></path></svg></sc-if>
+</span>
+<span style="flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; {{r.titleColor}}">{{r.title}}</span>
+<span style="font-size: 10.5px; color: #B0B1B3">{{r.time}}</span>
+</div>
+<div style="display: flex; align-items: center; gap: 5.25px; padding-left: 27px">
+<span style="{{r.dot}}"></span>
+<span style="flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 10.5px; {{r.lineColor}}">{{r.line}}</span>
+<span class="mono" style="font-size: 10.5px; color: #6F737A">{{r.tokens}}</span>
+</div>
+<sc-if value="{{r.hasSteps}}" hint-placeholder-val="{{false}}">
+<div style="display: flex; gap: 2px; padding: 3.5px 0 0 27px">
+<sc-for list="{{r.steps}}" as="s" hint-placeholder-count="4">
+<div style="flex: 1; display: flex; flex-direction: column; gap: 2px"><div style="{{s.bar}}"></div><span style="{{s.labelStyle}}">{{s.label}}</span></div>
+</sc-for>
+</div>
+</sc-if>
+<sc-if value="{{r.act}}" hint-placeholder-val="{{false}}">
+<div style="display: flex; gap: 3.5px; padding: 3.5px 0 1.75px 27px">
+<span style="height: 19.25px; display: flex; align-items: center; padding: 0 7px; border-radius: 3.5px; background: #665014; color: #DFE1E5; font-size: 12.25px">Review 3 findings</span>
+<span style="height: 19.25px; display: flex; align-items: center; padding: 0 7px; border-radius: 3.5px; color: #B0B1B3; font-size: 12.25px">Open thread</span>
+</div>
+</sc-if>
+</button>
+</sc-if>
+</sc-for>
+
+<span style="flex: 1"></span>
+<div style="height: 28px; flex: none; display: flex; align-items: center; gap: 7px; padding: 0 5.25px 0 7px; border-top: 1px solid #26282C; font-size: 10.5px; color: #B0B1B3">
+<span style="width: 14px; height: 12px; border: 1.3px solid #B0B1B3; border-radius: 2px; box-sizing: border-box"></span>
+<span style="width: 12px; height: 12px; border: 1.3px solid #B0B1B3; border-radius: 50%; box-sizing: border-box"></span>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":300,"height":1040}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const C = { wait: '#F2C55C', done: '#57965D', run: '#3592C4' };
+    const T = { agent: ['#3474F0', 'kAgent'], guide: ['#A571E6', 'kGuide'], test: ['#24A394', 'kTest'], term: ['#B0B1B3', 'kTerm'] };
+    const head = (title, pr, branch, tokens, wait) => ({ isHead: true, title, pr, branch, tokens, wait, prStyle: pr ? 'color:#DFE1E5' : 'display:none' });
+    const row = (kind, title, state, line, time, tokens, selected, act) => ({
+      isRow: true, title, line, time, tokens, act: !!act, [T[kind][1]]: true,
+      tile: `width:20px;height:20px;flex:none;border-radius:3.5px;display:flex;align-items:center;justify-content:center;color:${T[kind][0]};background:${T[kind][0]}26`,
+      bg: selected ? 'background:#43454A' : '',
+      dot: `width:5.25px;height:5.25px;border-radius:50%;flex:none;background:${C[state]}`,
+      lineColor: state === 'done' ? 'color:#B0B1B3' : `color:${C[state]}`,
+      titleColor: state === 'done' && !selected ? 'color:#B0B1B3' : 'color:#DFE1E5'
+    });
+    const step = (label, st) => ({ label, bar: `height:3px;border-radius:2px;background:${{ok:'#57965D',now:'#F2C55C',run:'#3592C4',fail:'#FA6675',todo:'#393B41'}[st]}`, labelStyle: `font-size:8.75px;white-space:nowrap;color:${st === 'todo' ? '#6F737A' : st === 'now' ? '#F2C55C' : '#B0B1B3'}` });
+    const withSteps = (r, steps) => Object.assign(r, { hasSteps: true, steps });
+    return { rows: [
+      head('Add MCP exploratory QA skill and harness', '#47233', 'context-mcp-qa-skill', '22.7M', false),
+      withSteps(row('agent', 'Agent review', 'done', 'Done: 3 High findings', '10m', '14M'), [step('Plan', 'ok'), step('Lenses', 'ok'), step('Verify', 'ok'), step('Findings', 'ok')]),
+      withSteps(row('guide', 'Guided review', 'done', 'Ready: 0 of 3 chapters read', '17m', '1.1M', true), [step('1 Skill', 'todo'), step('2 Harness', 'todo'), step('3 Smoke', 'todo')]),
+      withSteps(row('test', 'Acceptance test', 'done', 'Done: 7 passed, 5 failed', '57m', '7.6M'), [step('Charter', 'ok'), step('Instance', 'ok'), step('Run', 'ok'), step('Results', 'fail')]),
+      head('n8n', '', 'master', '146.7M', false),
+      row('term', 'CONTEXT-624 MCP server lifecycle', 'done', 'Done', '1d', '146.7M')
+    ] };
+  }
+}
+</script>
+</body>
+</html>

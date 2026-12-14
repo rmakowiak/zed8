@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Acceptance test: terminal and results tab</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#191A1C}
+a{color:#3474F0;text-decoration:none}a:hover{color:#548AF7}
+button{font-family:inherit;cursor:pointer;border:0;background:transparent;color:inherit;padding:0;text-align:left}
+code{font-family:'JetBrains Mono',monospace;font-size:11.4px;background:#393B41;border-radius:3.5px;padding:0 3.5px}
+.ib{width:19.25px;height:19.25px;display:flex;align-items:center;justify-content:center;border-radius:3.5px;color:#B0B1B3}
+.ib:hover{background:#3C3E41}
+.mono{font-family:'JetBrains Mono',monospace}
+.li:hover{background:#3C3E41}
+.k{font-size:10.5px;color:#6F737A;letter-spacing:.02em}
+.btn{height:19.25px;display:flex;align-items:center;gap:3.5px;padding:0 5.25px;border-radius:3.5px;font-size:12.25px;color:#DFE1E5}
+.btn:hover{background:#3C3E41}
+</style>
+</helmet>
+<div style="width: 1920px; height: 1040px; display: flex; background: #191A1C; color: #DFE1E5; font-family: Inter, system-ui, sans-serif; font-size: 12.25px">
+<dc-import name="SidebarAT" hint-size="300px,1040px"></dc-import>
+
+<section aria-label="Agent panel" style="width: 620px; flex: none; display: flex; flex-direction: column; border-right: 1px solid #26282C">
+<div style="height: 28px; flex: none; display: flex; align-items: center; gap: 5.25px; padding: 0 5.25px 0 7px; border-bottom: 1px solid #26282C">
+<span style="width: 14px; height: 14px; border-radius: 2px; background: #393B41; display: flex; align-items: center; justify-content: center"><svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="#B0B1B3" stroke-width="1.6" aria-hidden="true"><path d="M4 5l3 3-3 3M8.5 11h4"></path></svg></span>
+<span style="color: #B0B1B3">✳</span><span>Acceptance test</span>
+<span style="flex: 1"></span>
+<button class="ib" aria-label="New thread"><svg width="12.25" height="12.25" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 3v10M3 8h10"></path></svg></button>
+<button class="ib" aria-label="Zoom"><svg width="12.25" height="12.25" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M9.5 3H13v3.5M6.5 13H3V9.5M13 3L9 7M3 13l4-4"></path></svg></button>
+<button class="ib" aria-label="More"><svg width="12.25" height="12.25" viewBox="0 0 16 16" fill="currentColor"><circle cx="4" cy="8" r="1"></circle><circle cx="8" cy="8" r="1"></circle><circle cx="12" cy="8" r="1"></circle></svg></button>
+</div>
+<div style="flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; padding: 7px 10.5px 0; font-family: 'JetBrains Mono', monospace; font-size: 13px; line-height: 16.9px">
+<sc-for list="{{term}}" as="l" hint-placeholder-count="30"><div style="{{l.s}}">{{l.t}}</div></sc-for>
+</div>
+<div style="flex: none; padding: 3.5px 10.5px 7px; font-family: 'JetBrains Mono', monospace; font-size: 13px; line-height: 16.9px">
+<div style="border-top: 1px solid #393B41; padding-top: 3.5px">&gt; <span style="background: #CED0D6">&#160;</span><span style="color: #6F737A">rerun AT9 with a free broker port</span></div>
+<div style="color: #F2C55C">▸▸ auto mode on <span style="color: #6F737A">· PR </span><span style="color: #DFE1E5; text-decoration: underline">#47233</span></div>
+</div>
+</section>
+
+<section aria-label="Editor pane" style="flex: 1; min-width: 0; display: flex; flex-direction: column">
+<div style="height: 28px; flex: none; display: flex; align-items: stretch; border-bottom: 1px solid #26282C">
+<div style="display: flex; align-items: center; gap: 1.75px; padding: 0 5.25px; border-right: 1px solid #26282C">
+<button class="ib" aria-label="Go back"><svg width="12.25" height="12.25" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M13 8H3M7 4L3 8l4 4"></path></svg></button>
+<button class="ib" aria-label="Go forward"><svg width="12.25" height="12.25" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 8h10M9 4l4 4-4 4"></path></svg></button>
+</div>
+<div style="display: flex; align-items: center; gap: 5.25px; padding: 0 14px; border-right: 1px solid #26282C; color: #B0B1B3"><span>±</span><span>Findings · PR #47233</span></div>
+<div style="display: flex; align-items: center; gap: 5.25px; padding: 0 14px; border-right: 1px solid #26282C; margin-bottom: -1px; background: #191A1C"><span style="font-size: 9px">▶</span><span>Acceptance test · pr-47233</span></div>
+<span style="flex: 1"></span>
+<div style="display: flex; align-items: center; gap: 1.75px; padding: 0 5.25px">
+<button class="ib" aria-label="New tab"><svg width="12.25" height="12.25" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 3v10M3 8h10"></path></svg></button>
+<button class="ib" aria-label="Split pane"><svg width="12.25" height="12.25" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="2.5" y="3" width="11" height="10" rx="1"></rect><path d="M8 3v10"></path></svg></button>
+<button class="ib" aria-label="Zoom"><svg width="12.25" height="12.25" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M9.5 3H13v3.5M6.5 13H3V9.5M13 3L9 7M3 13l4-4"></path></svg></button>
+</div>
+</div>
+
+<div style="height: 32px; flex: none; display: flex; align-items: center; gap: 7px; padding: 0 5.25px 0 10.5px; border-bottom: 1px solid #26282C">
+<span style="width: 5.25px; height: 5.25px; border-radius: 50%; background: #57965D"></span>
+<span style="color: #57965D">Done: 7 passed, 5 failed</span>
+<span style="color: #3474F0">5 of 12 in draft</span>
+<span style="flex: 1"></span>
+<button class="btn" aria-haspopup="menu"><span style="color: #B0B1B3">+</span>New case<svg width="10.5" height="10.5" viewBox="0 0 16 16" fill="none" stroke="#B0B1B3" stroke-width="1.6" aria-hidden="true"><path d="M4 6l4 4 4-4"></path></svg></button>
+<button class="ib" aria-label="Open the evidence folder" title="Open the evidence folder"><svg width="12.25" height="12.25" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M2 4.5h4l1.5 1.5H14v6.5H2z"></path></svg></button>
+</div>
+<div style="flex: none; padding: 7px 10.5px; border-bottom: 1px solid #26282C; font-size: 10.5px; color: #B0B1B3">
+Disposable instances, booted by the harness from the local worktree build (http://127.0.0.1:&lt;free port&gt;, SQLite) · <span class="mono">16eb110</span> · 2:59 PM to 3:11 PM · charter.md
+</div>
+
+<div style="flex: 1; min-height: 0; display: flex">
+<div style="width: 300px; flex: none; display: flex; flex-direction: column; border-right: 1px solid #26282C; padding: 3.5px">
+<sc-for list="{{groups}}" as="g" hint-placeholder-count="2">
+<div style="height: 24.5px; display: flex; align-items: center; gap: 5.25px; padding: 0 3.5px">
+<svg width="10.5" height="10.5" viewBox="0 0 16 16" fill="none" stroke="#B0B1B3" stroke-width="1.6" aria-hidden="true"><path d="M4 6l4 4 4-4"></path></svg>
+<span style="flex: 1; font-weight: 500">{{g.title}}</span>
+<span style="font-size: 10.5px; color: #B0B1B3">{{g.meta}}</span>
+</div>
+<sc-for list="{{g.cases}}" as="c" hint-placeholder-count="5">
+<label class="li" style="{{c.row}}">
+<span style="{{c.box}}"><sc-if value="{{c.on}}" hint-placeholder-val="{{false}}"><svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="#3474F0" stroke-width="2.2" aria-hidden="true"><path d="M3 8.5l3.2 3L13 4.5"></path></svg></sc-if></span>
+<span style="width: 30px; flex: none; color: #6F737A">{{c.id}}</span>
+<span style="flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{c.title}}</span>
+<span style="{{c.runStyle}}">{{c.runs}}</span>
+</label>
+</sc-for>
+</sc-for>
+<span style="flex: 1"></span>
+<span style="padding: 7px 3.5px; font-size: 10.5px; color: #6F737A; line-height: 15px">A tick puts the case in the review draft. The run asks for the 5 failed cases, and you can untick any of them.</span>
+</div>
+
+<div style="flex: 1; min-width: 0; display: flex; flex-direction: column">
+<div style="flex: none; padding: 10.5px 14px 7px; display: flex; align-items: center; gap: 7px">
+<span style="color: #6F737A">AT5</span>
+<span style="font-size: 14px; font-weight: 600">Smoke in a shell with the worktree env.sh sourced</span>
+<span style="font-size: 10.5px; padding: 0 3.5px; border-radius: 3.5px; color: #FA6675; border: 1px solid #FA667555">Fail</span>
+<span style="font-size: 10.5px; color: #B0B1B3">2 of 2 runs failed · High priority</span>
+<span style="flex: 1"></span>
+<button class="btn" style="color: #B0B1B3">Copy repro steps</button>
+</div>
+<div style="flex: none; margin: 0 14px 10.5px; padding: 7px 10.5px; border-radius: 3.5px; background: #FA66751A; border: 1px solid #FA667540; line-height: 18px">
+Fails only when <code>N8N_INSTANCE_OWNER_MANAGED_BY_ENV</code> and the <code>N8N_INSTANCE_OWNER_*</code> values are in the parent environment: the harness spreads <code>process.env</code> into n8n.
+</div>
+<div style="flex: none; display: grid; grid-template-columns: 1fr 1fr; gap: 10.5px 21px; padding: 0 14px 10.5px; line-height: 18px">
+<div><div class="k">PRECONDITION</div>Node 26 first on PATH, <code>source ../env.sh</code> (the state of a Zed terminal in this worktree).</div>
+<div><div class="k">STEPS</div>1. Run <code>smoke.mjs</code>.</div>
+<div><div class="k">EXPECTED</div>15/15 and exit 0, as in AT1. The env.sh values do not reach the disposable instance, or do not break it.</div>
+<div><div class="k">OBSERVED</div>'Owner setup answered 400: Instance owner already setup', exit 1. The catch stopped n8n and deleted the folder.</div>
+<div><div class="k">COVERS</div>R1, R2, B5, E-queue</div>
+<div><div class="k">TELEMETRY</div>none</div>
+</div>
+
+<div style="height: 28px; flex: none; display: flex; align-items: stretch; border-top: 1px solid #26282C; border-bottom: 1px solid #26282C; background: #1F2024; padding-left: 7px">
+<div style="display: flex; align-items: center; padding: 0 10.5px; border-bottom: 1px solid #3474F0; margin-bottom: -1px">AT5.txt</div>
+<div style="display: flex; align-items: center; padding: 0 10.5px; color: #B0B1B3">AT5-run2.txt</div>
+<div style="display: flex; align-items: center; padding: 0 10.5px; color: #B0B1B3">AT5-isolate-1.txt</div>
+</div>
+<div class="mono" style="flex: 1; min-height: 0; overflow: hidden; padding: 7px 14px; font-size: 12px; line-height: 18px; color: #BCBEC4">
+<sc-for list="{{evidence}}" as="e" hint-placeholder-count="10"><div style="{{e.s}}">{{e.t}}</div></sc-for>
+</div>
+
+<div style="flex: none; margin: 0 14px 10.5px; padding: 7px 10.5px; border: 1px solid #26282C; border-radius: 5.25px; background: #26282B; display: flex; align-items: center; gap: 7px">
+<span style="width: 14px; height: 14px; flex: none; box-sizing: border-box; border-radius: 1.75px; border: 1px solid #3474F0; background: #21428340; display: flex; align-items: center; justify-content: center"><svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="#3474F0" stroke-width="2.2" aria-hidden="true"><path d="M3 8.5l3.2 3L13 4.5"></path></svg></span>
+<span style="font-weight: 500">In the review draft</span>
+<span style="flex: 1; color: #6F737A">Add a comment and screenshots for the PR author</span>
+<span style="font-size: 10.5px; color: #B0B1B3">Edit</span>
+</div>
+</div>
+</div>
+</section>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1920,"height":1040}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const box = on => `width:14px;height:14px;flex:none;box-sizing:border-box;border-radius:1.75px;border:1px solid ${on ? '#3474F0' : '#393B41'};background:${on ? '#21428340' : '#191A1C'};display:flex;align-items:center;justify-content:center`;
+    const kase = (id, title, status, runs, on, sel) => ({
+      id, title, on, box: box(on), runs,
+      runStyle: `font-size:10.5px;flex:none;color:${status === 'fail' ? '#FA6675' : '#57965D'}`,
+      row: `display:flex;align-items:center;gap:7px;height:24.5px;padding:0 3.5px 0 17.5px;border-radius:3.5px;cursor:pointer;${sel ? 'background:#43454A' : ''}`
+    });
+    const term = [
+      ['b', '● The charter has 12 cases from the ticket, the PR body and the diff. It is in charter.md.'],
+      ['r', 'Ran 3 shell commands'],
+      ['b', '● The harness boots a disposable instance from the worktree build for each case, so the cases do not need the shared instance.'],
+      ['r', 'Ran 26 shell commands'],
+      ['b', '● AT5 failed twice. I isolated it: it fails only when the N8N_INSTANCE_OWNER_* values of env.sh are in the parent shell.'],
+      ['r', 'Ran 9 shell commands'],
+      ['b', '● The run is done: 7 passed, 5 failed, 0 blocked. The 5 failed cases are in the review draft.'],
+      ['p', '- AT3: search_workflows lists a workflow with availableInMCP false.'],
+      ['p', '- AT5: the harness spreads process.env into n8n.'],
+      ['p', '- AT8: Ctrl-C leaves the n8n child running.'],
+      ['p', '- AT9: the task broker port stays at 5679.'],
+      ['p', '- X1: a second setMcpAccess(true) breaks the default token.'],
+      ['p', 'Results and evidence are in ~/workspace/n8n-reviews/pr-47233/acceptance-test/.'],
+      ['m', '✻ Worked for 12m 12s · done 3:11 PM']
+    ].map(([k, t]) => ({ t, s: { b: 'color:#DFE1E5;padding-left:14px;text-indent:-14px;margin-top:8.45px', r: 'color:#6F737A;padding-left:14px;margin-top:8.45px', p: 'color:#DFE1E5;padding-left:14px;margin-top:4px', m: 'color:#6F737A;margin-top:8.45px' }[k] }));
+    const ev = [
+      ['h', '# AT5 transcript'],
+      ['d', 'date: 2026-12-14T14:02:51Z, node 26 first on PATH, shell with ../env.sh sourced (values not printed)'],
+      ['d', 'before: n8n procs of this checkout: 0 | temp folders: 0'],
+      ['c', '$ source ../env.sh && node .agents/skills/context-mcp-qa/scripts/smoke.mjs'],
+      ['d', 'file:///…/pr-47233/n8n/.agents/skills/context-mcp-qa/scripts/harness.mjs:192'],
+      ['d', '    if (!setup.ok) throw new Error(`Owner setup answered ${setup.status}: ${await setup.text()}`);'],
+      ['e', 'Error: Owner setup answered 400: {"code":400,"message":"Instance owner already setup", …}'],
+      ['d', 'Node.js v26.14.0'],
+      ['d', 'exit: 1 | seconds: 11'],
+      ['d', 'after: n8n procs of this checkout: 0 | temp folders: 0']
+    ].map(([k, t]) => ({ t, s: { h: 'color:#6F737A', d: 'white-space:pre;color:#BCBEC4', c: 'white-space:pre;color:#56A8F5', e: 'white-space:pre;color:#FA6675' }[k] }));
+    return {
+      term,
+      evidence: ev,
+      groups: [
+        { title: 'Failed', meta: '5 in draft', cases: [
+          kase('AT3', 'Scenario script from a temp folder uses every helper', 'fail', '2 of 2', true),
+          kase('AT5', 'Smoke in a shell with the worktree env.sh sourced', 'fail', '2 of 2', true, true),
+          kase('AT9', 'Two smoke runs at the same time', 'fail', '2 of 2', true),
+          kase('AT8', 'Ctrl-C during a smoke run', 'fail', '3 of 3', true),
+          kase('X1', 'A second setMcpAccess(true) breaks the default token', 'fail', '2 of 2', true)
+        ] },
+        { title: 'Passed', meta: '7', cases: [
+          kase('AT1', 'Smoke baseline on Node 26 in a clean shell', 'pass', 'Pass', false),
+          kase('AT2', 'Smoke on the default Node 24', 'pass', 'Pass', false),
+          kase('AT4', 'Scoped OAuth token', 'pass', 'Pass', false),
+          kase('AT6', 'n8n exits during startup', 'pass', 'Pass', false),
+          kase('AT7', 'Readiness timeout', 'pass', 'Pass', false),
+          kase('AT10', 'Skill links and an unchanged product', 'pass', 'Pass', false),
+          kase('AT11', 'Scenario script dies on an uncaught error', 'pass', 'Pass', false)
+        ] }
+      ]
+    };
+  }
+}
+</script>
+</body>
+</html>

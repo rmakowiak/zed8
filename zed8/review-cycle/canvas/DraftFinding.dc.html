@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Edit an agent review finding in its own tab</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#191A1C}
+button{font-family:inherit;cursor:pointer;border:0;background:transparent;color:inherit;padding:0;text-align:left}
+code{font-family:'JetBrains Mono',monospace;font-size:11.4px;background:#393B41;border-radius:3.5px;padding:0 3.5px}
+.ib{width:19.25px;height:19.25px;display:flex;align-items:center;justify-content:center;border-radius:3.5px;color:#B0B1B3}
+.ib:hover{background:#3C3E41}
+.mono{font-family:'JetBrains Mono',monospace}
+.btn{height:19.25px;display:flex;align-items:center;gap:3.5px;padding:0 5.25px;border-radius:3.5px;font-size:12.25px;color:#B0B1B3}
+.btn:hover{background:#3C3E41;color:#DFE1E5}
+.k{font-size:10.5px;color:#6F737A;letter-spacing:.02em;text-transform:uppercase}
+.nav:hover{background:#2B2D30}
+.fld{box-sizing:border-box;padding:6px 9px;border:1px solid #393B41;border-radius:3.5px;background:#191A1C;line-height:19px}
+.fold:hover{background:#26282B}
+.ln{display:flex;white-space:pre}
+.ln b{font-weight:400;width:38px;flex:none;text-align:right;padding-right:10px;color:#6F737A}
+</style>
+</helmet>
+<section aria-label="Editor pane" style="width: 1000px; height: 1040px; display: flex; flex-direction: column; background: #191A1C; color: #DFE1E5; font-family: Inter, system-ui, sans-serif; font-size: 12.25px">
+<div style="height: 28px; flex: none; display: flex; align-items: stretch; border-bottom: 1px solid #26282C">
+<div style="display: flex; align-items: center; gap: 1.75px; padding: 0 5.25px; border-right: 1px solid #26282C">
+<button class="ib" aria-label="Go back"><svg width="12.25" height="12.25" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M13 8H3M7 4L3 8l4 4"></path></svg></button>
+<button class="ib" aria-label="Go forward"><svg width="12.25" height="12.25" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 8h10M9 4l4 4-4 4"></path></svg></button>
+</div>
+<div style="display: flex; align-items: center; gap: 5.25px; padding: 0 14px; border-right: 1px solid #26282C; color: #B0B1B3"><span style="font-size: 9px">▶</span><span>Agent review · pr-47233</span></div>
+<div style="display: flex; align-items: center; gap: 5.25px; padding: 0 14px; border-right: 1px solid #26282C; margin-bottom: -1px; background: #191A1C"><svg width="12.25" height="12.25" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M3 13l1-3.5L11 2.5l2.5 2.5L6.5 12z"></path></svg><span>MCP off and on stores the redacted…</span></div>
+<span style="flex: 1"></span>
+</div>
+
+<div style="flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center"><div style="width: 760px; flex: 1; min-height: 0; display: flex; flex-direction: column">
+<div style="flex: none; display: flex; align-items: center; gap: 7px; padding: 10.5px 14px 0">
+<span style="color: #6F737A">Finding 1</span>
+<span style="font-size: 10.5px; padding: 0 3.5px; border-radius: 3.5px; color: #FA6675; border: 1px solid #FA667555">High</span>
+<span style="font-size: 10.5px; padding: 0 3.5px; border-radius: 3.5px; color: #B0B1B3; border: 1px solid #393B41">Goes inline on harness.mjs:161–164</span>
+<span style="font-size: 10.5px; padding: 0 3.5px; border-radius: 3.5px; color: #3592C4; border: 1px solid #3592C455">Edited</span>
+<span style="flex: 1"></span>
+<button class="btn" style="font-size: 10.5px">Reset to the agent's text</button>
+</div>
+<div style="flex: 1; min-height: 0; overflow: hidden; padding: 7px 14px 14px; display: flex; flex-direction: column; gap: 10.5px">
+<div class="fld" style="font-size: 14px; font-weight: 600; padding: 5px 9px">MCP off and on stores the redacted API key</div>
+
+<div style="display: flex; flex-direction: column; gap: 4px">
+<div style="display: flex; align-items: center; gap: 7px"><span class="k" style="flex: 1">The diff lines it comments on</span><span class="mono" style="font-size: 12px">harness.mjs</span><span style="font-size: 10.5px; color: #B0B1B3">new file</span><span class="mono" style="font-size: 11px; color: #549159">+480</span><button class="btn" style="font-size: 10.5px">Open diff</button></div>
+<div class="mono" style="border: 1px solid #26282C; border-radius: 3.5px; overflow: hidden; font-size: 12.5px; line-height: 18px; padding: 0 0 4px">
+<sc-for list="{{rows}}" as="r" hint-placeholder-count="12">
+<sc-if value="{{r.isCode}}" hint-placeholder-val="{{false}}">
+<div style="{{r.wrap}}"><span style="{{r.bar}}"></span><span style="width: 40px; flex: none; text-align: right; padding-right: 12px; color: #4B5059">{{r.n}}</span><span style="flex: 1; white-space: pre; color: #BCBEC4">{{r.t}}</span><span style="{{r.tagStyle}}">{{r.tag}}</span></div>
+</sc-if>
+<sc-if value="{{r.isFold}}" hint-placeholder-val="{{false}}">
+<button class="fold" style="width: 100%; display: flex; align-items: center; gap: 7px; height: 22px; padding-left: 55px; color: #6F737A; font-family: Inter, system-ui, sans-serif; font-size: 10.5px; border-top: 1px dashed #26282C; border-bottom: 1px dashed #26282C"><svg width="10.5" height="10.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M5 6l3-3 3 3M5 10l3 3 3-3"></path></svg>{{r.t}}</button>
+</sc-if>
+</sc-for>
+</div>
+<span style="font-size: 10.5px; color: #6F737A">Drag the red bar to change the lines. With no lines, the comment goes in the review body.</span>
+</div>
+
+<div style="display: flex; flex-direction: column; gap: 4px">
+<span class="k" style="display: flex; gap: 5px">Comment <span style="color: #3592C4; text-transform: none; letter-spacing: 0">· your text</span></span>
+<div class="fld" style="min-height: 250px; border-color: #3474F0; box-shadow: inset 2px 0 0 #3592C4; display: flex; flex-direction: column; gap: 9px">
+<span>For a key that already exists, <code>GET /rest/mcp/api-key</code> returns it redacted, and turning MCP off does not delete it. So <code>setMcpAccess(false)</code> and then <code>setMcpAccess(true)</code> store the asterisks in <code>instance.apiKey</code>, and every later MCP call gets a 401.</span>
+<span>The skill asks for exactly this toggle in step 3, so the agent will report the 401 as a product bug. Fetch the key only when the instance has none:</span>
+<div class="mono" style="font-size: 11.4px; line-height: 17px; padding: 6px 9px; border-radius: 3.5px; background: #2B2D30; white-space: pre">```js
+if (enabled &amp;&amp; !instance.apiKey) {
+	const { data } = await instance.rest('/rest/mcp/api-key');
+	instance.apiKey = data.apiKey;
+}
+```</div>
+<span>Could smoke.mjs turn MCP off and on once, so this stays fixed?<span style="display: inline-block; width: 1px; height: 14px; background: #DFE1E5; vertical-align: -2px; margin-left: 1px"></span></span>
+</div>
+</div>
+
+<div style="display: flex; flex-direction: column; gap: 4px">
+<button style="display: flex; align-items: center; gap: 5px" class="k"><svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6 3l5 5-5 5"></path></svg>The agent's text <span style="text-transform: none; letter-spacing: 0">· 152 words, yours has 96</span></button>
+<div style="font-size: 11.4px; color: #6F737A; line-height: 17px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; padding-left: 15px"><code>setMcpAccess(true)</code> reads <code>GET /rest/mcp/api-key</code> on every call. For a key that already exists, <code>getOrCreateApiKey</code> returns it redacted (mcp-api-key.service.ts:141-155), and turning MCP off does not delete the key. So on an instance from the default <code>startInstance()</code>…</div>
+</div>
+</div>
+
+<div style="height: 40px; flex: none; display: flex; align-items: center; gap: 7px; padding: 0 14px; border-top: 1px solid #26282C; background: #1F2024">
+<span style="flex: 1; font-size: 10.5px; color: #B0B1B3">Your text saves as you type, and the dock shows it at once. A new run of the agent review keeps it.</span>
+</div>
+</div></div>
+</section>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1000,"height":1040}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const fold = t => ({ isFold: true, t });
+    const code = (n, t, mark, tag) => ({
+      isCode: true, n, t: t.replace(/\t/g, '    '), tag: tag || '',
+      wrap: `display:flex;align-items:center;background:${mark ? '#FA667514' : '#1F2B26'}`,
+      bar: `width:3px;align-self:stretch;flex:none;background:${mark ? '#FA6675' : 'transparent'}`,
+      tagStyle: tag ? 'flex:none;margin-right:14px;font-family:Inter,system-ui,sans-serif;font-size:10.5px;padding:0 3.5px;border-radius:3.5px;color:#FA6675;border:1px solid #FA667555' : 'display:none'
+    });
+    return { rows: [
+      fold('Lines 1 to 155'),
+      code(156, '\t\tasync setMcpAccess(enabled) {'),
+      code(157, "\t\t\tawait instance.rest('/rest/mcp/settings', {"),
+      code(158, "\t\t\t\tmethod: 'PATCH',"),
+      code(159, '\t\t\t\tbody: { mcpAccessEnabled: enabled },'),
+      code(160, '\t\t\t});'),
+      code(161, '\t\t\tif (enabled) {', true),
+      code(162, "\t\t\t\tconst { data } = await instance.rest('/rest/mcp/api-key');", true),
+      code(163, '\t\t\t\tinstance.apiKey = data.apiKey;', true),
+      code(164, '\t\t\t}', true, 'This finding'),
+      code(165, '\t\t},'),
+      fold('Lines 166 to 480')
+    ] };
+  }
+}
+</script>
+</body>
+</html>

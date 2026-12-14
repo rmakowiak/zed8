@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Review dock after you send to the agent</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#191A1C}
+button{font-family:inherit;cursor:pointer;border:0;background:transparent;color:inherit;padding:0;text-align:left}
+.li:hover{background:#3C3E41}
+</style>
+</helmet>
+<div style="width: 340px; height: 1040px; box-sizing: border-box; display: flex; flex-direction: column; background: #191A1C; color: #DFE1E5; font-family: Inter, system-ui, sans-serif; font-size: 12.25px; border-left: 1px solid #26282C">
+
+<div style="flex: none; padding: 7px 7px 7px; display: flex; flex-direction: column; gap: 3.5px; border-bottom: 1px solid #26282C">
+<span style="font-weight: 600; line-height: 17.5px">#47233 Add MCP exploratory QA skill and harness</span>
+<span style="font-size: 10.5px; color: #B0B1B3">scdekov · base origin/master</span>
+<div style="display: flex; gap: 3.5px; padding-top: 3.5px">
+<a href="#" style="height: 19.25px; display: flex; align-items: center; gap: 3.5px; padding: 0 5.25px; border-radius: 3.5px; border: 1px solid #26282C; color: #DFE1E5; font-size: 12.25px; text-decoration: none">GitHub<svg width="10.5" height="10.5" viewBox="0 0 16 16" fill="none" stroke="#B0B1B3" stroke-width="1.5" aria-hidden="true"><path d="M5 11l6-6M6 5h5v5"></path></svg></a>
+<a href="#" style="height: 19.25px; display: flex; align-items: center; gap: 3.5px; padding: 0 5.25px; border-radius: 3.5px; border: 1px solid #26282C; color: #DFE1E5; font-size: 12.25px; text-decoration: none">Linear<svg width="10.5" height="10.5" viewBox="0 0 16 16" fill="none" stroke="#B0B1B3" stroke-width="1.5" aria-hidden="true"><path d="M5 11l6-6M6 5h5v5"></path></svg></a>
+</div>
+</div>
+
+<div style="flex: none; height: 28px; display: flex; align-items: center; gap: 5.25px; padding: 0 7px">
+<span style="flex: 1; font-size: 10.5px; color: #B0B1B3">Your review · round 1</span>
+<span style="font-size: 10.5px; color: #B0B1B3">6 of 8 sent</span>
+</div>
+
+<div style="flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; padding: 0 3.5px">
+<sc-for list="{{sections}}" as="sec" hint-placeholder-count="3">
+<button class="li" style="height: 24.5px; display: flex; align-items: center; gap: 5.25px; padding: 0 3.5px; border-radius: 3.5px">
+<span style="{{sec.chev}}"><svg width="10.5" height="10.5" viewBox="0 0 16 16" fill="none" stroke="#B0B1B3" stroke-width="1.6" aria-hidden="true"><path d="M4 6l4 4 4-4"></path></svg></span>
+<span style="flex: 1; font-weight: 500">{{sec.title}}</span>
+<span style="font-size: 10.5px; color: #B0B1B3">{{sec.meta}}</span>
+</button>
+<sc-for list="{{sec.items}}" as="it" hint-placeholder-count="3">
+<label class="li" style="display: flex; align-items: flex-start; gap: 5.25px; padding: 3.5px 3.5px 3.5px 17.5px; border-radius: 3.5px; cursor: pointer">
+<span style="{{it.box}}"><sc-if value="{{it.on}}" hint-placeholder-val="{{false}}"><svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="#3474F0" stroke-width="2.2" aria-hidden="true"><path d="M3 8.5l3.2 3L13 4.5"></path></svg></sc-if></span>
+<span style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1.75px">
+<span style="line-height: 16.5px">{{it.text}}</span>
+<span style="font-size: 10.5px; color: #B0B1B3">{{it.sub}}</span>
+</span>
+<span style="{{it.tagStyle}}">{{it.tag}}</span>
+</label>
+</sc-for>
+</sc-for>
+</div>
+
+<div style="flex: none; display: flex; flex-direction: column; gap: 7px; padding: 7px 10.5px 10.5px; border-top: 1px solid #26282C; background: #26282C">
+<div style="display: flex; align-items: center; gap: 7px; padding: 5.25px 7px; border-radius: 3.5px; background: #57965D1A; border: 1px solid #57965D55">
+<span style="width: 7px; height: 7px; border-radius: 50%; background: #57965D; flex: none"></span>
+<span style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1.75px">
+<span style="font-weight: 500; color: #57965D">Sent to coding agent</span>
+<span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 10.5px; color: #B0B1B3">Round 1 · 6 items · 3:12 PM</span>
+</span>
+<a href="#" style="height: 15.75px; flex: none; display: flex; align-items: center; gap: 3.5px; padding: 0 5.25px; border-radius: 3.5px; border: 1px solid #393B41; color: #DFE1E5; font-size: 10.5px; text-decoration: none">Open agent thread<svg width="10.5" height="10.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M5 11l6-6M6 5h5v5"></path></svg></a>
+</div>
+<span style="font-size: 10.5px; color: #6F737A; line-height: 15px">After you send, the band turns green and the draft is read only. The agent fixes the items in its own thread. The time is a sample value.</span>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":340,"height":1040}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const box = on => `width:14px;height:14px;flex:none;margin-top:1.25px;box-sizing:border-box;border-radius:1.75px;border:1px solid ${on ? '#3474F0' : '#26282C'};background:${on ? '#21428340' : '#26282B'};display:flex;align-items:center;justify-content:center`;
+    const tag = (t, c) => `font-size:10.5px;flex:none;padding:0 3.5px;border-radius:3.5px;color:${c};border:1px solid ${c}55`;
+    const item = (text, sub, on, t, c) => ({ text, sub, on, box: box(on), tag: t || '', tagStyle: t ? tag(t, c) : 'display:none' });
+    const sec = (title, meta, open, items) => ({ title, meta, items: open ? items : [], chev: `display:flex;transform:rotate(${open ? 0 : -90}deg)` });
+    return { sections: [
+      sec('Findings', '1 of 3', true, [
+        item('MCP off and on stores the redacted API key', 'harness.mjs:161 · every later MCP call gets a 401', true, 'High', '#FA6675'),
+        item('Task broker port is not picked free', 'harness.mjs:99', false, 'High', '#FA6675'),
+        item('Child inherits the shell n8n settings', 'harness.mjs:97', false, 'High', '#FA6675')
+      ]),
+      sec('Acceptance cases', '5 of 5', true, [
+        item('AT3 · Scenario script uses every helper', 'search_workflows lists a hidden workflow', true, 'Fail', '#FA6675'),
+        item('AT5 · Smoke with env.sh sourced', 'Owner setup answers 400', true, 'Fail', '#FA6675'),
+        item('AT9 · Two smoke runs at the same time', 'Task broker port 5679 in use', true, 'Fail', '#FA6675'),
+        item('AT8 · Ctrl-C during a smoke run', 'The n8n child keeps running', true, 'Fail', '#FA6675'),
+        item('X1 · A second setMcpAccess(true)', 'Stores the redacted key', true, 'Fail', '#FA6675')
+      ]),
+      sec('Your comments', '0', false, []),
+      sec('Below the floor', '4 Medium and Low', false, [])
+    ] };
+  }
+}
+</script>
+</body>
+</html>

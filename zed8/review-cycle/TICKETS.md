@@ -1,0 +1,344 @@
+# Review cycle redesign: tickets
+
+Tracker for `SPEC.md`. Each ticket is a vertical slice that you can see work in the dev build. "Blocked by" names the tickets that must be done first. Work the frontier: any ticket whose blockers are all done.
+
+Status words: `ready-for-agent`, `in progress`, `done`.
+
+Every ticket is done only when the harness in `SPEC.md` ("Testing Decisions") passes: the logic and behavior tests, the visual runner, and the comparison with the design. Each ticket ends with the same two criteria for this.
+
+Two skill changes are tracked in the n8n-sdlc-skills repo, in `TICKETS-zed8-review-cycle.md` on the branch `zed8-review-cycle` (worktree `~/workspace/n8n-sdlc-skills-review-cycle`): S1, the agent review without the findings gate, and S2, the guide diagram as data. A ticket here names them as "S1" and "S2" in "Blocked by". Number 19 is not used, because S2 replaces it.
+
+## Tickets
+
+### 01: Run the dev build on the fixtures
+
+**What to build:** A dev build of Zed8 that starts from the worktree with its own user data folder. It reads review data only from `zed8/review-cycle/fixtures/`. Your daily Zed8 and your real review folders do not change.
+
+**Blocked by:** None (can start immediately)
+
+**Status:** ready-for-agent
+
+- [ ] A script in the worktree builds and starts the dev build with its own user data folder.
+- [ ] One setting or environment variable sets the review folder and the Plannotator guides folder. Without it, the build uses the real folders, as today.
+- [ ] The dev script sets both folders to the fixtures.
+- [ ] Opening PR 47233 in the dev build shows its real agent review, acceptance test and guide from the fixtures.
+- [ ] A dev run writes nothing under `~/workspace/n8n-reviews` or `~/.plannotator`.
+- [ ] The visual test runner has a case for each view of this work (the sidebar, the dock, each review tab, the item tabs, the guide, the spec tab), rendered from the fixtures as they look today.
+- [ ] Each case saves its first baseline.
+- [ ] A helper loads a fixture review folder for the logic tests and the behavior tests.
+- [ ] A fake GitHub client and a fake agent thread exist for the behavior tests.
+- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+### 02: Remove Verify
+
+**What to build:** The review dock and the draft have no Verify step. The Verify card, the `Verify round 1` button, the verify run and its states are gone.
+
+**Blocked by:** None (can start immediately)
+
+**Status:** ready-for-agent
+
+- [ ] No Verify card, button or state shows anywhere in the dock or the draft.
+- [ ] Posting a draft does not wait for a verify run.
+- [ ] The Verify step of the agent review row (the skill's own verify pass) is not affected.
+- [ ] Tests that covered Verify are removed. The other review tests pass.
+- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+### 03: The agent review ends when it writes its findings
+
+**What to build:** Zed8 stops waiting for the findings gate. When the agent review writes its findings, its state is done. The "Done" button and gate 2 leave the Findings tab.
+
+**Blocked by:** S1 (n8n-sdlc-skills)
+
+**Status:** ready-for-agent
+
+- [ ] With the S1 skill branch, Zed8 shows the agent review as done when the findings are written.
+- [ ] The "Done" button and gate 2 are gone from the Findings tab.
+- [ ] A real review with the current skill still works in the daily Zed8.
+- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+### 04: The agent review row in the sidebar
+
+**What to build:** In the threads sidebar, the agent review is a row with its own icon and a state line with the result in words. Under it are its steps: Plan, Lenses, Verify, Findings. This is the first use of the review state (test seam 1).
+
+**Blocked by:** 01, 03
+
+**Status:** ready-for-agent
+
+- [ ] The review state reads a review folder and gives the row kind, state, result line and steps.
+- [ ] The agent review row of PR 47233 shows "Done: 3 High findings" in green, and four green steps.
+- [ ] A running review shows the step that runs now, in blue.
+- [ ] Tests for the review state use the fixtures of PR 47233, PR 46664 and PR 47461.
+- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+### 05: Acceptance test and guided review rows
+
+**What to build:** The acceptance test and the guided review are rows with their own icons, result lines and steps. Acceptance test: Charter, Instance, Run, Results. If cases fail, Results is red. Guided review: one step for each chapter.
+
+**Blocked by:** 04
+
+**Status:** ready-for-agent
+
+- [ ] The acceptance test row of PR 47233 shows "Done: 7 passed, 5 failed" and a red Results step.
+- [ ] The guided review row shows one step per chapter and "Ready: 0 of 3 chapters read".
+- [ ] A plain terminal thread keeps its own icon and no steps.
+- [ ] The review state tests cover both kinds.
+- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+### 06: Status filters in the sidebar
+
+**What to build:** Under the search box: All, Waits, Running, Stuck and Done, each with a count. A filter hides rows and keeps the worktree groups in their order.
+
+**Blocked by:** 04
+
+**Status:** ready-for-agent
+
+- [ ] Each filter shows its count.
+- [ ] A filter with no thread is disabled.
+- [ ] A filter does not reorder rows or groups.
+- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+### 07: Worktree heading, next action and footer
+
+**What to build:** A worktree heading shows the PR number and title, and under it the branch and the tokens of the group. A selected row that waits on you shows its next action. The "Today" tokens and price leave the footer.
+
+**Blocked by:** 04
+
+**Status:** ready-for-agent
+
+- [ ] The heading of PR 47233 shows "#47233" and its title, then the branch and the tokens.
+- [ ] The gray thread count is gone.
+- [ ] A selected waiting row shows its next action, for example "Review 3 findings".
+- [ ] The footer has no "Today" tokens, no price and no token popover.
+- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+### 08: A review row opens its terminal and its result
+
+**What to build:** A click on a review row opens its session terminal in the agent panel and its result tab in the editor pane: Findings, Acceptance test or Guide. The right dock does not change.
+
+**Blocked by:** 05
+
+**Status:** ready-for-agent
+
+- [ ] A click on each kind of review row opens the right terminal and the right tab.
+- [ ] A click on a row never opens or closes the right dock.
+- [ ] A second click focuses the open tab, and does not open a second one.
+- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+### 09: Findings tab cleanup
+
+**What to build:** The Findings tab shows the review summary on top, with four facts beside it: blast radius and its reason, requirements, findings below the floor by severity, and the "For you" note. "Tick Medium and up" and "Ask Claude" are gone. A comment card has Edit and Delete only.
+
+**Blocked by:** 03, 08
+
+**Status:** ready-for-agent
+
+- [ ] The summary and the four facts show for PR 47233.
+- [ ] The findings above the floor are High or Critical only, each with its own tick.
+- [ ] No "Tick Medium and up", "Ask Claude" or "Discuss with Claude" shows.
+- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+### 10: The review dock holds only the PR and the draft
+
+**What to build:** The three review cards and the Tools tab leave the dock. The header shows the PR title, the author and the base branch, with GitHub and Linear buttons. The dock is 340 px wide by default and has no tabs.
+
+**Blocked by:** 05
+
+**Status:** ready-for-agent
+
+- [ ] No review cards and no tabs show in the dock.
+- [ ] The GitHub button opens the PR. The Linear button opens the ticket.
+- [ ] With no ticket key in the branch name, the PR title or the PR body, the Linear button is disabled.
+- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+### 11: Start review from the dock
+
+**What to build:** If the worktree is open and the PR has no review, the dock shows Start review. It starts the agent review, the acceptance test and the guided review, each in its own thread, as Start review in the Work tab does.
+
+**Blocked by:** 10
+
+**Status:** ready-for-agent
+
+- [ ] A PR with no review shows Start review in the dock.
+- [ ] Start review starts three threads, and their rows show in the sidebar.
+- [ ] Start review in the Work tab still works as today.
+- [ ] Both entry points call the same action.
+- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+### 12: The draft store and the dock sections
+
+**What to build:** The dock lists the draft in sections with ticks: Findings, Acceptance cases, Your comments, and Below the floor (collapsed). Each item keeps its source text and your text apart. This is test seam 2.
+
+**Blocked by:** 10
+
+**Status:** ready-for-agent
+
+- [ ] Each section shows how many of its items are ticked.
+- [ ] A line above the sections shows the round and the count: "Your review · round 1 · 6 of 8 in draft".
+- [ ] Failed acceptance cases are ticked by default.
+- [ ] An item with your text shows "Edited".
+- [ ] A new run of a review updates the source text and keeps your text.
+- [ ] GPUI tests tick and untick items and test the counts.
+- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+### 13: Acceptance test tab redesign
+
+**What to build:** The status bar shows the result and the count in the draft, with the New case menu and the evidence folder button. Failed cases come first, each with a tick into the draft. The fail reason is in a red band. Evidence files are tabs. A screenshot case has a Screenshots tab.
+
+**Blocked by:** 08, 12
+
+**Status:** ready-for-agent
+
+- [ ] The status bar of PR 47233 shows "Done: 7 passed, 5 failed" and "5 of 12 in draft".
+- [ ] A line shows the instance, the commit, the times and charter.md.
+- [ ] Ticking a case in the tab ticks it in the dock, and the other way round.
+- [ ] AT2 of PR 47461 shows its four screenshots, one large and the others as a strip.
+- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+### 14: Edit an acceptance case in its own tab
+
+**What to build:** A click on an acceptance case in the dock, or its pencil, opens the case in its own editor tab. The tab edits the title, the screenshots (tick, caption, take, paste, drop), Expected, Observed, Steps and Why it fails.
+
+**Blocked by:** 12
+
+**Status:** ready-for-agent
+
+- [ ] Each item opens in its own tab. Opening it again focuses that tab.
+- [ ] A field with your text has a blue mark.
+- [ ] "Reset to the test's text" brings back the source text.
+- [ ] Your text saves as you type, and the dock shows it at once.
+- [ ] AT5 of PR 46664 opens with its three real screenshots.
+- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+### 15: Edit a finding in its own tab
+
+**What to build:** A finding opens in its own tab. The tab shows its diff lines in the diff view of the guided review, its comment as Markdown, and the agent's text folded below. Dragging the bar on the diff changes the lines. With no lines, the finding goes in the review body.
+
+**Blocked by:** 12
+
+**Status:** ready-for-agent
+
+- [ ] Finding 1 of PR 47233 shows `harness.mjs` lines 161 to 164 with a red bar, inside fold rows.
+- [ ] Dragging the bar changes the line range in the dock.
+- [ ] Removing the lines moves the finding to the review body.
+- [ ] "Reset to the agent's text" undoes your rewrite.
+- [ ] The diff view is one component that ticket 21 can use.
+- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+### 16: Add your own item
+
+**What to build:** "+ Add" in the dock makes an item of your own (an inline comment, a general comment, an acceptance case or a screenshot case) and opens it in a tab.
+
+**Blocked by:** 14, 15
+
+**Status:** ready-for-agent
+
+- [ ] Each of the four kinds opens in a tab with empty fields.
+- [ ] The item stays out of the draft until it has a title.
+- [ ] The item shows in Your comments, or in Acceptance cases for a case.
+- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+### 17: Send the draft
+
+**What to build:** The dock footer sends the draft to GitHub or to the coding agent. On GitHub, the ticked findings and your comments post as one review. An item with lines posts inline, and an item with no lines posts in the body. The ticked acceptance cases post as one separate comment with their screenshots.
+
+**Blocked by:** 12
+
+**Status:** ready-for-agent
+
+- [ ] Send to: GitHub review or Coding agent. As: Comment, Approve or Request changes, and only Comment on your own PR.
+- [ ] The summary field, "Save as pending" and "Submit review" work as today.
+- [ ] With Coding agent, the button reads "Send to agent", and the items have no Must fix or Agent decides switch.
+- [ ] GPUI tests compare the payload with a fake GitHub client and a fake agent thread.
+- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+### 18: The dock status band
+
+**What to build:** A band above the footer says whether the review went out. Yellow "Needs your attention" until you post. Green "Posted to GitHub" or "Sent to coding agent" after, with a link. The draft is read only after it goes out.
+
+**Blocked by:** 17
+
+**Status:** ready-for-agent
+
+- [ ] Before posting: yellow, with "Not posted", the round and the count.
+- [ ] After posting to GitHub: green, with the event, the round, the count, the time and a link to the review.
+- [ ] After sending to the agent: green, with the round, the count, the time and a link to the agent thread.
+- [ ] After either one, the draft cannot be edited.
+- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+### 20: Guide tab with the visual and the chapters
+
+**What to build:** The Guide tab opens with one native visual of the whole PR, three short facts, and the chapters as a reading path. Each part of the visual has its chapter number, and the findings and failed cases show on the part they hit.
+
+**Blocked by:** 08, S2 (n8n-sdlc-skills)
+
+**Status:** ready-for-agent
+
+- [ ] The visual of PR 47233 shows its parts and links, with chapter numbers.
+- [ ] Orange links mark dependencies on routes that are not a public contract.
+- [ ] Pointing at a chapter turns its part blue.
+- [ ] Each chapter row shows its files, and the findings and failed cases on them.
+- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+### 21: Chapter tab and its diff
+
+**What to build:** A chapter opens as its own tab. The tab has a small copy of the visual, the chapter text, its diagram, its concepts and its files. A note field writes to the draft. "Open the diff" shows the guide's picks with fold rows. An orange bar marks internal routes, and a red bar with its card marks a finding.
+
+**Blocked by:** 15, 20
+
+**Status:** ready-for-agent
+
+- [ ] Chapter 2 of PR 47233 shows where it sits on the small visual.
+- [ ] The note field adds an item to Your comments.
+- [ ] "Mark as read" ticks the chapter step in the sidebar and opens the next chapter.
+- [ ] The diff shows three picks by default, and a switch shows the whole file.
+- [ ] Ticking a finding card in the diff ticks it in the dock.
+- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+### 22: Empty states
+
+**What to build:** Every view that has nothing to show uses one pattern: a dot in the state color, a title, a line that says when the content comes, and one main action at most. Gray is nothing started, blue is running, green is done with nothing to show.
+
+**Blocked by:** 06, 11, 13, 18, 20
+
+**Status:** ready-for-agent
+
+- [ ] Sidebar: no threads at all, and a filter with no match.
+- [ ] Dock: no PR, no review yet, reviews running with an empty draft, and nothing to post with Approve on GitHub.
+- [ ] Tabs: Findings running and none found, acceptance test writing its charter and all passed, guide being written, and a new item from "+ Add".
+- [ ] A running empty state names the same step as the sidebar row.
+- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+### 23: Spec review restyle
+
+**What to build:** The spec tab gets the new look with the same flow: the tab bar, a status bar with "Waits on you", the comment count and a Linear link, and Send feedback and Approve on the right, with Approve as the main button. The spec shows as Markdown with line numbers. A comment shows under its line.
+
+**Blocked by:** None (can start immediately)
+
+**Status:** ready-for-agent
+
+- [ ] Commenting, Send feedback and Approve work as today.
+- [ ] Hovering a line shows "+", and a comment shows under its line with a blue bar.
+- [ ] The spec shows only in its tab, not in the dock and not as a sidebar step.
+- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
