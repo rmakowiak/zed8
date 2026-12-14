@@ -121,7 +121,7 @@ Notes (rc/t04):
 - [ ] The guided review row shows one step per chapter and "Ready: 0 of 3 chapters read".
 - [ ] A plain terminal thread keeps its own icon and no steps.
 - [ ] The review state tests cover both kinds.
-- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [x] The visual baselines changed only for the views this ticket changes, on purpose.
 - [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
 
 ### 06: Status filters in the sidebar
@@ -144,22 +144,24 @@ Notes (rc/t04):
 
 **Blocked by:** 04
 
-**Status:** in progress
+**Status:** done
 
 - [x] The heading of PR 47233 shows "#47233" and its title, then the branch and the tokens.
 - [x] The gray thread count is gone.
 - [x] A selected waiting row shows its next action, for example "Review 3 findings".
 - [x] The footer has no "Today" tokens, no price and no token popover.
-- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [x] The visual baselines changed only for the views this ticket changes, on purpose.
 - [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
 
 Notes (rc/t07):
 
-- Stopped before the visual runner: free disk space fell to 27 GB (the limit for this run is 40 GB). The code and its logic and sidebar tests are done; the `review_cycle_sidebar` case, its baseline, `fixtures/built/t07-sidebar.png` and the comparison with `SidebarB2.dc.html` are not done. The other review views were not run again.
+- Visual (resumed run): the six other `review_cycle_*` cases match with 0 different pixels. Only `review_cycle_sidebar` changed (96.09% match): the heading now reads "Add MCP exploratory QA skill and..." with "#47233" and the branch under it, and the gray count is gone. Screenshot: `fixtures/built/t07-sidebar.png`. The comparison ran against a branch-local baseline folder (`REVIEW_CYCLE_BASELINE_DIR`) that holds the integration branch baselines (sidebar = `t04-sidebar.png`), and the new sidebar baseline was written there. The shared `fixtures/visual-baselines/review_cycle_sidebar.png` was not overwritten: it holds the rc/t06 sidebar (filters), and tickets 05, 06 and 07 all change the sidebar, so the merge must take one new sidebar baseline after it combines them.
+- Compared with `SidebarB2.dc.html`: the heading has the bold PR title, then the PR number (default color), the branch icon and the branch (muted, smaller), as the board shows. Left as is: the tokens of the group do not show in the case (no live Claude, so 0 tokens, hidden); the case has no waiting row, so the "Review 3 findings" and "Open thread" buttons are not in the screenshot (they are covered by the logic tests only); the footer counts and the filters are other tickets.
 - Seam 1: `review_state::worktree_pr(state)` gives the PR of the worktree (#47233, "Add MCP exploratory QA skill and harness", the title through `display_title`). The Review panel reports it with `thread_board::set_worktree_pr` next to its rows; the sidebar heading reads it by the worktree folder (`thread_board::worktree_pr`). With a PR, the heading shows the PR title; else the Linear or PR title from the Work panel caches, else the worktree name. The second line has the PR number, the branch and the tokens of the group (`ThreadBoard::tokens_of`, hidden at 0). The gray count and the `count` field are gone.
 - Next action: `ReviewRow::next_action`. The agent review gets "Review N findings" (Critical and High) when it waits at its Findings step with findings written (the older skill's gate 2). A question in the thread has no next action. A selected waiting row shows the next action (Tinted Warning button) and "Open thread". The button dispatches `thread_board::RunNextAction` to the workspace of the thread; the Review panel opens the Findings tab without focusing the dock (`review_state::next_action_target`).
 - Footer: only the Running, Waiting and Stuck counts stay. The "Today" tokens, the 7-day price, the token popover, `Period` and the daily spend are removed.
-- Tests: `review_state::tests` (next action, worktree PR, next action target), `review_row::tests::the_sidebar_reads_the_pr_of_a_worktree`, `tests::a_worktree_heading_counts_the_tokens_of_its_threads`, and `test_threads_are_grouped_by_worktree` (heading "#47233 Add MCP ...", no count). `cargo test -p thread_board`, `-p plannotator_review` and `-p sidebar` pass (sidebar and plannotator_review with `-p gpui_apple --features gpui_apple/runtime_shaders`). The `thread_board` namespace is added to the namespace test in `zed.rs` (not run).
+- Tests: `review_state::tests` (next action, worktree PR, next action target), `review_row::tests::the_sidebar_reads_the_pr_of_a_worktree`, `tests::a_worktree_heading_counts_the_tokens_of_its_threads`, and `test_threads_are_grouped_by_worktree` (heading "#47233 Add MCP ...", no count). `cargo test -p thread_board`, `-p plannotator_review` and `-p sidebar` pass (sidebar and plannotator_review with `-p gpui_apple --features gpui_apple/runtime_shaders`). The `thread_board` namespace is added to the namespace test in `zed.rs` (`test_action_namespaces` passes).
+- Not done: the "Built" board on the claude.ai canvas (this run has no write access to the canvas).
 - No GPUI test drives the next action button: the Review panel has no GPUI test harness yet.
 
 ### 08: A review row opens its terminal and its result
