@@ -706,6 +706,119 @@ pub fn your_key(path: &str, line: u32, text: &str) -> String {
     format!("you:{path}:{line}:{:08x}", hash as u32)
 }
 
+/// What "+ Add" in the dock makes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AddKind {
+    InlineComment,
+    GeneralComment,
+    Case,
+    ScreenshotCase,
+}
+
+impl AddKind {
+    pub const ALL: [AddKind; 4] = [
+        AddKind::InlineComment,
+        AddKind::GeneralComment,
+        AddKind::Case,
+        AddKind::ScreenshotCase,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AddKind::InlineComment => "Inline comment",
+            AddKind::GeneralComment => "General comment",
+            AddKind::Case => "Acceptance case",
+            AddKind::ScreenshotCase => "Screenshot case",
+        }
+    }
+}
+
+const ADDED_COMMENT_PREFIX: &str = "you:new-";
+
+/// A comment that you made with "+ Add", not from a line of a guide chapter.
+pub fn is_added_comment(key: &str) -> bool {
+    key.starts_with(ADDED_COMMENT_PREFIX)
+}
+
+fn has_title(title: Option<&str>) -> bool {
+    title.is_some_and(|title| !title.trim().is_empty())
+}
+
+impl Item {
+    /// A comment from "+ Add" with no title yet: it never posts.
+    pub fn waits_for_title(&self) -> bool {
+        is_added_comment(&self.key) && !has_title(self.title.as_deref())
+    }
+}
+
+/// An empty comment of yours from "+ Add", out of the draft until it has a
+/// title. An inline comment starts on `path`, with no lines yet.
+pub fn new_comment(round: &Round, path: Option<String>) -> Item {
+    let next = round
+        .items
+        .iter()
+        .filter_map(|item| item.key.strip_prefix(ADDED_COMMENT_PREFIX)?.parse::<u32>().ok())
+        .max()
+        .unwrap_or(0)
+        + 1;
+    Item {
+        key: format!("{ADDED_COMMENT_PREFIX}{next}"),
+        source: Source::You,
+        path,
+        include: false,
+        ..Default::default()
+    }
+}
+
+impl Round {
+    /// The title and text of a comment from "+ Add". Its first title puts it
+    /// in the draft, and with no title it leaves the draft.
+    pub fn set_comment_text(&mut self, key: &str, title: String, body: String) -> bool {
+        if !self.is_open() || !is_added_comment(key) {
+            return false;
+        }
+        let Some(item) = self.items.iter_mut().find(|item| item.key == key) else {
+            return false;
+        };
+        let had_title = has_title(item.title.as_deref());
+        let title = title.trim().to_string();
+        item.title = (!title.is_empty()).then_some(title);
+        item.body = body;
+        match (had_title, has_title(item.title.as_deref())) {
+            (false, true) => item.include = true,
+            (_, false) => item.include = false,
+            (true, true) => {}
+        }
+        true
+    }
+
+    /// The file of a comment from "+ Add". A new file drops the lines.
+    pub fn set_comment_path(&mut self, key: &str, path: Option<String>) -> bool {
+        if !self.is_open() || !is_added_comment(key) {
+            return false;
+        }
+        let Some(item) = self.items.iter_mut().find(|item| item.key == key) else {
+            return false;
+        };
+        if item.path != path {
+            item.path = path;
+            item.line = None;
+            item.line_end = None;
+        }
+        true
+    }
+
+    /// Deletes a comment from "+ Add". Other items only untick.
+    pub fn delete_comment(&mut self, key: &str) -> bool {
+        if !self.is_open() || !is_added_comment(key) {
+            return false;
+        }
+        let before = self.items.len();
+        self.items.retain(|item| item.key != key);
+        self.items.len() != before
+    }
+}
+
 /// GitHub for someone else's PR, the coding agent for your own. Your pick wins.
 pub fn destination(author: &str, me: &str, picked: Option<Destination>) -> Destination {
     match picked {
@@ -861,7 +974,7 @@ pub struct PlanContext<'a> {
 }
 
 pub fn plan(round: &Round, context: &PlanContext) -> Plan {
-    let included: Vec<&Item> = round.included().collect();
+    let included: Vec<&Item> = round.included().filter(|item| !item.waits_for_title()).collect();
     let manual: Vec<&Item> = included.iter().copied().filter(|item| item.source == Source::Manual).collect();
     let manual_alone = manual.iter().any(|item| !item.attachments.is_empty());
     let mut comments = Vec::new();
@@ -1451,6 +1564,56 @@ mod tests {
         assert_eq!(your_key("a.ts", 3, "Why?"), your_key("a.ts", 3, "Why?"));
         assert_ne!(your_key("a.ts", 3, "Why?"), your_key("a.ts", 4, "Why?"));
         assert!(your_key("a.ts", 3, "Why?").starts_with("you:a.ts:3:"));
+    }
+
+    #[test]
+    fn an_added_comment_joins_the_draft_with_its_first_title() {
+        let mut round = Round::new(1, 1, "abc");
+        let comment = new_comment(&round, None);
+        assert_eq!(comment.key, "you:new-1");
+        round.items.push(comment);
+        assert_eq!(new_comment(&round, None).key, "you:new-2");
+
+        round.set_comment_text("you:new-1", "  ".into(), "Some text".into());
+        assert!(!round.items[0].include, "no title: out of the draft");
+        assert!(round.items[0].waits_for_title());
+
+        round.set_comment_text("you:new-1", "Why a new client?".into(), "Some text".into());
+        assert!(round.items[0].include);
+        round.set_ticked("you:new-1", false);
+        round.set_comment_text("you:new-1", "Why a new client here?".into(), "Some text".into());
+        assert!(!round.items[0].include, "your untick stays while you type");
+
+        round.set_ticked("you:new-1", true);
+        round.set_comment_text("you:new-1", String::new(), "Some text".into());
+        assert!(!round.items[0].include, "a cleared title takes it out");
+        assert!(round.delete_comment("you:new-1"));
+        assert!(round.items.is_empty());
+    }
+
+    #[test]
+    fn an_added_comment_with_no_title_never_posts() {
+        let mut round = Round::new(1, 1, "abc");
+        let mut comment = new_comment(&round, None);
+        comment.include = true;
+        comment.body = "Text with no title".into();
+        round.items.push(comment);
+        let plan = plan(&round, &plan_context(&Commentable::default()));
+        assert!(!plan.review.body.contains("Text with no title"));
+    }
+
+    #[test]
+    fn an_inline_comment_loses_its_lines_on_a_new_file() {
+        let mut round = Round::new(1, 1, "abc");
+        round.items.push(new_comment(&round, Some("a.ts".into())));
+        round.set_lines("you:new-1", Some((3, 5)));
+        round.set_comment_path("you:new-1", Some("a.ts".into()));
+        assert_eq!(round.items[0].line, Some(3));
+        round.set_comment_path("you:new-1", Some("b.ts".into()));
+        assert_eq!(
+            (round.items[0].path.as_deref(), round.items[0].line),
+            (Some("b.ts"), None)
+        );
     }
 
     // Decide

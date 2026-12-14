@@ -3763,6 +3763,7 @@ const REVIEW_CYCLE_CASES: &[&str] = &[
     "review_cycle_open_acceptance_test",
     "review_cycle_open_guided_review",
     "review_cycle_case_tab",
+    "review_cycle_new_comment",
 ];
 
 #[cfg(target_os = "macos")]
@@ -3902,8 +3903,12 @@ fn run_review_cycle_visual_tests(
         counts.record("review_cycle_dock_start", result);
     }
     if selector.selected("review_cycle_case_tab") {
-        let result = run_review_cycle_case_tab_case(app_state, cx, update_baseline);
+        let result = run_review_cycle_case_tab_case(app_state.clone(), cx, update_baseline);
         counts.record("review_cycle_case_tab", result);
+    }
+    if selector.selected("review_cycle_new_comment") {
+        let result = run_review_cycle_new_comment_case(app_state, cx, update_baseline);
+        counts.record("review_cycle_new_comment", result);
     }
     counts
 }
@@ -4008,12 +4013,51 @@ fn run_review_cycle_case_tab_case(
     cx: &mut VisualTestAppContext,
     update_baseline: bool,
 ) -> Result<TestResult> {
+    run_review_cycle_item_tab_case(
+        "review_cycle_case_tab",
+        "pr-46664",
+        plannotator_review::test_support::ReviewView::AcceptanceCase("AT5"),
+        app_state,
+        cx,
+        update_baseline,
+    )
+}
+
+/// A new comment from "+ Add" in its tab, on its own copy of the fixture,
+/// so the other cases do not see the comment.
+#[cfg(target_os = "macos")]
+fn run_review_cycle_new_comment_case(
+    app_state: Arc<AppState>,
+    cx: &mut VisualTestAppContext,
+    update_baseline: bool,
+) -> Result<TestResult> {
+    run_review_cycle_item_tab_case(
+        "review_cycle_new_comment",
+        "pr-47233",
+        plannotator_review::test_support::ReviewView::NewComment,
+        app_state,
+        cx,
+        update_baseline,
+    )
+}
+
+/// One item tab of the review draft, opened from the Review panel, with the
+/// panel closed for the screenshot.
+#[cfg(target_os = "macos")]
+fn run_review_cycle_item_tab_case(
+    name: &str,
+    target: &str,
+    view: plannotator_review::test_support::ReviewView,
+    app_state: Arc<AppState>,
+    cx: &mut VisualTestAppContext,
+    update_baseline: bool,
+) -> Result<TestResult> {
     use plannotator_review::{
         ReviewPanel,
-        test_support::{ReviewView, add_review_panel, open_review_view},
+        test_support::{add_review_panel, open_review_view},
     };
 
-    let fixture = plannotator_review::test_support::FixtureReview::load("pr-46664")?
+    let fixture = plannotator_review::test_support::FixtureReview::load(target)?
         .context("no review fixtures")?;
     let _data = fixture.use_data();
     cx.update(|cx| {
@@ -4058,7 +4102,7 @@ fn run_review_cycle_case_tab_case(
     settle(cx);
     // Not inside an update of the workspace: opening a tab updates it.
     cx.update_window(window.into(), |_, window, cx| {
-        open_review_view(&panel, ReviewView::AcceptanceCase("AT5"), window, cx)
+        open_review_view(&panel, view, window, cx)
     })?;
     settle(cx);
     window.update(cx, |workspace, window, cx| {
@@ -4066,8 +4110,8 @@ fn run_review_cycle_case_tab_case(
     })?;
     settle(cx);
     let result = run_visual_test_with_baseline(
-        "review_cycle_case_tab",
-        review_cycle_baseline("review_cycle_case_tab"),
+        name,
+        review_cycle_baseline(name),
         window.into(),
         cx,
         update_baseline,

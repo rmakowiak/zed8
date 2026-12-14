@@ -28,6 +28,8 @@ pub(crate) struct DraftUi {
     pub summary: Option<SummaryEditor>,
     pub summary_save: Option<Task<()>>,
     pub decision_menu: PopoverMenuHandle<ContextMenu>,
+    /// The menu of "+ Add" in the dock.
+    pub add_menu: PopoverMenuHandle<ContextMenu>,
     /// Draft events of every chapter and findings tab, by tab.
     pub tab_subscriptions: HashMap<EntityId, Subscription>,
     /// Sections of the draft list that you opened or closed.

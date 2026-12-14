@@ -15,7 +15,7 @@ use gpui::{
     Subscription, TextStyleRefinement, WeakEntity, Window, img, px,
 };
 use std::{collections::HashMap, path::PathBuf};
-use ui::{Checkbox, ToggleState, Tooltip, prelude::*};
+use ui::{Checkbox, Indicator, ToggleState, Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::{Item, item::ItemEvent};
 
@@ -221,6 +221,17 @@ impl CaseView {
         cx.defer(move |cx| {
             panel
                 .update(cx, |panel, cx| write(panel, &case_id, cx))
+                .log_err();
+        });
+    }
+
+    fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let panel = self.panel.clone();
+        let key = self.tab.key.clone();
+        // The panel closes this tab.
+        window.defer(cx, move |window, cx| {
+            panel
+                .update(cx, |panel, cx| panel.delete_your_item(&key, window, cx))
                 .log_err();
         });
     }
@@ -536,8 +547,12 @@ fn is_image(path: &std::path::Path) -> bool {
 impl EventEmitter<ItemEvent> for CaseView {}
 
 impl Focusable for CaseView {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus_handle.clone()
+    /// A new case of yours opens with the cursor in its title.
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        match self.field_editor(CaseField::Title) {
+            Some(title) if self.tab.waits_for_title => title.focus_handle(cx),
+            _ => self.focus_handle.clone(),
+        }
     }
 }
 
@@ -589,12 +604,26 @@ impl Render for CaseView {
                 };
                 Self::render_tag(tag, color, cx)
             }))
+            .when(self.tab.own, |header| {
+                header.child(Self::render_tag("Your case", Color::Info, cx))
+            })
             .child(Self::render_tag(self.tab.post_line, Color::Muted, cx))
             .when(self.tab.edited, |header| {
                 header.child(Self::render_tag("Edited", Color::Info, cx))
             })
             .child(div().flex_1())
-            .child(
+            .when(self.tab.own && !self.tab.read_only, |header| {
+                header.child(
+                    div().debug_selector(|| "case-delete".into()).child(
+                        Button::new("case-delete", "Delete")
+                            .style(ButtonStyle::Subtle)
+                            .label_size(LabelSize::Small)
+                            .color(Color::Muted)
+                            .on_click(cx.listener(|this, _, window, cx| this.delete(window, cx))),
+                    ),
+                )
+            })
+            .when(!self.tab.own, |header| header.child(
                 div().debug_selector(|| "case-reset".into()).child(
                     Button::new("case-reset", "Reset to the test's text")
                         .style(ButtonStyle::Subtle)
@@ -602,7 +631,20 @@ impl Render for CaseView {
                         .disabled(!self.tab.edited || self.tab.read_only)
                         .on_click(cx.listener(|this, _, _, cx| this.reset(cx))),
                 ),
-            );
+            ));
+        let band = self.tab.waits_for_title.then(|| {
+            h_flex()
+                .debug_selector(|| "case-waits-for-title".into())
+                .flex_none()
+                .w_full()
+                .h(px(32.))
+                .px(DynamicSpacing::Base12.rems(cx))
+                .gap_2()
+                .border_b_1()
+                .border_color(colors.border_variant)
+                .child(Indicator::dot().color(Color::Warning))
+                .child(Label::new("Not in the draft until it has a title").color(Color::Warning))
+        });
         let body = v_flex()
             .id("case-body")
             .flex_1()
@@ -649,16 +691,22 @@ impl Render for CaseView {
             .child(
                 Label::new(if self.tab.read_only {
                     "This round is sending or pending on GitHub. Finish it in the Review dock first."
+                } else if self.tab.own {
+                    "Your text saves as you type, and the dock shows it at once."
                 } else {
                     "Your text saves as you type, and the dock shows it at once. A new run of the test keeps it."
                 })
                 .size(LabelSize::Small)
                 .color(Color::Muted),
             );
-        h_flex()
+        v_flex()
+            .size_full()
+            .bg(colors.editor_background)
+            .children(band)
+            .child(h_flex()
             .key_context("CaseView")
             .track_focus(&self.focus_handle)
-            .size_full()
+            .w_full().flex_1().min_h_0()
             .justify_center()
             .bg(colors.editor_background)
             .on_mouse_down(
@@ -698,6 +746,6 @@ impl Render for CaseView {
                     .child(header)
                     .child(body)
                     .child(footer),
-            )
+            ))
     }
 }

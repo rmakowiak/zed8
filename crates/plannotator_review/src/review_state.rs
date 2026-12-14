@@ -305,6 +305,10 @@ pub struct CaseTab {
     pub shots: Vec<CaseShot>,
     /// "Screenshots · 2 of 3 go".
     pub shots_meta: String,
+    /// A case of yours: from "+ Add" or the New case menu.
+    pub own: bool,
+    /// A case of yours with no title: it waits outside the draft.
+    pub waits_for_title: bool,
 }
 
 const TAB_TITLE_CHARS: usize = 30;
@@ -382,11 +386,17 @@ pub fn case_tab(state: &PanelState, case_id: &str) -> Option<CaseTab> {
         .first()
         .map(|field| field.text.trim().to_string())
         .unwrap_or_default();
-    let ticked = case.include;
+    let own = case.is_yours();
+    let waits_for_title = own && title.is_empty();
+    let ticked = case.include && !waits_for_title;
     let going = shots.iter().filter(|shot| shot.ticked).count();
     Some(CaseTab {
-        tab_title: format!("{case_id} · {}", short_title(&title)),
+        tab_title: match title.as_str() {
+            "" if own => format!("{case_id} · New case"),
+            title => format!("{case_id} · {}", short_title(title)),
+        },
         tag: match case.status.as_str() {
+            _ if own => None,
             "fail" => Some("Fail".to_string()),
             "blocked" => Some("Blocked".to_string()),
             "pass" => Some("Pass".to_string()),
@@ -394,6 +404,8 @@ pub fn case_tab(state: &PanelState, case_id: &str) -> Option<CaseTab> {
         },
         ticked,
         post_line: if ticked { "Goes in the acceptance test post" } else { "Not in the draft" },
+        own,
+        waits_for_title,
         edited: item.is_some_and(|item| item.yours.has_text() || item.edited),
         read_only: last.is_some_and(|round| !round.is_open() && round.state != RoundState::Sent),
         shots_meta: format!("Screenshots · {going} of {} go", shots.len()),
@@ -482,9 +494,24 @@ pub struct FindingEdit {
     pub agent_text: String,
     pub edited: bool,
     pub ticked: bool,
+    /// A comment of yours from "+ Add", not a finding of the agent review.
+    pub own: bool,
 }
 
 impl FindingEdit {
+    /// The yellow band of a comment from "+ Add" with no title.
+    pub fn waits_for_title(&self) -> bool {
+        self.own && self.title.trim().is_empty()
+    }
+
+    /// The tab title: the title, or what the tab is before it has one.
+    pub fn tab_title(&self) -> String {
+        match self.title.trim() {
+            "" if self.own => "New comment".to_string(),
+            title => title.to_string(),
+        }
+    }
+
     pub fn placement(&self) -> String {
         match (self.path.as_deref(), self.lines) {
             (Some(_), Some(_)) => format!(
@@ -517,6 +544,9 @@ impl FindingEdit {
 pub fn finding_edit(state: &PanelState, key: &str) -> Option<FindingEdit> {
     use crate::review_round::RoundState;
 
+    if crate::review_round::is_added_comment(key) {
+        return comment_edit(state, key);
+    }
     let id = key.strip_prefix("agent:")?;
     let draft = draft_sections(state);
     let number = draft
@@ -564,11 +594,38 @@ pub fn finding_edit(state: &PanelState, key: &str) -> Option<FindingEdit> {
         agent_text,
         edited: item.edited,
         ticked: in_draft.is_some_and(|item| item.include),
+        own: false,
+    })
+}
+
+/// A comment of yours from "+ Add" as its tab edits it.
+fn comment_edit(state: &PanelState, key: &str) -> Option<FindingEdit> {
+    use crate::review_round::RoundState;
+
+    let item = state
+        .rounds
+        .last()
+        .filter(|round| round.state != RoundState::Sent)?
+        .items
+        .iter()
+        .find(|item| item.key == key)?;
+    Some(FindingEdit {
+        key: key.to_string(),
+        number: 0,
+        severity: None,
+        path: item.path.clone(),
+        lines: item_lines(item),
+        title: item.title.clone().unwrap_or_default(),
+        body: item.body.clone(),
+        agent_text: String::new(),
+        edited: false,
+        ticked: item.include,
+        own: true,
     })
 }
 
 fn ticked_meta(rows: &[DraftRow]) -> String {
-    match rows.len() {
+    match rows.iter().filter(|row| row.tickable).count() {
         0 => "0".to_string(),
         total => format!(
             "{} of {total}",
@@ -672,20 +729,27 @@ pub fn draft_sections(state: &PanelState) -> DraftSections {
             let why = your(CaseField::WhyItFails).unwrap_or(&case.error);
             let observed = your(CaseField::Observed).unwrap_or(&case.observed);
             let reason = if why.trim().is_empty() { observed } else { why };
+            let untitled = case.is_yours() && case.title.trim().is_empty();
             DraftRow {
-                title: in_draft
-                    .and_then(|item| item.title.clone())
-                    .unwrap_or_else(|| format!("{} · {}", case.id, case.title)),
-                detail: first_sentence(reason),
+                title: match in_draft.and_then(|item| item.title.clone()) {
+                    Some(title) if !untitled => title,
+                    _ if untitled => format!("{} · New case", case.id),
+                    _ => format!("{} · {}", case.id, case.title),
+                },
+                detail: if untitled {
+                    "Not in the draft until it has a title".to_string()
+                } else {
+                    first_sentence(reason)
+                },
                 tag: match case.status.as_str() {
                     "fail" => Some("Fail".to_string()),
                     "blocked" => Some("Blocked".to_string()),
                     "pass" => Some("Pass".to_string()),
                     _ => None,
                 },
-                ticked: case.include,
+                ticked: case.include && !untitled,
                 edited: in_draft.is_some_and(|item| item.edited),
-                tickable: true,
+                tickable: !untitled,
                 key,
             }
         })
@@ -695,22 +759,37 @@ pub fn draft_sections(state: &PanelState) -> DraftSections {
         .into_iter()
         .flat_map(|round| round.items.iter())
         .filter(|item| item.source == Source::You)
-        .map(|item| DraftRow {
-            key: item.key.clone(),
-            title: item
-                .title
-                .clone()
-                .unwrap_or_else(|| first_sentence(&item.body)),
-            detail: place(item.path.as_deref(), item.line),
-            tag: None,
-            ticked: item.include,
-            edited: item.edited,
-            tickable: true,
+        .map(|item| {
+            let added = crate::review_round::is_added_comment(&item.key);
+            let untitled = item.waits_for_title();
+            DraftRow {
+                key: item.key.clone(),
+                title: match &item.title {
+                    _ if untitled => "New comment".to_string(),
+                    Some(title) => title.clone(),
+                    None => first_sentence(&item.body),
+                },
+                detail: if untitled {
+                    "Not in the draft until it has a title".to_string()
+                } else if added {
+                    finding_place(item.path.as_deref(), item_lines(item))
+                } else {
+                    place(item.path.as_deref(), item.line)
+                },
+                tag: None,
+                ticked: item.include && !untitled,
+                edited: item.edited,
+                tickable: !untitled,
+            }
         })
         .collect();
 
     let in_draft = [&findings, &cases, &yours];
-    let total: usize = in_draft.iter().map(|rows| rows.len()).sum();
+    // An item with no title waits outside the draft.
+    let total: usize = in_draft
+        .iter()
+        .map(|rows| rows.iter().filter(|row| row.tickable).count())
+        .sum();
     let ticked: usize = in_draft
         .iter()
         .map(|rows| rows.iter().filter(|row| row.ticked).count())
@@ -2472,5 +2551,120 @@ mod tests {
         assert_eq!(edit.lines, None);
         assert_eq!(edit.placement(), "Goes in the review body");
         assert_eq!(finding_row(&state, "agent:br-01").detail, "Review body");
+    }
+
+    fn open_round(state: &mut PanelState) -> &mut crate::review_round::Round {
+        if state.rounds.last().is_none_or(|round| !round.is_open()) {
+            state.rounds.push(crate::review_round::Round::new(47233, 1, "head"));
+        }
+        state.rounds.last_mut().expect("an open round")
+    }
+
+    #[test]
+    fn an_added_comment_shows_in_your_comments_and_waits_for_its_title() {
+        let Some(review) = fixture("pr-47233") else {
+            return;
+        };
+        let github = review.github();
+        let mut state = review.panel_state(&github);
+        let round = open_round(&mut state);
+        let comment = crate::review_round::new_comment(round, None);
+        round.items.push(comment);
+
+        let draft = draft_sections(&state);
+        assert_eq!(draft.count, "5 of 8 in draft", "no title: not in the draft");
+        let yours = section(&draft, DraftSectionKind::YourComments);
+        assert_eq!(yours.meta, "0");
+        assert_eq!(
+            row_texts(yours),
+            vec![("New comment", "Not in the draft until it has a title", None, false)]
+        );
+        assert!(!yours.rows[0].tickable);
+
+        let edit = finding_edit(&state, "you:new-1").expect("the tab of the new comment");
+        assert!(edit.own && edit.waits_for_title());
+        assert_eq!(edit.tab_title(), "New comment");
+        assert_eq!((edit.title.as_str(), edit.body.as_str()), ("", ""));
+        assert_eq!(edit.placement(), "Goes in the review body");
+
+        open_round(&mut state).set_comment_text(
+            "you:new-1",
+            "Why a second MCP client?".into(),
+            "The harness has one already.".into(),
+        );
+        let draft = draft_sections(&state);
+        assert_eq!(draft.count, "6 of 9 in draft");
+        let yours = section(&draft, DraftSectionKind::YourComments);
+        assert_eq!(yours.meta, "1 of 1");
+        assert_eq!(
+            row_texts(yours),
+            vec![("Why a second MCP client?", "Review body", None, true)]
+        );
+        let edit = finding_edit(&state, "you:new-1").expect("the tab of the comment");
+        assert!(!edit.waits_for_title());
+        assert_eq!(edit.tab_title(), "Why a second MCP client?");
+    }
+
+    #[test]
+    fn an_added_inline_comment_goes_inline_once_it_has_lines() {
+        let Some(review) = fixture("pr-47233") else {
+            return;
+        };
+        let github = review.github();
+        let mut state = review.panel_state(&github);
+        let round = open_round(&mut state);
+        let comment = crate::review_round::new_comment(round, Some("packages/testing/harness.mjs".into()));
+        round.items.push(comment);
+        round.set_comment_text("you:new-1", "Close the client".into(), String::new());
+        let edit = finding_edit(&state, "you:new-1").expect("the tab");
+        assert_eq!(edit.placement(), "Goes in the review body");
+        open_round(&mut state).set_lines("you:new-1", Some((12, 14)));
+        let edit = finding_edit(&state, "you:new-1").expect("the tab");
+        assert_eq!(edit.placement(), "Goes inline on harness.mjs:12–14");
+        let draft = draft_sections(&state);
+        let yours = section(&draft, DraftSectionKind::YourComments);
+        assert_eq!(yours.rows[0].detail, "harness.mjs:12–14");
+    }
+
+    #[test]
+    fn an_added_case_shows_in_acceptance_cases_and_waits_for_its_title() {
+        let Some(review) = fixture("pr-47233") else {
+            return;
+        };
+        let github = review.github();
+        let mut state = review.panel_state(&github);
+        let (_, results) = state.manual_results.as_mut().expect("results");
+        let mut case = crate::manual_test_view::new_your_case(results, crate::manual_test_view::CaseKind::Screenshot);
+        case.include = false;
+        results.cases.push(case);
+
+        let tab = case_tab(&state, "Y1").expect("the tab of the new case");
+        assert!(tab.own && tab.waits_for_title);
+        assert_eq!(tab.tab_title, "Y1 · New case");
+        assert_eq!(tab.tag, None);
+        assert!(tab.fields.iter().all(|field| field.text.is_empty() && !field.yours));
+        assert!(tab.shots.is_empty());
+
+        let draft = draft_sections(&state);
+        assert_eq!(draft.count, "5 of 8 in draft");
+        let cases = section(&draft, DraftSectionKind::AcceptanceCases);
+        assert_eq!(cases.meta, "5 of 5");
+        let row = cases.rows.last().expect("the new case");
+        assert_eq!(
+            (row.title.as_str(), row.detail.as_str(), row.ticked, row.tickable),
+            ("Y1 · New case", "Not in the draft until it has a title", false, false)
+        );
+
+        let (_, results) = state.manual_results.as_mut().expect("results");
+        let case = results.cases.iter_mut().find(|case| case.id == "Y1").expect("Y1");
+        case.title = "The banner hides the Save button".into();
+        case.include = true;
+        let tab = case_tab(&state, "Y1").expect("the tab");
+        assert!(!tab.waits_for_title);
+        assert_eq!(tab.tab_title, "Y1 · The banner hides the Save…");
+        let draft = draft_sections(&state);
+        assert_eq!(draft.count, "6 of 9 in draft");
+        let cases = section(&draft, DraftSectionKind::AcceptanceCases);
+        assert_eq!(cases.rows.last().map(|row| row.title.as_str()), Some("Y1 · The banner hides the Save button"));
     }
 }

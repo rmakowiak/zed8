@@ -526,6 +526,8 @@ pub enum ReviewView {
     AcceptanceCase(&'static str),
     /// An item of the draft in its own tab, by its key, such as `agent:br-01`.
     Item(&'static str),
+    /// A new general comment from "+ Add" in the dock.
+    NewComment,
 }
 
 /// Opens `view` from the Review panel, as its buttons do.
@@ -546,6 +548,9 @@ pub fn open_review_view(
         ReviewView::Draft => panel.open_draft_tab(window, cx),
         ReviewView::AcceptanceCase(case_id) => panel.open_case_tab(case_id, window, cx),
         ReviewView::Item(key) => panel.open_draft_item(key, window, cx),
+        ReviewView::NewComment => {
+            panel.add_draft_item(crate::review_round::AddKind::GeneralComment, window, cx)
+        }
     });
 }
 

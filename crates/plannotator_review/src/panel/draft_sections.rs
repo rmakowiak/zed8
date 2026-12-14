@@ -4,7 +4,9 @@
 use super::*;
 use crate::finding_tab::FindingTab;
 use crate::{
-    review_round::{Round, RoundState},
+    case_view::CaseView,
+    manual_test_view::{self, CaseKind},
+    review_round::{self, AddKind, Round, RoundState},
     review_state::{self, DraftRow, DraftSection, DraftSectionKind},
 };
 use ui::{Checkbox, ToggleState};
@@ -88,6 +90,12 @@ impl ReviewPanel {
         body: String,
         cx: &mut Context<Self>,
     ) {
+        if review_round::is_added_comment(key) {
+            self.edit_draft(cx, |round| {
+                round.set_comment_text(key, title.unwrap_or_default(), body);
+            });
+            return;
+        }
         self.edit_finding(key, cx, |round| {
             round.edit_item(key, title, body);
         });
@@ -136,6 +144,8 @@ impl ReviewPanel {
         };
         let panel = cx.weak_entity();
         let weak_workspace = self.workspace.clone();
+        let review_dir = self.state.review_dir.clone();
+        let files = if edit.own { self.changed_files() } else { Vec::new() };
         workspace.update(cx, |workspace, cx| {
             let languages = Some(workspace.project().read(cx).languages().clone());
             let tab = cx.new(|cx| {
@@ -145,6 +155,8 @@ impl ReviewPanel {
                     panel,
                     weak_workspace,
                     root,
+                    review_dir,
+                    files,
                     languages,
                     window,
                     cx,
@@ -156,15 +168,156 @@ impl ReviewPanel {
         });
     }
 
-    /// Opens an item of the dock in its own tab. Until acceptance cases and
-    /// your comments have tabs of their own, they open the Draft tab.
+    /// The files that the PR changes, from the diff in the review folder.
+    pub(crate) fn changed_files(&self) -> Vec<String> {
+        self.state
+            .review_dir
+            .as_deref()
+            .and_then(|dir| std::fs::read_to_string(dir.join("diff.patch")).ok())
+            .map(|patch| crate::guide_diff::changed_files(&patch))
+            .unwrap_or_default()
+    }
+
+    /// "+ Add" in the dock: an empty comment or case of yours, open in its
+    /// tab. It stays out of the draft until it has a title.
+    pub(crate) fn add_draft_item(
+        &mut self,
+        kind: AddKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match kind {
+            AddKind::InlineComment | AddKind::GeneralComment => {
+                let path = match kind {
+                    AddKind::InlineComment => self.changed_files().into_iter().next(),
+                    _ => None,
+                };
+                let mut key = None;
+                self.edit_draft(cx, |round| {
+                    let item = review_round::new_comment(round, path);
+                    key = Some(item.key.clone());
+                    round.items.push(item);
+                });
+                if let Some(key) = key {
+                    self.open_finding_tab(&key, window, cx);
+                }
+            }
+            AddKind::Case => self.add_your_case(CaseKind::Steps, window, cx),
+            AddKind::ScreenshotCase => self.add_your_case(CaseKind::Screenshot, window, cx),
+        }
+    }
+
+    /// Writes a new case of yours into `results.json`, unticked, and opens
+    /// it. Before the acceptance test wrote any results, the file starts
+    /// with this case: the test keeps your cases when it runs.
+    fn add_your_case(&mut self, kind: CaseKind, window: &mut Window, cx: &mut Context<Self>) {
+        let target = crate::actions::review_target(
+            self.state.pr.as_ref().map(|pr| pr.number),
+            self.state.branch.as_deref(),
+        );
+        let path = match (&self.state.manual_results, target) {
+            (Some((path, _)), _) => path.clone(),
+            (None, Some(target)) => crate::paths::acceptance_results(&target),
+            (None, None) => {
+                self.toast("A case of yours needs a PR or a branch.", cx);
+                return;
+            }
+        };
+        let mut results = match &self.state.manual_results {
+            Some((_, results)) => results.clone(),
+            None => {
+                let empty = path
+                    .parent()
+                    .map_or(Ok(()), std::fs::create_dir_all)
+                    .and_then(|()| std::fs::write(&path, "{\"cases\": []}\n"));
+                if let Err(error) = empty {
+                    self.toast(format!("Cannot save the case: {error}"), cx);
+                    return;
+                }
+                manual_test_view::ManualTestResults::default()
+            }
+        };
+        let mut case = manual_test_view::new_your_case(&results, kind);
+        case.include = false;
+        if let Err(error) = manual_test_view::write_your_case(&path, &case) {
+            self.toast(format!("Cannot save the case: {error:#}"), cx);
+            return;
+        }
+        let case_id = case.id.clone();
+        results.cases.push(case);
+        self.set_manual_results(path, results, cx);
+        self.open_case_tab(&case_id, window, cx);
+    }
+
+    /// The acceptance test results changed here: the draft and the tabs follow.
+    pub(crate) fn set_manual_results(
+        &mut self,
+        path: PathBuf,
+        results: manual_test_view::ManualTestResults,
+        cx: &mut Context<Self>,
+    ) {
+        if let (Some(pr), Some(dir)) = (self.state.pr.clone(), self.state.review_dir.clone()) {
+            crate::panel_state::sync_manual_items(&dir, &pr, &mut self.state.rounds, &path, &results);
+        }
+        self.state.manual_results = Some((path, results));
+        self.push_draft_keys(cx);
+        cx.notify();
+    }
+
+    /// The file of a comment from "+ Add".
+    pub(crate) fn set_comment_path(&mut self, key: &str, path: Option<String>, cx: &mut Context<Self>) {
+        self.edit_draft(cx, |round| {
+            round.set_comment_path(key, path);
+        });
+    }
+
+    /// Deletes a comment or a case from "+ Add", and closes its tab.
+    pub(crate) fn delete_your_item(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(case_id) = key.strip_prefix("manual:") {
+            let Some((path, mut results)) = self.state.manual_results.clone() else {
+                return;
+            };
+            if !results.cases.iter().any(|case| case.id == case_id && case.is_yours()) {
+                return;
+            }
+            if let Err(error) = manual_test_view::delete_case(&path, case_id) {
+                self.toast(format!("Cannot delete the case: {error:#}"), cx);
+                return;
+            }
+            results.cases.retain(|case| case.id != case_id);
+            self.edit_draft(cx, |round| round.items.retain(|item| item.key != key));
+            self.set_manual_results(path, results, cx);
+        } else if !self.edit_draft(cx, |round| {
+            round.delete_comment(key);
+        }) {
+            return;
+        }
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        workspace.update(cx, |workspace, cx| {
+            let findings: Vec<Entity<FindingTab>> = workspace
+                .items_of_type::<FindingTab>(cx)
+                .filter(|tab| tab.read(cx).key() == key)
+                .collect();
+            crate::close_items(workspace, findings, window, cx);
+            let cases: Vec<Entity<CaseView>> = workspace
+                .items_of_type::<CaseView>(cx)
+                .filter(|view| format!("manual:{}", view.read(cx).case_id()) == key)
+                .collect();
+            crate::close_items(workspace, cases, window, cx);
+        });
+    }
+
+    /// Opens an item of the dock in its own tab. Until the comments from a
+    /// guide chapter have tabs of their own, they open the Draft tab.
     pub(crate) fn open_draft_item(
         &mut self,
         key: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if key.starts_with("agent:") {
+        if key.starts_with("agent:") || review_round::is_added_comment(key) {
             self.open_finding_tab(key, window, cx);
         } else if let Some(case_id) = key.strip_prefix("manual:") {
             self.open_case_tab(case_id, window, cx);
@@ -243,7 +396,8 @@ impl ReviewPanel {
                             div()
                                 .debug_selector(|| "draft-count".into())
                                 .child(Label::new(draft.count).size(LabelSize::Small).color(Color::Muted)),
-                        ),
+                        )
+                        .when(takes_ticks, |line| line.child(self.render_add_menu(cx))),
                 )
                 .child(
                     v_flex().px_1().children(
@@ -254,6 +408,37 @@ impl ReviewPanel {
                     ),
                 )
                 .into_any_element(),
+        )
+    }
+
+    /// "+ Add": a comment or a case of your own.
+    fn render_add_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let panel = cx.weak_entity();
+        div().debug_selector(|| "draft-add".into()).child(
+            PopoverMenu::new("draft-add-menu")
+                .menu(move |window, cx| {
+                    let panel = panel.clone();
+                    Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
+                        for kind in AddKind::ALL {
+                            let panel = panel.clone();
+                            menu = menu.entry(kind.label(), None, move |window, cx| {
+                                panel
+                                    .update(cx, |panel, cx| panel.add_draft_item(kind, window, cx))
+                                    .log_err();
+                            });
+                        }
+                        menu
+                    }))
+                })
+                .anchor(gpui::Anchor::TopRight)
+                .with_handle(self.draft.add_menu.clone())
+                .trigger(
+                    Button::new("draft-add", "Add")
+                        .style(ButtonStyle::Outlined)
+                        .size(ButtonSize::Compact)
+                        .label_size(LabelSize::Small)
+                        .start_icon(Icon::new(IconName::Plus).size(IconSize::XSmall).color(Color::Muted)),
+                ),
         )
     }
 
@@ -330,7 +515,7 @@ impl ReviewPanel {
         });
         let row_selector = format!("draft-row-{key}");
         let is_case = key.starts_with("manual:");
-        let own_tab = is_case || key.starts_with("agent:");
+        let own_tab = is_case || key.starts_with("agent:") || review_round::is_added_comment(&key);
         h_flex()
             .id(SharedString::from(row_selector.clone()))
             .debug_selector(move || row_selector.clone())
@@ -367,7 +552,7 @@ impl ReviewPanel {
                     }),
             )
             .children(tag)
-            .when(row.ticked || row.edited || is_case, |row_element| {
+            .when(row.ticked || row.edited || is_case || review_round::is_added_comment(&key), |row_element| {
                 let edit = IconButton::new(SharedString::from(format!("draft-edit-{key}")), IconName::Pencil)
                     .icon_size(IconSize::XSmall)
                     .icon_color(Color::Muted)
@@ -851,5 +1036,200 @@ mod tests {
         click("evidence-tab-AT2.txt", cx);
         assert!(cx.debug_bounds("evidence-text").is_some());
         assert!(cx.debug_bounds("screenshot-large-2").is_none());
+    }
+
+    fn case_views(dock: &Dock, cx: &mut VisualTestContext) -> Vec<Entity<CaseView>> {
+        let workspace = dock
+            .panel
+            .read_with(cx, |panel, _| panel.workspace.upgrade())
+            .unwrap();
+        workspace.read_with(cx, |workspace, cx| workspace.items_of_type::<CaseView>(cx).collect())
+    }
+
+    fn add(dock: &Dock, kind: AddKind, cx: &mut VisualTestContext) {
+        dock.panel
+            .update_in(cx, |panel, window, cx| panel.add_draft_item(kind, window, cx));
+        cx.run_until_parked();
+    }
+
+    fn type_text(editor: &Entity<editor::Editor>, text: &str, cx: &mut VisualTestContext) {
+        editor.update_in(cx, |editor, window, cx| {
+            editor.select_all(&editor::actions::SelectAll, window, cx);
+            editor.insert(text, window, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn row(dock: &Dock, kind: DraftSectionKind, key: &str, cx: &mut VisualTestContext) -> Option<DraftRow> {
+        draft(dock, cx)
+            .sections
+            .into_iter()
+            .find(|section| section.kind == kind)?
+            .rows
+            .into_iter()
+            .find(|row| row.key == key)
+    }
+
+    #[gpui::test]
+    async fn add_opens_each_kind_in_a_tab_with_empty_fields(cx: &mut TestAppContext) {
+        let Some((dock, cx)) = open_dock(cx).await else {
+            return;
+        };
+        assert!(cx.debug_bounds("draft-add").is_some(), "the dock shows + Add");
+
+        click("draft-add", cx);
+        let menu = dock.panel.read_with(cx, |panel, _| panel.draft.add_menu.clone());
+        assert!(menu.is_deployed(), "+ Add opens its menu");
+        cx.update(|_, cx| menu.hide(cx));
+        assert_eq!(
+            AddKind::ALL.map(AddKind::label),
+            ["Inline comment", "General comment", "Acceptance case", "Screenshot case"]
+        );
+
+        // Each entry of the menu calls `add_draft_item` with its kind.
+        add(&dock, AddKind::InlineComment, cx);
+        let tabs = finding_tabs(&dock, cx);
+        assert_eq!(tabs.len(), 1, "Inline comment opens a tab");
+        let first_file = dock.panel.read_with(cx, |panel, _| panel.changed_files().into_iter().next());
+        tabs[0].read_with(cx, |tab, cx| {
+            let edit = tab.edit();
+            assert!(edit.own);
+            assert_eq!(edit.key, "you:new-1");
+            assert_eq!(edit.path, first_file);
+            assert_eq!(edit.lines, None);
+            assert_eq!(tab.title_editor().read(cx).text(cx), "");
+            assert_eq!(tab.comment_editor().read(cx).text(cx), "");
+        });
+        assert!(cx.debug_bounds("comment-waits-for-title").is_some());
+
+        add(&dock, AddKind::GeneralComment, cx);
+        let tabs = finding_tabs(&dock, cx);
+        assert_eq!(tabs.len(), 2);
+        let general = tabs
+            .iter()
+            .find(|tab| tab.read_with(cx, |tab, _| tab.key() == "you:new-2"))
+            .expect("the general comment's tab");
+        general.read_with(cx, |tab, cx| {
+            assert_eq!(tab.edit().path, None);
+            assert_eq!(tab.edit().placement(), "Goes in the review body");
+            assert_eq!(tab.title_editor().read(cx).text(cx), "");
+        });
+        assert!(cx.debug_bounds("comment-no-lines").is_some());
+
+        add(&dock, AddKind::Case, cx);
+        add(&dock, AddKind::ScreenshotCase, cx);
+        let views = case_views(&dock, cx);
+        let ids: Vec<String> = views
+            .iter()
+            .map(|view| view.read_with(cx, |view, _| view.case_id().to_string()))
+            .collect();
+        assert_eq!(ids, ["Y1", "Y2"]);
+        for view in &views {
+            view.read_with(cx, |view, cx| {
+                for field in crate::review_round::CaseField::ALL {
+                    let editor = view.field_editor(field).expect("every field");
+                    assert_eq!(editor.read(cx).text(cx), "", "{field:?} is empty");
+                }
+            });
+        }
+        assert!(cx.debug_bounds("case-waits-for-title").is_some());
+
+        assert_eq!(draft(&dock, cx).count, "5 of 8 in draft", "no title: nothing joins the draft");
+        let comment = row(&dock, DraftSectionKind::YourComments, "you:new-2", cx).expect("in Your comments");
+        assert!(!comment.ticked && !comment.tickable);
+        let case = row(&dock, DraftSectionKind::AcceptanceCases, "manual:Y2", cx).expect("in Acceptance cases");
+        assert_eq!(case.title, "Y2 · New case");
+        assert!(!case.ticked);
+    }
+
+    #[gpui::test]
+    async fn your_comment_joins_the_draft_with_its_title(cx: &mut TestAppContext) {
+        let Some((dock, cx)) = open_dock(cx).await else {
+            return;
+        };
+        add(&dock, AddKind::GeneralComment, cx);
+        let tab = finding_tabs(&dock, cx).remove(0);
+        let (title, body) = tab.read_with(cx, |tab, _| (tab.title_editor(), tab.comment_editor()));
+        type_text(&body, "The harness has a client already.", cx);
+        assert_eq!(draft(&dock, cx).count, "5 of 8 in draft");
+
+        type_text(&title, "Why a second MCP client?", cx);
+        let comment = row(&dock, DraftSectionKind::YourComments, "you:new-1", cx).expect("in Your comments");
+        assert_eq!(
+            (comment.title.as_str(), comment.detail.as_str(), comment.ticked),
+            ("Why a second MCP client?", "Review body", true)
+        );
+        assert_eq!(draft(&dock, cx).count, "6 of 9 in draft");
+        assert_eq!(meta(&dock, DraftSectionKind::YourComments, cx), "1 of 1");
+        assert!(cx.debug_bounds("comment-waits-for-title").is_none());
+        let saved = saved_round(&dock);
+        let item = saved.items.iter().find(|item| item.key == "you:new-1").unwrap();
+        assert!(item.include);
+        assert_eq!(item.title.as_deref(), Some("Why a second MCP client?"));
+        assert_eq!(item.body, "The harness has a client already.");
+        assert_eq!(
+            tab.read_with(cx, |tab, cx| tab.title_editor().read(cx).text(cx)),
+            "Why a second MCP client?"
+        );
+
+        type_text(&title, "", cx);
+        assert_eq!(draft(&dock, cx).count, "5 of 8 in draft", "with no title it leaves the draft");
+
+        click("comment-delete", cx);
+        assert!(finding_tabs(&dock, cx).is_empty(), "Delete closes the tab");
+        assert!(row(&dock, DraftSectionKind::YourComments, "you:new-1", cx).is_none());
+    }
+
+    #[gpui::test]
+    async fn an_inline_comment_goes_on_the_lines_you_drag(cx: &mut TestAppContext) {
+        let Some((dock, cx)) = open_dock(cx).await else {
+            return;
+        };
+        add(&dock, AddKind::InlineComment, cx);
+        let tab = finding_tabs(&dock, cx).remove(0);
+        let title = tab.read_with(cx, |tab, _| tab.title_editor());
+        type_text(&title, "Close the client", cx);
+        let path = tab.read_with(cx, |tab, _| tab.edit().path.clone()).expect("a file");
+        dock.panel.update(cx, |panel, cx| panel.set_finding_lines("you:new-1", Some((2, 3)), cx));
+        cx.run_until_parked();
+        let name = std::path::Path::new(&path).file_name().unwrap().to_string_lossy().into_owned();
+        let comment = row(&dock, DraftSectionKind::YourComments, "you:new-1", cx).expect("in Your comments");
+        assert_eq!(comment.detail, format!("{name}:2–3"));
+        assert_eq!(
+            tab.read_with(cx, |tab, _| tab.edit().placement()),
+            format!("Goes inline on {name}:2–3")
+        );
+    }
+
+    #[gpui::test]
+    async fn your_case_joins_acceptance_cases_with_its_title(cx: &mut TestAppContext) {
+        let Some((dock, cx)) = open_dock(cx).await else {
+            return;
+        };
+        add(&dock, AddKind::Case, cx);
+        let view = case_views(&dock, cx).remove(0);
+        let field = |field| view.read_with(cx, |view, _| view.field_editor(field)).expect("the field");
+        let title = field(crate::review_round::CaseField::Title);
+        let steps = field(crate::review_round::CaseField::Steps);
+        type_text(&steps, "Open the page\n2. Click Save", cx);
+        assert_eq!(draft(&dock, cx).count, "5 of 8 in draft");
+        type_text(&title, "The banner hides the Save button", cx);
+
+        let case = row(&dock, DraftSectionKind::AcceptanceCases, "manual:Y1", cx).expect("in Acceptance cases");
+        assert_eq!(case.title, "Y1 · The banner hides the Save button");
+        assert!(case.ticked && case.tickable);
+        assert_eq!(draft(&dock, cx).count, "6 of 9 in draft");
+        let results = dock.panel.read_with(cx, |panel, _| panel.state.manual_results.clone()).expect("results");
+        let on_disk = crate::manual_test_view::load_results(&results.0).expect("results.json");
+        let y1 = on_disk.cases.iter().find(|case| case.id == "Y1").expect("Y1 on disk");
+        assert!(y1.include && y1.is_yours());
+        assert_eq!(y1.title, "The banner hides the Save button");
+        assert_eq!(y1.steps, ["Open the page", "Click Save"]);
+        assert!(cx.debug_bounds("case-waits-for-title").is_none());
+
+        click("case-delete", cx);
+        assert!(case_views(&dock, cx).is_empty(), "Delete closes the tab");
+        assert!(row(&dock, DraftSectionKind::AcceptanceCases, "manual:Y1", cx).is_none());
+        assert_eq!(draft(&dock, cx).count, "5 of 8 in draft");
     }
 }
