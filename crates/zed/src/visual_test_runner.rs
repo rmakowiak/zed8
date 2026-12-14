@@ -4058,7 +4058,7 @@ fn run_review_cycle_sidebar_cases(
     })?;
     settle(cx);
     // The Review panel tells the sidebar the row of each review thread.
-    for (action, thread) in [
+    let review_threads = [
         (
             plannotator_review::ReviewAction::AgentReview,
             "6f1c1f0e-0000-4000-8000-000000000001",
@@ -4071,7 +4071,8 @@ fn run_review_cycle_sidebar_cases(
             plannotator_review::ReviewAction::GuidedReview,
             "6f1c1f0e-0000-4000-8000-000000000003",
         ),
-    ] {
+    ];
+    for (action, thread) in review_threads {
         fixture.set_action_thread(action, thread)?;
     }
 
@@ -4097,8 +4098,8 @@ fn run_review_cycle_sidebar_cases(
         counts.record(name, result);
     }
 
-    // The Done filter is on, and then the agent review moves to a thread
-    // that the sidebar does not list: Done keeps no row.
+    // The Done filter is on, and then every review moves to a thread that
+    // the sidebar does not list: Done keeps no row.
     let name = "review_cycle_sidebar_filter_empty";
     if selector.selected(name) {
         let result = (|| -> Result<TestResult> {
@@ -4117,10 +4118,13 @@ fn run_review_cycle_sidebar_cases(
                     sidebar.select_status_filter(thread_board::StatusFilter::Done, cx)
                 })
             });
-            fixture.set_action_thread(
-                plannotator_review::ReviewAction::AgentReview,
+            for ((action, _), unlisted_thread) in review_threads.iter().zip([
                 "6f1c1f0e-0000-4000-8000-000000000009",
-            )?;
+                "6f1c1f0e-0000-4000-8000-00000000000a",
+                "6f1c1f0e-0000-4000-8000-00000000000b",
+            ]) {
+                fixture.set_action_thread(*action, unlisted_thread)?;
+            }
             settle(cx);
             run_visual_test_with_baseline(
                 name,
@@ -4132,10 +4136,9 @@ fn run_review_cycle_sidebar_cases(
         })();
         counts.record(name, result);
     }
-    fixture.set_action_thread(
-        plannotator_review::ReviewAction::AgentReview,
-        "6f1c1f0e-0000-4000-8000-000000000001",
-    )?;
+    for (action, thread) in review_threads {
+        fixture.set_action_thread(action, thread)?;
+    }
     cleanup_sidebar_test_window(window, cx).log_err();
     Ok(())
 }
