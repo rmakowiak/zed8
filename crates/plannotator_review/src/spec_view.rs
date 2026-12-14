@@ -7,7 +7,6 @@
 //! on request, and a footer with Add note, Skip and Accept recommended.
 
 use crate::{
-    controls::ReviewControls,
     rich_text::render_mermaid,
     session::Session,
     spec_doc::{self, Answer, Question, QuestionKind, SpecBlock, SpecComment},
@@ -15,8 +14,8 @@ use crate::{
 };
 use editor::{Editor, EditorEvent};
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
-    IntoElement, Render, SharedString, SharedUri, Subscription, Task, WeakEntity, Window, px,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, IntoElement,
+    Render, SharedString, Subscription, Task, Window, px,
 };
 use http_client::{HttpClient, Method};
 use markdown::{Markdown, MarkdownElement, MarkdownFont, MarkdownStyle};
@@ -27,7 +26,7 @@ use std::{
     sync::Arc,
 };
 use theme::ThemeColors;
-use ui::{Avatar, SpinnerLabel, TintColor, Tooltip, prelude::*};
+use ui::{Indicator, SpinnerLabel, TintColor, Tooltip, prelude::*};
 use workspace::{Item, item::ItemEvent};
 
 pub enum SpecViewEvent {
@@ -67,6 +66,8 @@ enum Field {
 struct Loaded {
     file_path: String,
     gate: bool,
+    /// The Linear document the spec copies, if the spec links one.
+    linear: Option<String>,
     version: Option<(u32, u32)>,
     blocks: Vec<SpecBlock>,
     /// Rendered markdown for each block. For a question, its context lines.
@@ -96,14 +97,10 @@ pub struct SpecReviewView {
     record: SpecRecord,
     /// The block that has the comment input open.
     comment_input: Option<(usize, Entity<Editor>)>,
-    /// The avatar of the signed-in user, as on diff review comments.
-    avatar: Option<SharedUri>,
     /// Questions whose note field is open.
     notes_open: HashSet<String>,
     /// What went to Claude, shown while Claude works on the next round.
     sent: Option<(Vec<SpecComment>, HashMap<String, Answer>)>,
-    /// Approve came from the Review panel before the document loaded.
-    approve_on_load: bool,
     _subscriptions: Vec<Subscription>,
     _load: Task<()>,
 }
@@ -112,7 +109,6 @@ impl SpecReviewView {
     pub fn new(
         session: Session,
         http: Arc<dyn HttpClient>,
-        avatar: Option<SharedUri>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -142,10 +138,8 @@ impl SpecReviewView {
             record: spec_store::load(&record_path),
             record_path,
             comment_input: None,
-            avatar,
             notes_open: HashSet::default(),
             sent: None,
-            approve_on_load: false,
             _subscriptions: Vec::new(),
             _load: load,
         }
@@ -245,6 +239,7 @@ impl SpecReviewView {
                 .file_path
                 .unwrap_or_else(|| self.session.target.clone().unwrap_or_default()),
             gate: plan.gate,
+            linear: spec_doc::linear_link(&plan.plan),
             version: plan.version_info.map(|info| (info.version, info.total_versions)),
             blocks,
             rendered,
@@ -254,21 +249,7 @@ impl SpecReviewView {
             inputs,
         });
         self.status = Status::Ready;
-        if std::mem::take(&mut self.approve_on_load) {
-            self.approve(cx);
-        }
         cx.notify();
-    }
-
-    /// Approve from the card in the Review panel, for a tab that it just
-    /// opened. The document loads first, because the approval route and the
-    /// drafts on disk come with it.
-    pub(crate) fn approve_when_loaded(&mut self, cx: &mut Context<Self>) {
-        match self.status {
-            Status::Ready => self.approve(cx),
-            Status::Loading => self.approve_on_load = true,
-            Status::Failed(_) | Status::Done { .. } => {}
-        }
     }
 
     fn set_field(&mut self, key: &str, field: Field, value: String, cx: &mut Context<Self>) {
@@ -494,34 +475,88 @@ impl SpecReviewView {
         .detach();
     }
 
-    fn render_header(&self, cx: &Context<Self>) -> impl IntoElement {
-        let colors = cx.theme().colors().clone();
-        let path = self.doc.as_ref().map(|doc| doc.file_path.clone()).unwrap_or_default();
-        let version = self.doc.as_ref().and_then(|doc| doc.version);
+    /// What waits, the comment count, the Linear link, and the two actions.
+    fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = cx.theme().colors();
+        let (state, state_color) = match &self.status {
+            Status::Loading => ("Loading", Color::Muted),
+            Status::Failed(_) if self.doc.is_none() => ("Not loaded", Color::Error),
+            Status::Ready | Status::Failed(_) => ("Waits on you", Color::Warning),
+            Status::Done { approved: true, .. } => ("Approved", Color::Success),
+            Status::Done { approved: false, .. } => ("Sent", Color::Accent),
+        };
+        let ready = matches!(self.status, Status::Ready);
+        let (answered, _) = self.answered_count();
+        let has_feedback = !self.comments().is_empty() || answered > 0;
+        let version = self.doc.as_ref().and_then(|doc| doc.version).filter(|(_, total)| *total > 1);
         let changed = self.doc.as_ref().map_or(0, |doc| doc.changed.len());
+        let linear = self.doc.as_ref().and_then(|doc| doc.linear.clone());
+        let separator = || Label::new("·").color(Color::Placeholder);
         h_flex()
+            .h(px(32.))
+            .flex_none()
             .w_full()
-            .px_4()
-            .py_2()
-            .gap_2()
+            .px(px(10.5))
+            .gap(px(7.))
             .border_b_1()
             .border_color(colors.border_variant)
-            .bg(colors.title_bar_background)
-            .child(Icon::new(IconName::FileMarkdown).color(Color::Accent))
-            .child(Label::new(self.file_name()).weight(FontWeight::SEMIBOLD))
+            .child(Indicator::dot().color(state_color))
+            .child(Label::new(state).color(state_color))
+            .child(separator())
+            .child(Label::new(self.summary()).color(Color::Muted).truncate())
+            .when_some(version, |bar, (version, total)| {
+                bar.child(separator())
+                    .child(Label::new(format!("Round {version} of {total}")).color(Color::Muted))
+            })
+            .when(changed > 0, |bar| {
+                bar.child(separator())
+                    .child(Label::new(format!("{changed} changed")).color(Color::Warning))
+            })
+            .when_some(linear, |bar, url| {
+                bar.child(separator()).child(
+                    Button::new("spec-linear-document", "Linear document")
+                        .style(ButtonStyle::Transparent)
+                        .color(Color::Accent)
+                        .tooltip(Tooltip::text(url.clone()))
+                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                )
+            })
+            .child(div().flex_1())
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(Label::new(path).size(LabelSize::Small).color(Color::Muted).truncate_start()),
+                Button::new("spec-send-feedback", "Send feedback")
+                    .style(ButtonStyle::Outlined)
+                    .start_icon(Icon::new(IconName::Chat).size(IconSize::XSmall))
+                    .disabled(!ready || !has_feedback)
+                    .tooltip(Tooltip::text("Sends your comments and answers to the agent thread"))
+                    .on_click(cx.listener(|this, _, _, cx| this.send_feedback(cx))),
             )
-            .when(changed > 0, |row| {
-                row.child(pill(format!("{changed} changed"), Tone::Warning, &colors))
-            })
-            .when_some(version.filter(|(_, total)| *total > 1), |row, (version, total)| {
-                row.child(pill(format!("Round {version} of {total}"), Tone::Accent, &colors))
-            })
+            .child(
+                Button::new("spec-approve", "Approve")
+                    .style(ButtonStyle::Tinted(TintColor::Accent))
+                    .start_icon(Icon::new(IconName::Check).size(IconSize::XSmall))
+                    .disabled(!ready)
+                    .tooltip(Tooltip::text(APPROVE_TOOLTIP))
+                    .on_click(cx.listener(|this, _, _, cx| this.approve(cx))),
+            )
+    }
 
+    fn render_footer(&self, cx: &Context<Self>) -> impl IntoElement {
+        h_flex()
+            .h(px(28.))
+            .flex_none()
+            .w_full()
+            .px(px(10.5))
+            .gap(px(7.))
+            .border_t_1()
+            .border_color(cx.theme().colors().border_variant)
+            .child(Label::new("Hover a line and click + to comment.").size(LabelSize::XSmall).color(Color::Muted))
+            .child(div().flex_1())
+            .child(
+                Label::new("Send feedback sends your comments to the agent thread. Approve tells it to go on.")
+                    .size(LabelSize::XSmall)
+                    .color(Color::Muted)
+                    .truncate(),
+            )
     }
 
     /// After a send: what happens now.
@@ -631,7 +666,6 @@ impl SpecReviewView {
         };
         let block = &doc.blocks[ix];
         let colors = cx.theme().colors().clone();
-        let accent = colors.text_accent;
         let changed = doc.changed.contains(&ix);
         let finished = self.is_finished();
         let comments: Vec<SpecComment> = self
@@ -645,6 +679,17 @@ impl SpecReviewView {
             .as_ref()
             .filter(|(block, _)| *block == ix)
             .map(|(_, input)| input.clone());
+        // A comment marks its line with a blue bar. A change since the last
+        // round marks it in the color of a modified line.
+        let bar = if !comments.is_empty() || input.is_some() {
+            Some(colors.text_accent)
+        } else if changed {
+            Some(colors.version_control_modified)
+        } else {
+            None
+        };
+        let commentable = !finished && block.question.is_none();
+        let line = block.start_line;
 
         let content = match &block.question {
             Some(question) => self.render_question(ix, question, window, cx),
@@ -660,46 +705,58 @@ impl SpecReviewView {
             .group("spec-block")
             .w_full()
             .items_start()
-            .gap_2()
             .child(
-                div()
-                    .w(px(32.))
-                    .flex_none()
-                    .pt(px(6.))
-                    .text_xs()
-                    .text_color(colors.text_muted.opacity(0.7))
-                    .child(block.start_line.to_string()),
-            )
-            .child(
-                v_flex()
+                h_flex()
+                    .relative()
                     .flex_1()
                     .min_w_0()
-                    .px_3()
-                    .py_1()
-                    .rounded_r_md()
-                    .border_l_2()
-                    .border_color(if changed { accent } else { gpui::transparent_black() })
-                    .when(changed, |content| content.bg(accent.opacity(0.06)))
-                    .when(!finished && block.question.is_none(), |content| {
-                        content.hover(|style| style.bg(colors.ghost_element_hover.opacity(0.5)))
+                    .items_start()
+                    .rounded(px(3.5))
+                    .when(commentable, |row| {
+                        row.group_hover("spec-block", |style| style.bg(colors.surface_background))
                     })
-                    .child(content)
-                    .children(comments.into_iter().map(|comment| self.render_comment(comment, &colors, cx)))
-                    .when_some(input, |content, input| content.child(self.render_comment_input(input, &colors, cx))),
+                    .when_some(bar, |row, color| {
+                        row.child(div().absolute().left_0().top_0().bottom_0().w(px(3.)).bg(color))
+                    })
+                    .child(
+                        h_flex()
+                            .w(px(44.))
+                            .flex_none()
+                            .pt(px(6.))
+                            .pr(px(18.))
+                            .justify_end()
+                            .child(
+                                Label::new(line.to_string())
+                                    .size(LabelSize::XSmall)
+                                    .buffer_font(cx)
+                                    .color(Color::Custom(colors.editor_line_number)),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .pr(px(14.))
+                            .child(content)
+                            .children(comments.into_iter().map(|comment| self.render_comment(comment, line, cx)))
+                            .when_some(input, |content, input| {
+                                content.child(self.render_comment_input(input, line, cx))
+                            }),
+                    ),
             )
             .child(
                 div()
                     .w(px(28.))
                     .flex_none()
-                    .pt_1()
-                    .when(!finished, |slot| {
+                    .pl(px(7.))
+                    .pt(px(3.5))
+                    .when(commentable, |slot| {
                         slot.child(
                             div().invisible().group_hover("spec-block", |style| style.visible()).child(
                                 IconButton::new(("comment-block", ix), IconName::Plus)
-                                    .icon_size(IconSize::Small)
-                                    .icon_color(Color::Accent)
+                                    .icon_size(IconSize::XSmall)
                                     .style(ButtonStyle::Tinted(TintColor::Accent))
-                                    .tooltip(Tooltip::text("Comment on this part"))
+                                    .tooltip(Tooltip::text("Comment on this line"))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.open_comment_input(ix, window, cx)
                                     })),
@@ -710,100 +767,73 @@ impl SpecReviewView {
             .into_any_element()
     }
 
-    /// The avatar circle of the diff review comments (`render_comment_row` in
-    /// `crates/editor/src/git.rs`), so both kinds of review look the same.
-    fn render_avatar(&self) -> AnyElement {
-        let size = px(20.);
-        div()
-            .size(size)
-            .flex_shrink_0()
-            .rounded_full()
-            .overflow_hidden()
-            .child(match &self.avatar {
-                Some(uri) => Avatar::new(uri.clone()).size(size).into_any_element(),
-                None => Icon::new(IconName::Person)
-                    .size(IconSize::Small)
-                    .color(Color::Muted)
-                    .into_any_element(),
-            })
-            .into_any_element()
-    }
-
-    fn render_comment_input(&self, input: Entity<Editor>, colors: &ThemeColors, cx: &mut Context<Self>) -> AnyElement {
-        h_flex()
-            .mt_2()
-            .w_full()
-            .items_center()
-            .gap_2()
-            .px_2()
-            .py_1p5()
-            .rounded_md()
-            .bg(colors.surface_background)
-            .child(self.render_avatar())
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .border_1()
-                    .border_color(colors.border)
-                    .rounded_md()
-                    .bg(colors.editor_background)
-                    .px_2()
-                    .py_1()
-                    .child(input),
-            )
+    /// The card of a comment under its line: "Your comment", the line, the
+    /// text or its input, and the actions.
+    fn comment_card(line: usize, body: AnyElement, actions: Vec<AnyElement>, cx: &Context<Self>) -> AnyElement {
+        let colors = cx.theme().colors();
+        v_flex()
+            .mt(px(7.))
+            .mb(px(3.5))
+            .px(px(10.5))
+            .py(px(7.))
+            .gap(px(5.25))
+            .rounded(px(5.25))
+            .border_1()
+            .border_color(colors.border_selected)
+            .bg(colors.editor_background)
             .child(
                 h_flex()
-                    .flex_shrink_0()
-                    .gap_1()
+                    .gap(px(7.))
                     .child(
-                        IconButton::new("spec-comment-close", IconName::Close)
-                            .icon_color(Color::Muted)
-                            .icon_size(IconSize::XSmall)
-                            .tooltip(Tooltip::text("Close"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.comment_input = None;
-                                cx.notify();
-                            })),
+                        div()
+                            .px_1()
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(colors.text_accent.opacity(0.35))
+                            .child(Label::new("Your comment").size(LabelSize::XSmall).color(Color::Accent)),
                     )
-                    .child(
-                        IconButton::new("spec-comment-add", IconName::Return)
-                            .icon_color(Color::Muted)
-                            .icon_size(IconSize::XSmall)
-                            .tooltip(Tooltip::text("Add comment"))
-                            .on_click(cx.listener(|this, _, window, cx| this.submit_comment(window, cx))),
-                    ),
+                    .child(div().flex_1())
+                    .child(Label::new(format!("line {line}")).size(LabelSize::XSmall).color(Color::Muted)),
             )
+            .child(body)
+            .when(!actions.is_empty(), |card| card.child(h_flex().gap(px(3.5)).justify_end().children(actions)))
             .into_any_element()
     }
 
-    fn render_comment(&self, comment: SpecComment, colors: &ThemeColors, cx: &mut Context<Self>) -> AnyElement {
+    fn render_comment_input(&self, input: Entity<Editor>, line: usize, cx: &mut Context<Self>) -> AnyElement {
+        let actions = vec![
+            Button::new("spec-comment-close", "Delete")
+                .label_size(LabelSize::XSmall)
+                .color(Color::Muted)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.comment_input = None;
+                    cx.notify();
+                }))
+                .into_any_element(),
+            Button::new("spec-comment-add", "Save ↵")
+                .style(ButtonStyle::Filled)
+                .label_size(LabelSize::XSmall)
+                .on_click(cx.listener(|this, _, window, cx| this.submit_comment(window, cx)))
+                .into_any_element(),
+        ];
+        Self::comment_card(line, div().w_full().child(input).into_any_element(), actions, cx)
+    }
+
+    fn render_comment(&self, comment: SpecComment, line: usize, cx: &mut Context<Self>) -> AnyElement {
         let created_at = comment.created_at;
-        let finished = self.is_finished();
-        h_flex()
-            .group("spec-comment")
-            .mt_2()
-            .w_full()
-            .items_center()
-            .gap_2()
-            .px_2()
-            .py_1p5()
-            .rounded_md()
-            .bg(colors.surface_background)
-            .child(self.render_avatar())
-            .child(div().flex_1().min_w_0().text_sm().text_color(colors.text).child(comment.text))
-            .when(!finished, |row| {
-                row.child(
-                    div().invisible().group_hover("spec-comment", |style| style.visible()).child(
-                        IconButton::new(("delete-spec-comment", created_at as usize), IconName::Trash)
-                            .icon_size(IconSize::XSmall)
-                            .icon_color(Color::Muted)
-                            .tooltip(Tooltip::text("Delete comment"))
-                            .on_click(cx.listener(move |this, _, _, cx| this.delete_comment(created_at, cx))),
-                    ),
-                )
-            })
-            .into_any_element()
+        let actions = if self.is_finished() {
+            Vec::new()
+        } else {
+            vec![
+                Button::new(("delete-spec-comment", created_at as usize), "Delete")
+                    .label_size(LabelSize::XSmall)
+                    .color(Color::Muted)
+                    .on_click(cx.listener(move |this, _, _, cx| this.delete_comment(created_at, cx)))
+                    .into_any_element(),
+            ]
+        };
+        let text = div().text_sm().text_color(cx.theme().colors().text).child(comment.text).into_any_element();
+        Self::comment_card(line, text, actions, cx)
     }
 
     fn render_question(
@@ -1025,50 +1055,50 @@ impl SpecReviewView {
             .into_any_element()
     }
 
-    /// Send feedback and Approve, for the tab and for the card in the Review panel.
-    pub(crate) fn controls(&self, this: WeakEntity<Self>) -> ReviewControls {
+    /// "Spec review · 1 comment", and the answered questions if the spec asks any.
+    fn summary(&self) -> String {
         let (answered, questions) = self.answered_count();
-        let comments = self.comments().len();
-        let ready = matches!(self.status, Status::Ready);
-        let mut summary = format!("{comments} comment{}", if comments == 1 { "" } else { "s" });
-        if questions > 0 {
-            summary.push_str(&format!(" · {answered} of {questions} questions answered"));
-        }
-        let has_feedback = comments > 0 || answered > 0;
-        let send = (ready && has_feedback).then(|| {
-            let this = this.clone();
-            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                this.update(cx, |this, cx| this.send_feedback(cx)).ok();
-            }
-        });
-        let approve = ready.then(|| {
-            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                this.update(cx, |this, cx| this.approve(cx)).ok();
-            }
-        });
-        let controls = ReviewControls::new(format!("spec-{}", self.session.pid), summary)
-            .on_send(send)
-            .on_approve(approve)
-            .approve_tooltip(APPROVE_TOOLTIP);
-        match &self.status {
-            Status::Ready => controls.gate_status(None),
-            Status::Done { approved, .. } => controls.gate_status(Some(*approved)),
-            _ => controls,
-        }
+        status_summary(self.comments().len(), answered, questions)
     }
 
-    /// The same controls for a spec whose tab is not open. Feedback needs
-    /// the tab, Approve does not.
-    pub(crate) fn unopened_controls(
-        session_pid: i32,
-        approve: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> ReviewControls {
-        ReviewControls::new(format!("spec-{session_pid}"), "Not opened yet")
-            .on_approve(Some(approve))
-            .send_tooltip("Open the document to comment and answer")
-            .approve_tooltip(APPROVE_TOOLTIP)
-            .gate_status(None)
+    /// Adds a comment on the block that starts at `line`, in memory only, so
+    /// a visual test shows a comment without a draft file.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn add_comment_on_line(&mut self, line: usize, text: &str, cx: &mut Context<Self>) {
+        let Some(doc) = &self.doc else {
+            return;
+        };
+        let Some(block) = doc.blocks.iter().position(|block| block.start_line == line) else {
+            return;
+        };
+        self.record.comments.push(SpecComment {
+            block,
+            original_text: doc.blocks[block].text.clone(),
+            text: text.to_string(),
+            created_at: 1,
+        });
+        cx.notify();
     }
+
+    /// The first line of `block`, which its comments name.
+    #[cfg(test)]
+    fn comment_line(&self, block: usize) -> Option<usize> {
+        self.doc.as_ref()?.blocks.get(block).map(|block| block.start_line)
+    }
+
+    /// The blocks with a comment: each shows a blue bar on its line.
+    #[cfg(test)]
+    fn commented_blocks(&self) -> HashSet<usize> {
+        self.comments().iter().map(|comment| comment.block).collect()
+    }
+}
+
+fn status_summary(comments: usize, answered: usize, questions: usize) -> String {
+    let mut summary = format!("Spec review · {comments} comment{}", if comments == 1 { "" } else { "s" });
+    if questions > 0 {
+        summary.push_str(&format!(" · {answered} of {questions} questions answered"));
+    }
+    summary
 }
 
 const APPROVE_TOOLTIP: &str = "Tell Claude the spec is approved";
@@ -1245,11 +1275,11 @@ impl Item for SpecReviewView {
     type Event = SpecViewEvent;
 
     fn tab_icon(&self, _window: &Window, _cx: &App) -> Option<Icon> {
-        Some(Icon::new(IconName::FileMarkdown).color(Color::Accent))
+        Some(Icon::new(IconName::FileMarkdown).color(Color::Muted))
     }
 
     fn tab_content_text(&self, _detail: usize, _cx: &App) -> SharedString {
-        format!("Spec: {}", self.file_name()).into()
+        format!("Spec · {}", self.file_name()).into()
     }
 
     fn tab_tooltip_text(&self, _cx: &App) -> Option<SharedString> {
@@ -1285,15 +1315,173 @@ impl Render for SpecReviewView {
             .track_focus(&self.focus_handle)
             .size_full()
             .bg(colors.editor_background)
-            .child(self.render_header(cx))
-            .child(self.controls(cx.weak_entity()))
+            .child(self.render_status_bar(cx))
             .children(self.render_banner(cx))
             .child(
                 div()
                     .id("spec-review-body")
                     .flex_1()
+                    .min_h_0()
                     .overflow_y_scroll()
-                    .child(div().w_full().max_w(px(900.)).mx_auto().px_4().py_4().child(body)),
+                    // 780 px of spec and line numbers, and the slot of the "+".
+                    .child(div().w_full().max_w(px(808.)).mx_auto().pt(px(21.)).pb_4().child(body)),
             )
+            .when(!self.is_finished(), |view| view.child(self.render_footer(cx)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{TestAppContext, VisualTestContext};
+    use settings::SettingsStore;
+    use std::sync::Mutex;
+
+    const SPEC: &str = "# Custom MCP servers\n\nSource: [Linear document](https://linear.app/n8n/document/mcp-servers-1a2b3c).\n\n## Problem\n\nThe builder cannot test a change before people get it.\n";
+
+    type Requests = Arc<Mutex<Vec<(String, serde_json::Value)>>>;
+
+    fn init_test(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let store = SettingsStore::test(cx);
+            cx.set_global(store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+        });
+    }
+
+    /// A spec tab served by a fake Plannotator session that records every POST.
+    fn open_spec(
+        gate: bool,
+        cx: &mut TestAppContext,
+    ) -> (Entity<SpecReviewView>, Requests, VisualTestContext, tempfile::TempDir) {
+        init_test(cx);
+        let data = tempfile::tempdir().unwrap();
+        let requests: Requests = Arc::default();
+        let plan = serde_json::json!({ "plan": SPEC, "filePath": "/specs/context-624-spec.md", "gate": gate })
+            .to_string();
+        let http = http_client::FakeHttpClient::create({
+            let requests = requests.clone();
+            move |request| {
+                let plan = plan.clone();
+                let requests = requests.clone();
+                async move {
+                    let path = request.uri().path().to_string();
+                    if path == "/api/plan" {
+                        return Ok(http_client::Response::builder().status(200).body(plan.into())?);
+                    }
+                    let mut body = String::new();
+                    futures::AsyncReadExt::read_to_string(&mut request.into_body(), &mut body).await?;
+                    let body = serde_json::from_str(&body).unwrap_or(serde_json::Value::Null);
+                    requests.lock().unwrap().push((path, body));
+                    Ok(http_client::Response::builder().status(200).body("{}".into())?)
+                }
+            }
+        });
+        let session = Session {
+            pid: 7,
+            url: "http://plannotator.test".to_string(),
+            mode: "annotate".to_string(),
+            target: Some("/specs/context-624-spec.md".to_string()),
+            started_at: String::new(),
+            ancestors: Vec::new(),
+            ancestor_cwds: Vec::new(),
+        };
+        let _guard = crate::paths::override_data_root(data.path().to_path_buf());
+        let window = cx.add_window(|window, cx| SpecReviewView::new(session, http, window, cx));
+        let view = window.root(cx).unwrap();
+        let cx = VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        (view, requests, cx, data)
+    }
+
+    fn comment_on(view: &Entity<SpecReviewView>, block: usize, text: &str, cx: &mut VisualTestContext) {
+        view.update_in(cx, |view, window, cx| view.open_comment_input(block, window, cx));
+        let input = view.read_with(cx, |view, _| view.comment_input.as_ref().map(|(_, input)| input.clone()).unwrap());
+        input.update_in(cx, |input, window, cx| input.set_text(text, window, cx));
+        view.update_in(cx, |view, window, cx| view.submit_comment(window, cx));
+        cx.run_until_parked();
+    }
+
+    #[test]
+    fn the_linear_link_comes_from_the_spec() {
+        assert_eq!(
+            spec_doc::linear_link(SPEC).as_deref(),
+            Some("https://linear.app/n8n/document/mcp-servers-1a2b3c")
+        );
+        assert_eq!(spec_doc::linear_link("# Spec\n\nSee https://github.com/n8n-io/n8n/pull/1."), None);
+    }
+
+    #[test]
+    fn the_status_line_counts_comments_and_questions() {
+        assert_eq!(status_summary(0, 0, 0), "Spec review · 0 comments");
+        assert_eq!(status_summary(1, 0, 0), "Spec review · 1 comment");
+        assert_eq!(status_summary(2, 1, 3), "Spec review · 2 comments · 1 of 3 questions answered");
+    }
+
+    #[gpui::test]
+    async fn a_comment_shows_under_its_line_and_goes_out_with_send_feedback(cx: &mut TestAppContext) {
+        let (view, requests, mut cx, _data) = open_spec(true, cx);
+        let block = view.read_with(&cx, |view, _| {
+            let doc = view.doc.as_ref().unwrap();
+            doc.blocks.iter().position(|block| block.text.starts_with("The builder")).unwrap()
+        });
+        comment_on(&view, block, "Say who it hurts.", &mut cx);
+
+        view.read_with(&cx, |view, _| {
+            assert_eq!(view.comment_line(block), Some(7));
+            assert_eq!(view.commented_blocks(), HashSet::from_iter([block]));
+            assert_eq!(view.summary(), "Spec review · 1 comment");
+        });
+
+        view.update(&mut cx, |view, cx| view.send_feedback(cx));
+        cx.run_until_parked();
+        let requests = requests.lock().unwrap().clone();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].0, "/api/feedback");
+        let feedback = requests[0].1["feedback"].as_str().unwrap();
+        assert!(feedback.contains("Say who it hurts."), "{feedback}");
+        view.read_with(&cx, |view, _| {
+            assert!(matches!(view.status, Status::Done { approved: false, .. }));
+        });
+    }
+
+    #[gpui::test]
+    async fn approve_goes_to_the_approve_route_of_a_gate(cx: &mut TestAppContext) {
+        let (view, requests, mut cx, _data) = open_spec(true, cx);
+        view.update(&mut cx, |view, cx| view.approve(cx));
+        cx.run_until_parked();
+        let requests = requests.lock().unwrap().clone();
+        assert_eq!(requests.iter().map(|(path, _)| path.as_str()).collect::<Vec<_>>(), ["/api/approve"]);
+        view.read_with(&cx, |view, _| {
+            assert!(matches!(view.status, Status::Done { approved: true, .. }));
+        });
+    }
+
+    #[gpui::test]
+    async fn approve_without_a_gate_tells_claude_in_feedback(cx: &mut TestAppContext) {
+        let (view, requests, mut cx, _data) = open_spec(false, cx);
+        view.update(&mut cx, |view, cx| view.approve(cx));
+        cx.run_until_parked();
+        let requests = requests.lock().unwrap().clone();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].0, "/api/feedback");
+        assert!(requests[0].1["feedback"].as_str().unwrap().starts_with("Approved."));
+    }
+
+    #[gpui::test]
+    async fn a_deleted_comment_does_not_go_out(cx: &mut TestAppContext) {
+        let (view, requests, mut cx, _data) = open_spec(true, cx);
+        comment_on(&view, 0, "Wrong title.", &mut cx);
+        let created_at = view.read_with(&cx, |view, _| view.record.comments[0].created_at);
+        view.update(&mut cx, |view, cx| view.delete_comment(created_at, cx));
+        view.read_with(&cx, |view, _| {
+            assert!(view.commented_blocks().is_empty());
+            assert_eq!(view.summary(), "Spec review · 0 comments");
+        });
+        view.update(&mut cx, |view, cx| view.approve(cx));
+        cx.run_until_parked();
+        let requests = requests.lock().unwrap().clone();
+        assert_eq!(requests[0].1["feedback"].as_str(), Some(""));
     }
 }

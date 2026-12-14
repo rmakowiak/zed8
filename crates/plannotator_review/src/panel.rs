@@ -11,7 +11,7 @@ use crate::{
     guide::{self, LoadedGuide},
     panel_state::{PanelState, announce_roots, load_state},
     session::Session,
-    spec_view::{SpecReviewView, SpecViewEvent},
+    spec_view::SpecReviewView,
     start,
 };
 use editor::{EditorEvent, actions::SendReviewToAgent};
@@ -185,7 +185,6 @@ pub struct ReviewPanel {
     /// The gates that already notified or opened.
     known_gates: HashSet<String>,
     handled_first_gates: bool,
-    _spec_subscriptions: Vec<Subscription>,
     _chapter_subscriptions: Vec<Subscription>,
     /// Post to PR of the open Acceptance test results tab.
     _results_subscription: Option<Subscription>,
@@ -317,7 +316,6 @@ impl ReviewPanel {
             flag_picker: None,
             known_gates: HashSet::default(),
             handled_first_gates: false,
-            _spec_subscriptions: Vec::new(),
             _chapter_subscriptions: Vec::new(),
             _results_subscription: None,
             agent_files: None,
@@ -483,9 +481,7 @@ impl ReviewPanel {
     /// Claude starting a spec review opens it without focus.
     fn open_spec(&mut self, spec: Session, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
         let http = self.http.clone();
-        let target = spec.target.clone().unwrap_or_default();
-        let session = spec.clone();
-        let opened = self
+        self
             .workspace
             .update(cx, |workspace, cx| {
                 let existing = workspace
@@ -493,7 +489,7 @@ impl ReviewPanel {
                     .find(|view| view.read(cx).session_pid() == spec.pid);
                 if let Some(view) = existing {
                     workspace.activate_item(&view, true, focus, window, cx);
-                    return None;
+                    return;
                 }
                 // Only the latest round of a file stays open. Drafts are on disk.
                 let earlier_rounds: Vec<_> = workspace
@@ -513,45 +509,13 @@ impl ReviewPanel {
                         .detach();
                     }
                 }
-                let avatar = workspace
-                    .project()
-                    .read(cx)
-                    .user_store()
-                    .read(cx)
-                    .current_user()
-                    .map(|user| user.avatar_uri.clone());
-                let view = cx.new(|cx| SpecReviewView::new(spec.clone(), http, avatar, window, cx));
+                let view = cx.new(|cx| SpecReviewView::new(spec.clone(), http, window, cx));
                 workspace.active_pane().update(cx, |pane, cx| {
                     pane.add_item(Box::new(view.clone()), true, focus, None, window, cx);
                 });
                 crate::close_items(workspace, earlier_rounds, window, cx);
-                Some(view)
             })
-            .log_err()
-            .flatten();
-        let Some(view) = opened else {
-            return;
-        };
-        self.gate_results.retain(|result| result.target != target);
-        self._spec_subscriptions.push(cx.subscribe(&view, move |this, _, event, cx| {
-            let SpecViewEvent::Finished { approved } = event;
-            let name = Path::new(&target).file_name().and_then(|name| name.to_str()).unwrap_or("spec").to_string();
-            this.record_gate_result(target.clone(), name, session.clone(), *approved, cx);
-        }));
-        cx.notify();
-    }
-
-    /// Approve on the card for a spec whose tab is not open: the tab opens
-    /// and approves, so the drafts on disk go with the approval.
-    fn approve_unopened_spec(&mut self, spec: Session, window: &mut Window, cx: &mut Context<Self>) {
-        let pid = spec.pid;
-        self.open_spec(spec, false, window, cx);
-        let view = self.workspace.upgrade().and_then(|workspace| {
-            workspace.read(cx).items_of_type::<SpecReviewView>(cx).find(|view| view.read(cx).session_pid() == pid)
-        });
-        if let Some(view) = view {
-            view.update(cx, |view, cx| view.approve_when_loaded(cx));
-        }
+            .log_err();
     }
 
     /// Your answer at a gate, for the card. It replaces the earlier answer
@@ -710,88 +674,18 @@ impl ReviewPanel {
         let results: Vec<GateResult> = self
             .gate_results
             .iter()
-            .filter(|result| {
-                !self.state.specs.iter().any(|spec| spec.target.as_deref() == Some(&result.target))
-                    && !(result.target == FINDINGS_TARGET && gate2.is_some())
-            })
+            .filter(|result| !(result.target == FINDINGS_TARGET && gate2.is_some()))
             .cloned()
             .collect();
-        if self.state.specs.is_empty() && results.is_empty() && unseen.is_none() && gate2.is_none() {
+        // A spec review shows only in its tab, not here.
+        if results.is_empty() && unseen.is_none() && gate2.is_none() {
             return Vec::new();
         }
         let colors = cx.theme().colors();
         let hover = colors.ghost_element_hover;
         let terminals = self.claude_terminals(cx);
         let owner = |session: &Session| terminals.iter().find(|terminal| terminal.owns(session)).cloned();
-        let name_and_dir = |target: &str| {
-            let path = Path::new(target);
-            (
-                path.file_name().and_then(|name| name.to_str()).unwrap_or("spec").to_string(),
-                path.parent().map(|dir| dir.display().to_string()).unwrap_or_default(),
-            )
-        };
-        let spec_views: Vec<Entity<SpecReviewView>> = self
-            .workspace
-            .upgrade()
-            .map(|workspace| workspace.read(cx).items_of_type::<SpecReviewView>(cx).collect())
-            .unwrap_or_default();
-        let mut rows: Vec<NeedsYou> = self
-            .state
-            .specs
-            .iter()
-            .map(|spec| {
-                let target = spec.target.clone().unwrap_or_default();
-                let (name, dir) = name_and_dir(&target);
-                let owner = owner(spec);
-                let action = owner.as_ref().and_then(|owner| self.action_of(owner));
-                let (name, dir) = match (spec.mode.as_str(), action) {
-                    ("plan", Some(action)) => (format!("{} plan", action.title()), String::new()),
-                    ("plan", None) => ("Plan".to_string(), String::new()),
-                    (_, Some(action)) => (format!("{} · {name}", action.title()), dir),
-                    _ => (name, dir),
-                };
-                let waited = waited_label(&spec.started_at);
-                let thread = Self::render_thread_label(("spec-thread", spec.pid as usize), owner.as_ref(), cx);
-                let pid = spec.pid;
-                let spec = spec.clone();
-                let unopened = spec.clone();
-                let row = h_flex()
-                    .id(("spec", pid as usize))
-                    .w_full()
-                    .px_1()
-                    .py_0p5()
-                    .gap_1p5()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(hover))
-                    .tooltip(Tooltip::text(target))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_spec(spec.clone(), true, window, cx)
-                    }))
-                    .child(Icon::new(IconName::FileMarkdown).size(IconSize::Small).color(Color::Accent))
-                    .child(Label::new(name))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Label::new(dir).size(LabelSize::Small).color(Color::Muted).truncate_start()),
-                    )
-                    .child(Label::new(waited).size(LabelSize::Small).color(Color::Warning));
-                // The open spec tab repeats its bar here. A tab is not open
-                // for a gate of another thread, or one that waited when Zed
-                // started.
-                let controls = match spec_views.iter().find(|view| view.read(cx).session_pid() == pid) {
-                    Some(view) => view.read(cx).controls(view.downgrade()),
-                    None => SpecReviewView::unopened_controls(
-                        pid,
-                        cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.approve_unopened_spec(unopened.clone(), window, cx)
-                        }),
-                    ),
-                };
-                NeedsYou { action, waits: true, element: Self::render_gate(row, thread, controls) }
-            })
-            .collect();
+        let mut rows: Vec<NeedsYou> = Vec::new();
         if let Some((total, failed)) = unseen {
             rows.insert(
                 0,
@@ -1162,7 +1056,7 @@ impl ReviewPanel {
     /// A new gate of the thread that you use now opens its tab. Any other
     /// new gate marks its thread in the threads sidebar, pops up when Zed is
     /// in the background, and shows a toast. Gates that wait when Zed starts
-    /// only show in Needs you.
+    /// only show in Needs you, except a spec, which opens its tab.
     fn handle_new_gates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let gates = self.gates(cx);
         thread_board::set_gates(
@@ -1178,6 +1072,13 @@ impl ReviewPanel {
         let new: Vec<Gate> = gates.iter().filter(|gate| !self.known_gates.contains(&gate.key)).cloned().collect();
         self.known_gates = gates.into_iter().map(|gate| gate.key).collect();
         if first {
+            // A spec shows only in its tab, so a spec that waited when Zed
+            // started opens its tab, without focus.
+            for gate in new {
+                if let GateKind::Spec(spec) = gate.kind {
+                    self.open_spec(spec, false, window, cx);
+                }
+            }
             return;
         }
         let Some(workspace) = self.workspace.upgrade() else {
