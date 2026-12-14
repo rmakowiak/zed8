@@ -103,6 +103,10 @@ pub struct Item {
     /// The text before your first edit, so Undo edit can put it back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original: Option<OriginalText>,
+    /// The lines of the source before you changed them in the finding tab,
+    /// so a new run keeps your lines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_lines: Option<OriginalLines>,
     /// The source no longer has it, after a rerun.
     #[serde(default)]
     pub orphaned: bool,
@@ -372,6 +376,32 @@ pub struct OriginalText {
     pub body: String,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OriginalLines {
+    #[serde(default)]
+    pub line: Option<u32>,
+    #[serde(default)]
+    pub line_end: Option<u32>,
+}
+
+impl Item {
+    /// The text that posts: your title of a finding or comment on top.
+    fn post_body(&self) -> String {
+        match self
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+        {
+            Some(title) if self.source != Source::Manual => {
+                format!("**{title}**\n\n{}", self.body.trim())
+            }
+            _ => self.body.trim().to_string(),
+        }
+    }
+}
+
 fn yes() -> bool {
     true
 }
@@ -478,6 +508,33 @@ impl Round {
         item.body = body;
         item.edited = item.title != original.title || item.body != original.body;
         item.original = item.edited.then_some(original);
+        true
+    }
+
+    /// The lines an item comments on, `(first, last)`. None puts it in the
+    /// review body. Lines equal to the source lines are no change of yours.
+    pub fn set_lines(&mut self, key: &str, lines: Option<(u32, u32)>) -> bool {
+        if !self.is_open() {
+            return false;
+        }
+        let Some(item) = self.items.iter_mut().find(|item| item.key == key) else {
+            return false;
+        };
+        let original = item.original_lines.take().unwrap_or(OriginalLines {
+            line: item.line,
+            line_end: item.line_end,
+        });
+        let (line, line_end) = match lines {
+            Some((first, last)) => {
+                let (first, last) = (first.min(last), first.max(last));
+                (Some(first), (last > first).then_some(last))
+            }
+            None => (None, None),
+        };
+        item.line = line;
+        item.line_end = line_end;
+        let changed = OriginalLines { line, line_end } != original;
+        item.original_lines = changed.then_some(original);
         true
     }
 
@@ -619,8 +676,17 @@ pub fn sync_findings(round: &mut Round, findings: &[Item]) {
             continue;
         };
         item.path = finding.path.clone();
-        item.line = finding.line;
-        item.line_end = finding.line_end;
+        let source_lines = OriginalLines {
+            line: finding.line,
+            line_end: finding.line_end,
+        };
+        match item.original_lines.as_mut() {
+            Some(original) => *original = source_lines,
+            None => {
+                item.line = finding.line;
+                item.line_end = finding.line_end;
+            }
+        }
         item.severity = finding.severity.clone();
         if item.edited {
             item.original = Some(OriginalText { title: finding.title.clone(), body: finding.body.clone() });
@@ -823,16 +889,17 @@ pub fn plan(round: &Round, context: &PlanContext) -> Plan {
                     line: start_line.and(item.line_end).unwrap_or(line),
                     start_line,
                     side: "RIGHT",
-                    body: item.body.clone(),
+                    body: item.post_body(),
                 });
                 inline_keys.push(item.key.clone());
             }
             (Some(path), line) => {
                 let place = line.map(|line| format!("{path}:{line}")).unwrap_or_else(|| path.to_string());
-                body_parts.push(format!("`{place}`\n{}", item.body.trim()));
+                body_parts.push(format!("`{place}`
+{}", item.post_body()));
                 moved_to_body.push(item.key.clone());
             }
-            (None, _) => body_parts.push(item.body.trim().to_string()),
+            (None, _) => body_parts.push(item.post_body()),
         }
     }
     body_parts.push(marker(round.pr, round.number));
@@ -1170,6 +1237,67 @@ mod tests {
         round.undo_edit("agent:f2");
         assert_eq!(round.items[1].body, "Finding f2, said again");
         assert_eq!(round.items[1].title, None);
+    }
+
+    #[test]
+    fn a_new_agent_review_run_keeps_the_lines_you_set() {
+        let mut round = Round::new(1, 1, "abc");
+        round.add(agent("f1", "a.ts", 3));
+        round.add(agent("f2", "a.ts", 5));
+        round.set_lines("agent:f1", Some((2, 4)));
+        round.set_lines("agent:f2", None);
+        sync_findings(
+            &mut round,
+            &[agent("f1", "a.ts", 7), agent("f2", "a.ts", 8)],
+        );
+        assert_eq!(
+            (round.items[0].line, round.items[0].line_end),
+            (Some(2), Some(4))
+        );
+        assert_eq!((round.items[1].line, round.items[1].line_end), (None, None));
+        assert_eq!(
+            round.items[1].path.as_deref(),
+            Some("a.ts"),
+            "the file stays, so the tab can show it"
+        );
+    }
+
+    #[test]
+    fn setting_the_source_lines_again_is_no_change_of_yours() {
+        let mut round = Round::new(1, 1, "abc");
+        round.add(agent("f1", "a.ts", 3));
+        round.set_lines("agent:f1", Some((3, 5)));
+        round.set_lines("agent:f1", Some((3, 3)));
+        sync_findings(&mut round, &[agent("f1", "a.ts", 7)]);
+        assert_eq!(
+            round.items[0].line,
+            Some(7),
+            "lines equal to the source follow a new run"
+        );
+    }
+
+    #[test]
+    fn a_finding_without_lines_posts_in_the_review_body_under_your_title() {
+        let commentable = commentable_lines(PATCH);
+        let mut round = Round::new(43539, 1, "a3ede3e");
+        round.add(agent("f1", "a.ts", 2));
+        round.edit_item("agent:f1", Some("Redacted key".into()), "Finding f1".into());
+        round.set_lines("agent:f1", None);
+        let in_body = plan(&round, &plan_context(&commentable));
+        assert!(in_body.review.comments.is_empty());
+        assert_eq!(in_body.moved_to_body, ["agent:f1"]);
+        assert!(
+            in_body
+                .review
+                .body
+                .contains("**Redacted key**\n\nFinding f1")
+        );
+        round.set_lines("agent:f1", Some((2, 2)));
+        let inline = plan(&round, &plan_context(&commentable));
+        assert_eq!(
+            inline.review.comments[0].body,
+            "**Redacted key**\n\nFinding f1"
+        );
     }
 
     #[test]

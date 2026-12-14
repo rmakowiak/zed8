@@ -524,6 +524,8 @@ pub enum ReviewView {
     Draft,
     /// An acceptance test case of the draft in its own tab, by case id.
     AcceptanceCase(&'static str),
+    /// An item of the draft in its own tab, by its key, such as `agent:br-01`.
+    Item(&'static str),
 }
 
 /// Opens `view` from the Review panel, as its buttons do.
@@ -543,6 +545,7 @@ pub fn open_review_view(
         }
         ReviewView::Draft => panel.open_draft_tab(window, cx),
         ReviewView::AcceptanceCase(case_id) => panel.open_case_tab(case_id, window, cx),
+        ReviewView::Item(key) => panel.open_draft_item(key, window, cx),
     });
 }
 

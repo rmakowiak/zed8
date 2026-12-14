@@ -420,18 +420,151 @@ fn first_sentence(text: &str) -> String {
     line[..end].trim_end_matches('.').trim().to_string()
 }
 
+fn file_name(path: &str) -> String {
+    Path::new(path)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string())
+}
+
 fn place(path: Option<&str>, line: Option<u32>) -> String {
     let Some(path) = path else {
         return String::new();
     };
-    let name = Path::new(path)
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.to_string());
+    let name = file_name(path);
     match line {
         Some(line) => format!("{name}:{line}"),
         None => name,
     }
+}
+
+/// "harness.mjs:161–164", or "Review body" for a finding with no lines.
+fn finding_place(path: Option<&str>, lines: Option<(u32, u32)>) -> String {
+    match (path, lines) {
+        (Some(path), Some((first, last))) if last > first => {
+            format!("{}:{first}–{last}", file_name(path))
+        }
+        (Some(path), Some((first, _))) => format!("{}:{first}", file_name(path)),
+        _ => "Review body".to_string(),
+    }
+}
+
+fn item_lines(item: &crate::review_round::Item) -> Option<(u32, u32)> {
+    item.line
+        .map(|first| (first, item.line_end.unwrap_or(first)))
+}
+
+fn annotation_lines(finding: &crate::findings::ExternalAnnotation) -> Option<(u32, u32)> {
+    let first = finding.file_path.as_ref().and(finding.line_start)?;
+    Some((
+        first,
+        finding
+            .line_end
+            .filter(|last| *last > first)
+            .unwrap_or(first),
+    ))
+}
+
+/// A finding as its tab edits it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FindingEdit {
+    pub key: String,
+    /// Its place in the Findings section of the dock, from 1.
+    pub number: usize,
+    pub severity: Option<String>,
+    pub path: Option<String>,
+    /// The lines it comments on, first and last. None: the review body.
+    pub lines: Option<(u32, u32)>,
+    /// Your title, or the first sentence of the agent's text.
+    pub title: String,
+    /// Your text, or the agent's text.
+    pub body: String,
+    pub agent_text: String,
+    pub edited: bool,
+    pub ticked: bool,
+}
+
+impl FindingEdit {
+    pub fn placement(&self) -> String {
+        match (self.path.as_deref(), self.lines) {
+            (Some(_), Some(_)) => format!(
+                "Goes inline on {}",
+                finding_place(self.path.as_deref(), self.lines)
+            ),
+            _ => "Goes in the review body".to_string(),
+        }
+    }
+
+    /// "152 words, yours has 96", or "152 words" before you edit.
+    pub fn words_line(&self) -> String {
+        let words = |text: &str| text.split_whitespace().count();
+        let agent = words(&self.agent_text);
+        if self.edited {
+            format!("{agent} words, yours has {}", words(&self.body))
+        } else {
+            format!("{agent} words")
+        }
+    }
+
+    /// The title that the agent's text gives.
+    pub fn agent_title(&self) -> String {
+        first_sentence(&self.agent_text)
+    }
+}
+
+/// The finding `key` (`agent:<id>`) of the agent review, with your text and
+/// lines from the open round of the draft.
+pub fn finding_edit(state: &PanelState, key: &str) -> Option<FindingEdit> {
+    use crate::review_round::RoundState;
+
+    let id = key.strip_prefix("agent:")?;
+    let draft = draft_sections(state);
+    let number = draft
+        .sections
+        .iter()
+        .find(|section| section.kind == DraftSectionKind::Findings)
+        .and_then(|section| section.rows.iter().position(|row| row.key == key))
+        .or_else(|| {
+            draft
+                .sections
+                .iter()
+                .find(|section| section.kind == DraftSectionKind::BelowTheFloor)
+                .and_then(|section| section.rows.iter().position(|row| row.key == key))
+        })
+        .map_or(1, |index| index + 1);
+    let open_round = state
+        .rounds
+        .last()
+        .filter(|round| round.state != RoundState::Sent);
+    let in_draft = open_round.and_then(|round| round.items.iter().find(|item| item.key == key));
+    let source = state.agent_saved.as_ref().and_then(|saved| {
+        saved
+            .findings
+            .iter()
+            .chain(saved.below_floor.iter().flatten())
+            .find(|finding| finding.id == id)
+    });
+    let source_item = source.map(crate::findings::draft_item);
+    let item = in_draft.or(source_item.as_ref())?;
+    let agent_text = match &item.original {
+        Some(original) if item.edited => original.body.clone(),
+        _ => item.body.clone(),
+    };
+    Some(FindingEdit {
+        key: key.to_string(),
+        number,
+        severity: item.severity.clone(),
+        path: item.path.clone(),
+        lines: item_lines(item),
+        title: item
+            .title
+            .clone()
+            .unwrap_or_else(|| first_sentence(&agent_text)),
+        body: item.body.clone(),
+        agent_text,
+        edited: item.edited,
+        ticked: in_draft.is_some_and(|item| item.include),
+    })
 }
 
 fn ticked_meta(rows: &[DraftRow]) -> String {
@@ -482,7 +615,10 @@ pub fn draft_sections(state: &PanelState) -> DraftSections {
             title: in_draft
                 .and_then(|item| item.title.clone())
                 .unwrap_or_else(|| first_sentence(&finding.text)),
-            detail: place(finding.file_path.as_deref(), finding.line_start),
+            detail: match in_draft {
+                Some(item) => finding_place(item.path.as_deref(), item_lines(item)),
+                None => finding_place(finding.file_path.as_deref(), annotation_lines(finding)),
+            },
             tag: finding.severity.clone(),
             ticked: in_draft.is_some_and(|item| item.include),
             edited: in_draft.is_some_and(|item| item.edited),
@@ -510,7 +646,7 @@ pub fn draft_sections(state: &PanelState) -> DraftSections {
                 .title
                 .clone()
                 .unwrap_or_else(|| first_sentence(&draft_item.body)),
-            detail: place(draft_item.path.as_deref(), draft_item.line),
+            detail: finding_place(draft_item.path.as_deref(), item_lines(draft_item)),
             tag: draft_item.severity.clone(),
             ticked: draft_item.include,
             edited: draft_item.edited,
@@ -1101,14 +1237,6 @@ pub struct CaseDetail {
     pub tabs: Vec<EvidenceTab>,
     pub screenshots: Vec<Screenshot>,
     pub steps: Vec<CaseStep>,
-}
-
-fn file_name(path: &str) -> String {
-    Path::new(path)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(path)
-        .to_string()
 }
 
 fn caption(id: &str, path: &str) -> String {
@@ -1863,7 +1991,7 @@ mod tests {
             findings.rows[0].title,
             "setMcpAccess(true) reads GET /rest/mcp/api-key on every call"
         );
-        assert_eq!(findings.rows[0].detail, "harness.mjs:161");
+        assert_eq!(findings.rows[0].detail, "harness.mjs:161–164");
         assert_eq!(findings.rows[0].tag.as_deref(), Some("High"));
         assert!(findings.rows.iter().all(|row| !row.ticked && row.tickable));
         let cases = section(&draft, DraftSectionKind::AcceptanceCases);
@@ -1976,7 +2104,7 @@ mod tests {
         assert_eq!(
             row_texts(findings)[..2],
             [
-                ("Redacted key after MCP off and on", "harness.mjs:161", Some("High"), true),
+                ("Redacted key after MCP off and on", "harness.mjs:161–164", Some("High"), true),
                 ("Only the main port is picked free here", "harness.mjs:99", Some("High"), false),
             ]
         );
@@ -2240,5 +2368,109 @@ mod tests {
         assert!(tab.fields.iter().all(|field| !field.yours));
         assert!(case_field(&tab, CaseField::Observed).text.starts_with("Rename shows the new name"));
         assert_eq!(tab.shots[1].caption, "Broken chip");
+    }
+
+    fn finding_row(state: &PanelState, key: &str) -> DraftRow {
+        draft_sections(state)
+            .sections
+            .into_iter()
+            .flat_map(|section| section.rows)
+            .find(|row| row.key == key)
+            .expect("the finding row")
+    }
+
+    #[test]
+    fn finding_1_of_pr_47233_goes_inline_on_its_four_lines() {
+        let Some(review) = fixture("pr-47233") else {
+            return;
+        };
+        let github = review.github();
+        let state = review.panel_state(&github);
+        let edit = finding_edit(&state, "agent:br-01").expect("finding 1");
+        assert_eq!(edit.number, 1);
+        assert_eq!(edit.severity.as_deref(), Some("High"));
+        assert_eq!(
+            edit.path.as_deref(),
+            Some(".agents/skills/context-mcp-qa/scripts/harness.mjs")
+        );
+        assert_eq!(edit.lines, Some((161, 164)));
+        assert_eq!(edit.placement(), "Goes inline on harness.mjs:161–164");
+        assert_eq!(
+            edit.title,
+            "setMcpAccess(true) reads GET /rest/mcp/api-key on every call"
+        );
+        assert!(edit.body.starts_with("`setMcpAccess(true)` reads"));
+        assert_eq!(edit.body, edit.agent_text);
+        assert!(!edit.edited);
+        assert_eq!(edit.words_line(), "156 words");
+        assert_eq!(
+            finding_row(&state, "agent:br-01").detail,
+            "harness.mjs:161–164"
+        );
+        assert_eq!(
+            finding_edit(&state, "agent:gr-02").map(|edit| edit.number),
+            Some(3)
+        );
+        assert!(finding_edit(&state, "manual:AT5").is_none());
+    }
+
+    #[test]
+    fn your_text_and_lines_of_a_finding_show_in_its_tab_and_in_the_dock() {
+        let Some(review) = fixture("pr-47233") else {
+            return;
+        };
+        let github = review.github();
+        let mut state = review.panel_state(&github);
+        let finding = state
+            .agent_saved
+            .as_ref()
+            .unwrap()
+            .findings
+            .iter()
+            .find(|finding| finding.id == "br-01")
+            .unwrap();
+        let mut item = crate::findings::draft_item(finding);
+        item.include = false;
+        let round = state.rounds.last_mut().unwrap();
+        round.add(item);
+        round.edit_item(
+            "agent:br-01",
+            Some("MCP off and on stores the redacted API key".into()),
+            "Fetch the key once.".into(),
+        );
+        round.set_lines("agent:br-01", Some((161, 166)));
+
+        let edit = finding_edit(&state, "agent:br-01").unwrap();
+        assert!(edit.edited);
+        assert_eq!(edit.title, "MCP off and on stores the redacted API key");
+        assert_eq!(edit.body, "Fetch the key once.");
+        assert!(edit.agent_text.starts_with("`setMcpAccess(true)` reads"));
+        assert_eq!(edit.words_line(), "156 words, yours has 4");
+        assert_eq!(edit.placement(), "Goes inline on harness.mjs:161–166");
+        let row = finding_row(&state, "agent:br-01");
+        assert_eq!(
+            (
+                row.title.as_str(),
+                row.detail.as_str(),
+                row.edited,
+                row.ticked
+            ),
+            (
+                "MCP off and on stores the redacted API key",
+                "harness.mjs:161–166",
+                true,
+                false
+            )
+        );
+
+        state
+            .rounds
+            .last_mut()
+            .unwrap()
+            .set_lines("agent:br-01", None);
+        let edit = finding_edit(&state, "agent:br-01").unwrap();
+        assert_eq!(edit.lines, None);
+        assert_eq!(edit.placement(), "Goes in the review body");
+        assert_eq!(finding_row(&state, "agent:br-01").detail, "Review body");
     }
 }

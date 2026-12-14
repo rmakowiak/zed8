@@ -372,15 +372,26 @@ Notes (rc/t14):
 
 **Blocked by:** 12
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Finding 1 of PR 47233 shows `harness.mjs` lines 161 to 164 with a red bar, inside fold rows.
-- [ ] Dragging the bar changes the line range in the dock.
-- [ ] Removing the lines moves the finding to the review body.
-- [ ] "Reset to the agent's text" undoes your rewrite.
-- [ ] The diff view is one component that ticket 21 can use.
-- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [x] Finding 1 of PR 47233 shows `harness.mjs` lines 161 to 164 with a red bar, inside fold rows.
+- [x] Dragging the bar changes the line range in the dock.
+- [x] Removing the lines moves the finding to the review body.
+- [x] "Reset to the agent's text" undoes your rewrite.
+- [x] The diff view is one component that ticket 21 can use.
+- [x] The visual baselines changed only for the views this ticket changes, on purpose.
 - [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+Notes (rc/t15):
+
+- Seam 1: `review_state::finding_edit(state, key)` gives the tab its number, severity, file, lines, title, your text, the agent's text and the word count line ("156 words, yours has 9"); `placement()` reads "Goes inline on harness.mjs:161–164" or "Goes in the review body". The dock detail of a finding now shows its range from the draft ("harness.mjs:161–164", or "Review body" with no lines). `guide_diff::diff_rows` builds the rows (code, fold rows per gap, red or orange marks with a tag) from the new side of a file in `diff.patch` (the worktree text for a changed file).
+- The diff view is `guide_diff::GuideDiff`, a `RenderOnce` component over `DiffRow`s with gutter-drag and fold-click handlers. It has the orange `LineMark::InternalRoute`; ticket 21 adds its headings ("1 · How n8n starts") and the cards under lines.
+- The draft store: `Round::set_lines` keeps your lines apart from the source lines (`originalLines`), so a new run keeps them; lines equal to the source are no change. A finding that you edit or move without a tick goes into the round unticked. Your title of a finding now posts as a bold first line of its comment (`Item::post_body`), so the title field is not lost.
+- Seam 2 (`panel/draft_sections.rs` tests): a click on a dock row opens its tab and a second click focuses it; a drag of the bar from 164 to 166 shows "harness.mjs:161–166" in the dock and in the round file; "Remove the lines" moves it to the review body and the post plan; typing shows Edited in the dock at once and Reset brings back the agent's text.
+- A click on a finding row (or its pencil) opens the finding tab. Acceptance cases and your comments still open the Draft tab until tickets 14 and 16.
+- Additions not on the board: a "Remove the lines" button (the board gives no control for it), and with no lines a mouse down on a line number puts the comment back on lines. "Open diff" opens the file in an editor at the first line.
+- Visual: new case `review_cycle_finding_tab` (finding 1, not edited) and the `review_cycle_dock` baseline updated on purpose (the range in the finding detail). The other ten cases match. Screenshots: `fixtures/built/t15-finding-tab.png`, `t15-dock.png`. Differences from DraftFinding.dc.html left: the case shows the unedited finding (the board shows your rewritten title and comment, with the Edited chip and the blue bar); the window is 1280 px wide, not 1000; the comment is a plain Markdown editor, so code blocks show as text with backticks.
+- Not done: the "Built" board on the claude.ai canvas (this run has no write access to the canvas).
 
 ### 16: Add your own item
 

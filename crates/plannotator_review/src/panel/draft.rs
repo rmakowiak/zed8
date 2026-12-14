@@ -152,6 +152,7 @@ impl ReviewPanel {
         }
         self.refresh_results_tab(cx);
         self.refresh_case_tabs(cx);
+        self.refresh_finding_tabs(cx);
     }
 
     /// Follows the draft events of every chapter and findings tab.
