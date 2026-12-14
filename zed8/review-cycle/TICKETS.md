@@ -59,13 +59,22 @@ Notes (rc/t01):
 
 **Blocked by:** S1 (n8n-sdlc-skills)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] With the S1 skill branch, Zed8 shows the agent review as done when the findings are written.
-- [ ] The "Done" button and gate 2 are gone from the Findings tab.
-- [ ] A real review with the current skill still works in the daily Zed8.
-- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [x] With the S1 skill branch, Zed8 shows the agent review as done when the findings are written.
+- [x] The "Done" button and gate 2 are gone from the Findings tab.
+- [x] A real review with the current skill still works in the daily Zed8.
+- [x] The visual baselines changed only for the views this ticket changes, on purpose.
 - [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+Notes (rc/t03):
+
+- The S1 skill writes the progress `{"steps":["Plan","Lenses","Verify","Findings"],"step":3,"done":true,"summary":"3 High findings"}` and opens no Plannotator session. Zed8 then shows the action as done: no session means no gate, and `done` wins. The default steps of the agent review are now Plan, Lenses, Verify, Findings (`actions.rs`, `zed8/progress-format.md`).
+- The Findings tab status is the result in words, from its findings: "Done: 3 High findings" in green (`findings::result_line`, only Critical and High count). The "Done" button and the "Gate 2 · waits on you" and "Saved review" states are gone from the tab. "Ask Claude" and "Tick Medium and up" stay until ticket 09.
+- The current skill (with gate 2) still works: its session still shows in the dock's Agent review card, with Send feedback and Approve there, and Approve still sends the `ZED8-DRAFT:` note. The daily Zed8 is not changed by this branch. Remove that path when ticket 10 removes the cards and the skill on `main` has S1.
+- Tests: `findings::tests` (result of PR 47233 and PR 47461 from the fixtures), `actions::tests` (steps, a finished review does not wait), `chapter_view::tests` (tab status). No GPUI test: the Findings tab has no behavior left to drive for this ticket; the visual case covers the bar.
+- Visual: only `review_cycle_findings` changed (baseline updated on purpose); screenshot in `fixtures/built/t03-findings.png`. Differences with the AgentReview board that stay: the bar still has "Tick Medium and up" and "Ask Claude" and is not 32 px high, and the summary with four facts is missing (ticket 09); the terminal on the left is ticket 08.
+- The "Built" board is not added: this run has no write access to the canvas. The S1 ticket's last box (in the n8n-sdlc-skills repo) is not ticked from here.
 
 ### 04: The agent review row in the sidebar
 

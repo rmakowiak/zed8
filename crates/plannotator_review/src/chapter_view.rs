@@ -48,6 +48,15 @@ use workspace::{
     searchable::SearchableItemHandle,
 };
 
+/// The status of the findings tab: the result of the agent review, or that
+/// Ask Claude sent your edits to an agent review that still runs.
+fn findings_status<'a>(sent: Option<bool>, severities: impl Iterator<Item = &'a str>) -> (String, Color) {
+    match sent {
+        Some(false) => ("Sent to the agent review".to_string(), Color::Accent),
+        _ => (findings::result_line(severities), Color::Success),
+    }
+}
+
 /// Jumps to an agent review finding by its number in the index.
 #[derive(Clone, PartialEq, Debug, Deserialize, JsonSchema, Action)]
 #[action(namespace = plannotator_review)]
@@ -115,7 +124,9 @@ pub enum DraftChange {
     Remove(String),
 }
 
-/// Gate 2 of the agent review: the tab shows the whole PR with its findings.
+/// The findings tab of the agent review: the whole PR with its findings. A
+/// session is there only for a review by an older `agent-review`, which
+/// still opens gate 2 and waits for it.
 struct FindingsMode {
     /// `None` for the findings that a finished agent review saved.
     session: Option<Session>,
@@ -403,7 +414,7 @@ impl ChapterDiffView {
         }));
     }
 
-    /// Turns this tab into gate 2 of the agent review.
+    /// Turns this tab into the findings tab of the agent review.
     pub fn set_findings(
         &mut self,
         session: Option<Session>,
@@ -626,7 +637,7 @@ impl ChapterDiffView {
         self.note_threads.iter().chain(self.findings.iter().flat_map(|findings| findings.general.iter()))
     }
 
-    /// The findings of gate 2: how many there are and how many are ticked.
+    /// The findings of the agent review: how many there are and how many are ticked.
     pub(crate) fn findings_counts(&self, cx: &App) -> Option<(usize, usize)> {
         self.findings.as_ref()?;
         let threads: Vec<&Entity<NoteThread>> =
@@ -672,25 +683,26 @@ impl ChapterDiffView {
     }
 
     /// The bar of the tab: what is in the review draft, and Ask Claude and
-    /// Done for the Claude session behind the tab. Nothing here posts.
+    /// Done for the Claude session behind the tab. Nothing here posts. The
+    /// findings tab has no Done: the agent review ends when it writes its
+    /// findings, so it has no gate to end.
     fn render_draft_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let colors = cx.theme().colors().clone();
         let your_comments = self.editor_comment_count;
         let (status, color, summary, ask, done, medium) = match &self.findings {
             Some(findings) => {
                 let (total, ticked) = self.findings_counts(cx).unwrap_or_default();
-                let (status, color) = match (findings.session.is_some(), findings.sent) {
-                    (false, _) => ("Saved review", Color::Muted),
-                    (_, Some(true)) => ("Done", Color::Success),
-                    (_, Some(false)) => ("Sent to the agent review", Color::Accent),
-                    (_, None) => ("Gate 2 · waits on you", Color::Warning),
-                };
+                let severities: Vec<String> = self
+                    .finding_threads()
+                    .filter_map(|thread| thread.read(cx).severity().map(str::to_string))
+                    .collect();
+                let (status, color) = findings_status(findings.sent, severities.iter().map(String::as_str));
                 let untick_medium = self.finding_threads().any(|thread| {
                     let thread = thread.read(cx);
                     !thread.in_draft() && thread.severity().is_some_and(|severity| findings::severity_rank(severity) >= 3)
                 });
-                let open = findings.sent.is_none() && findings.session.is_some();
-                (status.to_string(), color, format!("{ticked} of {total} in draft"), open, open, untick_medium)
+                let ask = findings.sent.is_none() && findings.session.is_some();
+                (status, color, format!("{ticked} of {total} in draft"), ask, false, untick_medium)
             }
             None => {
                 let panel = self.panel.as_ref()?.0.upgrade()?;
@@ -771,28 +783,17 @@ impl ChapterDiffView {
                             }
                         }),
                 )
-                .child(
+                .when(!findings_mode, |bar| bar.child(
                     Button::new("review-done", "Done")
                         .style(ButtonStyle::Filled)
                         .label_size(LabelSize::Small)
                         .start_icon(Icon::new(IconName::Check).size(IconSize::XSmall).color(Color::Success))
                         .disabled(!done)
-                        .tooltip(Tooltip::text(if findings_mode {
-                            "Ends gate 2. The agent review saves its findings and posts nothing: the review draft posts."
-                        } else {
-                            "Tells Claude that you finished this review session."
-                        }))
-                        .on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                            this.update(cx, |this, cx| {
-                                if this.findings.is_some() {
-                                    this.send_findings(true, window, cx)
-                                } else {
-                                    cx.emit(ChapterNavEvent::Approve)
-                                }
-                            })
-                            .ok();
+                        .tooltip(Tooltip::text("Tells Claude that you finished this review session."))
+                        .on_click(move |_: &ClickEvent, _window: &mut Window, cx: &mut App| {
+                            this.update(cx, |_, cx| cx.emit(ChapterNavEvent::Approve)).ok();
                         }),
-                )
+                ))
                 .into_any_element(),
         )
     }
@@ -1304,5 +1305,28 @@ impl Render for ChapterDiffView {
                 view.child(div().flex_1().min_h_0().child(self.editor.clone()))
             })
             .child(self.render_nav(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_findings_tab_shows_the_result_of_the_agent_review() {
+        let severities = ["Look", "High", "High", "High"];
+        assert_eq!(
+            findings_status(None, severities.into_iter()),
+            ("Done: 3 High findings".to_string(), Color::Success)
+        );
+        // Ask Claude of an older agent review with a findings session.
+        assert_eq!(
+            findings_status(Some(false), severities.into_iter()),
+            ("Sent to the agent review".to_string(), Color::Accent)
+        );
+        assert_eq!(
+            findings_status(Some(true), std::iter::empty()),
+            ("Done: No findings".to_string(), Color::Success)
+        );
     }
 }
