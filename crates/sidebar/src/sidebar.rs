@@ -4153,7 +4153,7 @@ impl Sidebar {
             ListEntry::Terminal(terminal) => {
                 let metadata = terminal.metadata.clone();
                 let workspace = terminal.workspace.clone();
-                self.activate_terminal_entry(metadata, workspace, false, window, cx);
+                self.open_terminal_row(metadata, workspace, false, window, cx);
             }
         }
     }
@@ -5009,6 +5009,52 @@ impl Sidebar {
                 );
                 true
             }
+        }
+    }
+
+    /// Opens the terminal row of `terminal_id` as a click on it does.
+    /// Returns false when the sidebar does not list it.
+    pub fn open_terminal_row_of(
+        &mut self,
+        terminal_id: TerminalId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((metadata, workspace)) =
+            self.contents.entries.iter().find_map(|entry| match entry {
+                ListEntry::Terminal(terminal) if terminal.metadata.terminal_id == terminal_id => {
+                    Some((terminal.metadata.clone(), terminal.workspace.clone()))
+                }
+                _ => None,
+            })
+        else {
+            return false;
+        };
+        self.selection = None;
+        self.open_terminal_row(metadata, workspace, false, window, cx);
+        true
+    }
+
+    /// A click on a terminal row: its terminal opens in the agent panel. A
+    /// review row also opens its result tab (Findings, Acceptance test or
+    /// Guide) in the editor pane. The right dock does not change.
+    fn open_terminal_row(
+        &mut self,
+        metadata: TerminalThreadMetadata,
+        workspace: ThreadEntryWorkspace,
+        retain: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let terminal_id = metadata.terminal_id;
+        let open_workspace = match &workspace {
+            ThreadEntryWorkspace::Open(workspace) => Some(workspace.downgrade()),
+            // A closed workspace has no Review panel, so its rows are not review rows.
+            ThreadEntryWorkspace::Closed { .. } => None,
+        };
+        self.activate_terminal_entry(metadata, workspace, retain, window, cx);
+        if let Some(workspace) = open_workspace {
+            thread_board::open_review_result(workspace, terminal_id, cx);
         }
     }
 
@@ -7246,13 +7292,7 @@ impl Sidebar {
                 let workspace = terminal.workspace.clone();
                 move |this, _, window, cx| {
                     this.selection = None;
-                    this.activate_terminal_entry(
-                        metadata.clone(),
-                        workspace.clone(),
-                        false,
-                        window,
-                        cx,
-                    );
+                    this.open_terminal_row(metadata.clone(), workspace.clone(), false, window, cx);
                 }
             }));
 

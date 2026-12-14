@@ -5875,6 +5875,83 @@ async fn test_clicking_active_terminal_clears_sidebar_selection(cx: &mut TestApp
 }
 
 #[gpui::test]
+async fn test_clicking_a_review_row_asks_for_its_result_and_leaves_the_right_dock(
+    cx: &mut TestAppContext,
+) {
+    let project = init_test_project_with_agent_panel("/my-project", cx).await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    let fixture = SidebarClickFixture::new(&multi_workspace, cx);
+    let review_id = fixture.insert_terminal("Agent review", cx);
+    let plain_id = fixture.insert_terminal("Dev server", cx);
+    let workspace = multi_workspace.read_with(cx, |mw, _cx| mw.workspace().clone());
+
+    let source = cx.update(|_, cx| cx.new(|_| ()));
+    let row = thread_board::ReviewRow {
+        kind: thread_board::ThreadKind::AgentReview,
+        state: thread_board::ThreadState::Done,
+        line: "Done: 3 High findings".into(),
+        steps: Vec::new(),
+        next_action: None,
+    };
+    cx.update(|_, cx| {
+        thread_board::set_review_rows(source.entity_id(), vec![(review_id, row)], cx)
+    });
+    let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let _subscription = cx.update(|_, cx| {
+        let asked = asked.clone();
+        let store = thread_board::ReviewRows::global(cx);
+        cx.subscribe(
+            &store,
+            move |_, request: &thread_board::OpenReviewResult, _| {
+                asked
+                    .borrow_mut()
+                    .push((request.terminal_id, request.workspace.upgrade()));
+            },
+        )
+    });
+    cx.run_until_parked();
+    let right_dock_open = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace.right_dock().read(cx).is_open()
+        })
+    };
+    assert!(!right_dock_open(cx));
+
+    let plain_index = fixture.terminal_index(plain_id, cx);
+    fixture.click(plain_index, cx);
+    assert!(asked.borrow().is_empty(), "a plain terminal has no result");
+
+    let review_index = fixture.terminal_index(review_id, cx);
+    fixture.click(review_index, cx);
+    assert_eq!(*asked.borrow(), vec![(review_id, Some(workspace.clone()))]);
+    fixture.sidebar.read_with(cx, |sidebar, _cx| {
+        assert!(
+            matches!(
+                &sidebar.active_entry,
+                Some(ActiveEntry::Terminal { terminal_id, .. }) if *terminal_id == review_id
+            ),
+            "the review terminal should be active, got {:?}",
+            sidebar.active_entry,
+        );
+    });
+    assert!(!right_dock_open(cx), "a click must not open the right dock");
+
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.toggle_dock(workspace::dock::DockPosition::Right, window, cx)
+    });
+    cx.run_until_parked();
+    let dock_was_open = right_dock_open(cx);
+    fixture.click(review_index, cx);
+    assert_eq!(asked.borrow().len(), 2);
+    assert_eq!(
+        right_dock_open(cx),
+        dock_was_open,
+        "a click must not close the right dock"
+    );
+}
+
+#[gpui::test]
 async fn test_clicking_different_thread_clears_sidebar_selection(cx: &mut TestAppContext) {
     let project = init_test_project_with_agent_panel("/my-project", cx).await;
     let (multi_workspace, cx) =

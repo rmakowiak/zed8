@@ -57,6 +57,10 @@ pub use start::start_claude;
 pub enum OpenReview {
     Panel,
     Findings,
+    /// The Acceptance test tab with the results of the run.
+    AcceptanceTest,
+    /// The guided review: the first chapter that you did not read yet.
+    Guide,
     Draft,
     RunAgentReview,
     RunManualTest,
@@ -144,8 +148,9 @@ pub fn init(cx: &mut App) {
     .detach();
 }
 
-/// The next action of a review row of the threads sidebar. It opens its
-/// result in the editor pane and leaves the right dock as it is.
+/// The next action of a review row of the threads sidebar, such as "Review
+/// 3 findings". It opens the result of the review in the editor pane and
+/// leaves the right dock as it is.
 fn run_next_action(
     workspace: &mut Workspace,
     action: &thread_board::RunNextAction,
@@ -158,7 +163,7 @@ fn run_next_action(
     let terminal_id = action.terminal_id.clone();
     // Opening a tab updates the workspace, which this action updates now.
     window.defer(cx, move |window, cx| {
-        panel.update(cx, |panel, cx| panel.run_next_action(&terminal_id, window, cx));
+        panel.update(cx, |panel, cx| panel.open_result(&terminal_id, window, cx));
     });
 }
 

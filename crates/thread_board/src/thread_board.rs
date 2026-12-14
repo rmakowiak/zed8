@@ -16,8 +16,8 @@ pub use board_ui::{
     heading_badges, status_filter_bar, thread_state,
 };
 pub use review_row::{
-    ReviewRow, ReviewRows, ReviewStep, RunNextAction, StepState, ThreadKind, WorktreePr,
-    review_row, set_review_rows, set_worktree_pr, worktree_pr,
+    OpenReviewResult, ReviewRow, ReviewRows, ReviewStep, RunNextAction, StepState, ThreadKind,
+    WorktreePr, open_review_result, review_row, set_review_rows, set_worktree_pr, worktree_pr,
 };
 pub use status_filter::{EmptyFilter, FilterCounts, StatusFilter};
 

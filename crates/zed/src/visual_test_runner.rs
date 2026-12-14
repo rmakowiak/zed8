@@ -120,8 +120,8 @@ use {
     feature_flags::FeatureFlagAppExt as _,
     git_ui::project_diff::ProjectDiff,
     gpui::{
-        App, AppContext as _, Bounds, Entity, KeyBinding, Modifiers, VisualTestAppContext,
-        WindowBounds, WindowHandle, WindowOptions, point, px, size,
+        App, AppContext as _, Bounds, Entity, KeyBinding, Modifiers, Pixels, Size,
+        VisualTestAppContext, WindowBounds, WindowHandle, WindowOptions, point, px, size,
     },
     image::RgbaImage,
     project::{AgentId, Project},
@@ -3509,9 +3509,18 @@ fn open_sidebar_test_window(
     app_state: &Arc<AppState>,
     cx: &mut VisualTestAppContext,
 ) -> Result<WindowHandle<MultiWorkspace>> {
+    open_sidebar_test_window_of_size(projects, size(px(400.0), px(600.0)), app_state, cx)
+}
+
+#[cfg(target_os = "macos")]
+fn open_sidebar_test_window_of_size(
+    projects: Vec<Entity<Project>>,
+    window_size: Size<Pixels>,
+    app_state: &Arc<AppState>,
+    cx: &mut VisualTestAppContext,
+) -> Result<WindowHandle<MultiWorkspace>> {
     anyhow::ensure!(!projects.is_empty(), "need at least one project");
 
-    let window_size = size(px(400.0), px(600.0));
     let bounds = Bounds {
         origin: point(px(0.0), px(0.0)),
         size: window_size,
@@ -3747,6 +3756,9 @@ const REVIEW_CYCLE_CASES: &[&str] = &[
     "review_cycle_spec",
     "review_cycle_sidebar",
     "review_cycle_sidebar_filter_empty",
+    "review_cycle_open_agent_review",
+    "review_cycle_open_acceptance_test",
+    "review_cycle_open_guided_review",
 ];
 
 #[cfg(target_os = "macos")]
@@ -3862,7 +3874,172 @@ fn run_review_cycle_visual_tests(
             counts.record("review_cycle_sidebar", Err(error));
         }
     }
+    if REVIEW_CYCLE_OPEN_CASES
+        .iter()
+        .any(|(name, _, _)| selector.selected(name))
+    {
+        if let Err(error) = run_review_cycle_open_cases(
+            &fixture,
+            &app_state,
+            cx,
+            update_baseline,
+            selector,
+            &mut counts,
+        ) {
+            counts.record("review_cycle_open", Err(error));
+        }
+    }
     counts
+}
+
+/// A click on each review row: its terminal in the Agent panel and its
+/// result tab in the editor pane, with the right dock closed.
+#[cfg(target_os = "macos")]
+const REVIEW_CYCLE_OPEN_CASES: &[(&str, &str, &str)] = &[
+    (
+        "review_cycle_open_agent_review",
+        "6f1c1f0e-0000-4000-8000-000000000001",
+        "Agent review",
+    ),
+    (
+        "review_cycle_open_acceptance_test",
+        "6f1c1f0e-0000-4000-8000-000000000002",
+        "Acceptance test",
+    ),
+    (
+        "review_cycle_open_guided_review",
+        "6f1c1f0e-0000-4000-8000-000000000003",
+        "Guided review",
+    ),
+];
+
+#[cfg(target_os = "macos")]
+fn run_review_cycle_open_cases(
+    fixture: &plannotator_review::test_support::FixtureReview,
+    app_state: &Arc<AppState>,
+    cx: &mut VisualTestAppContext,
+    update_baseline: bool,
+    selector: &CaseSelector,
+    counts: &mut CaseCounts,
+) -> Result<()> {
+    use agent_ui::{
+        AgentPanel, AgentThreadSource, TerminalId,
+        terminal_thread_metadata_store::{TerminalThreadMetadata, TerminalThreadMetadataStore},
+    };
+
+    let project = create_project_with_worktree(&fixture.worktree, app_state, cx)?;
+    let path_list = util::path_list::PathList::new(&[fixture.worktree.clone()]);
+    let mut terminals = Vec::new();
+    for (minutes_ago, (_, id, title)) in [10, 57, 17].into_iter().zip(REVIEW_CYCLE_OPEN_CASES) {
+        terminals.push(TerminalThreadMetadata {
+            terminal_id: TerminalId::from_key_string(id)?,
+            title: (*title).into(),
+            custom_title: None,
+            created_at: chrono::Utc::now() - chrono::Duration::minutes(minutes_ago),
+            worktree_paths: project::WorktreePaths::from_folder_paths(&path_list),
+            remote_connection: None,
+            working_directory: Some(fixture.worktree.clone()),
+        });
+    }
+    cx.update(|cx| {
+        let store = TerminalThreadMetadataStore::global(cx);
+        for metadata in &terminals {
+            store.update(cx, |store, cx| store.save(metadata.clone(), cx));
+        }
+    });
+    for (action, (_, id, _)) in [
+        plannotator_review::ReviewAction::AgentReview,
+        plannotator_review::ReviewAction::ManualTest,
+        plannotator_review::ReviewAction::GuidedReview,
+    ]
+    .into_iter()
+    .zip(REVIEW_CYCLE_OPEN_CASES)
+    {
+        fixture.set_action_thread(action, id)?;
+    }
+
+    let window = open_sidebar_test_window_of_size(
+        vec![project],
+        size(px(1280.0), px(800.0)),
+        app_state,
+        cx,
+    )?;
+    let workspace = window.update(cx, |multi_workspace, _window, _cx| {
+        multi_workspace.workspace().clone()
+    })?;
+    window.update(cx, |_, window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            plannotator_review::test_support::add_review_panel(workspace, window, cx);
+        })
+    })?;
+    let async_window = window.update(cx, |_, window, cx| window.to_async(cx))?;
+    cx.background_executor.allow_parking();
+    let agent_panel = cx
+        .foreground_executor
+        .block_test(AgentPanel::load(workspace.downgrade(), async_window))
+        .context("load the Agent panel")?;
+    cx.background_executor.forbid_parking();
+    window.update(cx, |_, window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.add_panel(agent_panel.clone(), window, cx)
+        });
+        // Display-only terminals: the click activates them, and no shell
+        // or Claude starts.
+        agent_panel.update(cx, |panel, cx| {
+            for metadata in terminals {
+                panel
+                    .restore_test_terminal(
+                        metadata,
+                        false,
+                        AgentThreadSource::Sidebar,
+                        None,
+                        window,
+                        cx,
+                    )
+                    .log_err();
+            }
+        });
+    })?;
+    settle(cx);
+
+    let sidebar = window.update(cx, |multi_workspace, _window, _cx| {
+        multi_workspace
+            .sidebar()
+            .context("no sidebar")?
+            .to_any()
+            .downcast::<sidebar::Sidebar>()
+            .map_err(|_| anyhow::anyhow!("the sidebar is not the threads sidebar"))
+    })??;
+    for (name, id, _) in REVIEW_CYCLE_OPEN_CASES {
+        if !selector.selected(name) {
+            continue;
+        }
+        let result = (|| -> Result<TestResult> {
+            let terminal_id = TerminalId::from_key_string(id)?;
+            // Outside of the window update: the sidebar reads the MultiWorkspace.
+            let listed = cx.update_window(window.into(), |_, window, cx| {
+                sidebar.update(cx, |sidebar, cx| {
+                    sidebar.open_terminal_row_of(terminal_id, window, cx)
+                })
+            })?;
+            anyhow::ensure!(listed, "the sidebar does not list {name}");
+            settle(cx);
+            let right_dock_open = window.update(cx, |_, _window, cx| {
+                workspace.read(cx).right_dock().read(cx).is_open()
+            })?;
+            anyhow::ensure!(!right_dock_open, "the click opened the right dock");
+            run_visual_test_with_baseline(
+                name,
+                review_cycle_baseline(name),
+                window.into(),
+                cx,
+                update_baseline,
+            )
+        })();
+        counts.record(name, result);
+    }
+    cleanup_sidebar_test_window(window, cx).log_err();
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -4030,7 +4207,11 @@ fn run_review_cycle_sidebar_cases(
         let path_list = util::path_list::PathList::new(&[fixture.worktree.clone()]);
         let threads = [
             ("6f1c1f0e-0000-4000-8000-000000000001", "Agent review", 10),
-            ("6f1c1f0e-0000-4000-8000-000000000002", "Acceptance test", 57),
+            (
+                "6f1c1f0e-0000-4000-8000-000000000002",
+                "Acceptance test",
+                57,
+            ),
             ("6f1c1f0e-0000-4000-8000-000000000003", "Guided review", 17),
             // A plain terminal thread keeps the terminal icon and has no steps.
             (
