@@ -135,7 +135,7 @@ fn kind_style(kind: ThreadKind, cx: &App) -> (IconName, Hsla) {
     match kind {
         ThreadKind::AgentReview => (IconName::MagnifyingGlass, cx.theme().colors().text_accent),
         ThreadKind::AcceptanceTest => (
-            IconName::PlayFilled,
+            IconName::Flask,
             cx.theme().players().color_for_participant(5).cursor,
         ),
         ThreadKind::GuidedReview => (

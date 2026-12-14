@@ -145,6 +145,7 @@ pub enum IconName {
     Filter,
     FilterFunnel,
     Flame,
+    Flask,
     FoldVertical,
     Folder,
     FolderAdd,
