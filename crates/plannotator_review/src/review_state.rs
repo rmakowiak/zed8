@@ -202,6 +202,56 @@ pub fn dock_header(state: &PanelState) -> Option<DockHeader> {
     })
 }
 
+/// The footer of the dock that sends the review draft.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DraftFooter {
+    /// "Send to": a GitHub review or a coding agent.
+    pub destination: crate::review_round::Destination,
+    /// The events that "As" offers: all three, only Comment on your own PR,
+    /// none for the coding agent.
+    pub events: Vec<crate::review_round::Decision>,
+    pub event: crate::review_round::Decision,
+    /// The main button. It names the action, not the event.
+    pub primary: &'static str,
+    /// Whether "Save as pending" shows.
+    pub save_pending: bool,
+}
+
+/// The footer of the worktree's PR. None without a PR. `sending` is true
+/// while a send runs.
+pub fn draft_footer(state: &PanelState, sending: bool) -> Option<DraftFooter> {
+    use crate::review_round::{Decision, Destination, RoundState};
+
+    let pr = state.pr.as_ref()?;
+    let author = pr.author_login();
+    let own_pr = !state.me.is_empty() && author.eq_ignore_ascii_case(&state.me);
+    let round = state.rounds.last().filter(|round| round.state != RoundState::Sent);
+    let destination = crate::review_round::destination(author, &state.me, round.and_then(|round| round.destination));
+    let round_state = round.map_or(RoundState::Draft, |round| round.state);
+    let sending = sending || round_state == RoundState::Sending;
+    let (events, event) = match destination {
+        Destination::Agent => (Vec::new(), Decision::Comment),
+        Destination::GitHub if own_pr => (vec![Decision::Comment], Decision::Comment),
+        Destination::GitHub => (
+            vec![Decision::Comment, Decision::Approve, Decision::RequestChanges],
+            round.map_or(Decision::RequestChanges, |round| round.decision),
+        ),
+    };
+    let primary = match (destination, round_state) {
+        _ if sending => "Sending…",
+        (Destination::Agent, _) => "Send to agent",
+        (Destination::GitHub, RoundState::Failed | RoundState::Partial | RoundState::Unknown) => "Retry",
+        (Destination::GitHub, _) => "Submit review",
+    };
+    Some(DraftFooter {
+        destination,
+        events,
+        event,
+        primary,
+        save_pending: destination == Destination::GitHub && round_state != RoundState::Pending,
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DraftSectionKind {
     Findings,
@@ -1320,6 +1370,7 @@ pub fn case_detail(case: &crate::manual_test_view::TestCase) -> CaseDetail {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::review_round::{Decision, Destination};
     use crate::test_support::FixtureReview;
 
     fn fixture(target: &str) -> Option<FixtureReview> {
@@ -2472,5 +2523,74 @@ mod tests {
         assert_eq!(edit.lines, None);
         assert_eq!(edit.placement(), "Goes in the review body");
         assert_eq!(finding_row(&state, "agent:br-01").detail, "Review body");
+    }
+
+    #[test]
+    fn the_footer_of_pr_47233_sends_a_github_review_as_one_of_three_events() {
+        let Some(review) = fixture("pr-47233") else {
+            return;
+        };
+        let github = review.github();
+        let state = review.panel_state(&github);
+        assert_eq!(
+            draft_footer(&state, false),
+            Some(DraftFooter {
+                destination: Destination::GitHub,
+                events: vec![Decision::Comment, Decision::Approve, Decision::RequestChanges],
+                event: Decision::RequestChanges,
+                primary: "Submit review",
+                save_pending: true,
+            })
+        );
+        assert_eq!(draft_footer(&state, true).map(|footer| footer.primary), Some("Sending…"));
+        assert_eq!(draft_footer(&PanelState::default(), false), None);
+    }
+
+    #[test]
+    fn the_footer_offers_only_comment_on_your_own_pr() {
+        let Some(review) = fixture("pr-47233") else {
+            return;
+        };
+        let github = review.github();
+        github.set_login("scdekov");
+        let mut state = review.panel_state(&github);
+        if let Some(round) = state.rounds.last_mut() {
+            round.destination = Some(Destination::GitHub);
+        }
+        let footer = draft_footer(&state, false).expect("the footer");
+        assert_eq!(footer.events, vec![Decision::Comment]);
+        assert_eq!(footer.event, Decision::Comment);
+    }
+
+    #[test]
+    fn with_coding_agent_the_footer_sends_to_the_agent_with_no_event() {
+        let Some(review) = fixture("pr-47233") else {
+            return;
+        };
+        let github = review.github();
+        let mut state = review.panel_state(&github);
+        if let Some(round) = state.rounds.last_mut() {
+            round.destination = Some(Destination::Agent);
+        }
+        let footer = draft_footer(&state, false).expect("the footer");
+        assert_eq!(footer.destination, Destination::Agent);
+        assert!(footer.events.is_empty());
+        assert_eq!(footer.primary, "Send to agent");
+        assert!(!footer.save_pending);
+    }
+
+    #[test]
+    fn a_pending_review_submits_from_the_footer() {
+        let Some(review) = fixture("pr-47233") else {
+            return;
+        };
+        let github = review.github();
+        let mut state = review.panel_state(&github);
+        if let Some(round) = state.rounds.last_mut() {
+            round.state = crate::review_round::RoundState::Pending;
+        }
+        let footer = draft_footer(&state, false).expect("the footer");
+        assert_eq!(footer.primary, "Submit review");
+        assert!(!footer.save_pending);
     }
 }

@@ -693,9 +693,10 @@ mod tests {
         assert!(state.review_dir.unwrap().starts_with(&review.data_root));
     }
 
-    /// PR 47233's cases have no screenshots, so today they post in the review body.
+    /// The ticked acceptance cases post as one comment of their own, even
+    /// with no screenshots, and the review links to it.
     #[test]
-    fn sending_the_draft_of_pr_47233_posts_one_review_with_its_acceptance_cases() {
+    fn sending_the_draft_of_pr_47233_posts_its_acceptance_cases_as_one_comment_and_one_review() {
         let Some(review) = fixture("pr-47233") else {
             return;
         };
@@ -718,11 +719,18 @@ mod tests {
 
         assert_eq!(sent.state, RoundState::Sent, "{}", sent.error);
         let calls = github.calls();
-        assert!(
-            !calls
-                .iter()
-                .any(|call| matches!(call, GitHubCall::Comment { .. }))
-        );
+        let comments: Vec<&String> = calls
+            .iter()
+            .filter_map(|call| match call {
+                GitHubCall::Comment { pr: 47233, body, .. } => Some(body),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(comments.len(), 1);
+        assert!(comments[0].starts_with("Acceptance test: 5 cases to look at."));
+        for case in ["AT3", "AT5", "AT8", "AT9", "X1"] {
+            assert!(comments[0].contains(&format!("### {case} ·")), "the comment misses {case}");
+        }
         let reviews: Vec<&serde_json::Value> = calls
             .iter()
             .filter_map(|call| match call {
@@ -736,9 +744,8 @@ mod tests {
             .collect();
         assert_eq!(reviews.len(), 1);
         let body = reviews[0]["body"].as_str().unwrap_or_default();
-        for case in ["AT3", "AT5", "AT8", "AT9", "X1"] {
-            assert!(body.contains(case), "the review body misses {case}");
-        }
+        assert!(body.starts_with("Acceptance test cases: https://github.com/n8n-io/n8n/pull/47233#issuecomment-1"));
+        assert!(!body.contains("### AT3"));
         assert_eq!(reviews[0]["event"], "REQUEST_CHANGES");
     }
 

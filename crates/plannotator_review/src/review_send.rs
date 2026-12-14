@@ -276,7 +276,7 @@ pub fn send_to_github(
         let mut review = plan.review.clone();
         if posted_before {
             review.body = format!(
-                "Acceptance test cases with screenshots: {}\n\n{}",
+                "Acceptance test cases: {}\n\n{}",
                 round.sent.manual_comment_url, review.body
             );
         }

@@ -863,7 +863,6 @@ pub struct PlanContext<'a> {
 pub fn plan(round: &Round, context: &PlanContext) -> Plan {
     let included: Vec<&Item> = round.included().collect();
     let manual: Vec<&Item> = included.iter().copied().filter(|item| item.source == Source::Manual).collect();
-    let manual_alone = manual.iter().any(|item| !item.attachments.is_empty());
     let mut comments = Vec::new();
     let mut inline_keys = Vec::new();
     let mut moved_to_body = Vec::new();
@@ -873,9 +872,6 @@ pub fn plan(round: &Round, context: &PlanContext) -> Plan {
     }
     for item in &included {
         if item.source == Source::Manual {
-            if !manual_alone {
-                body_parts.push(item.body.trim().to_string());
-            }
             continue;
         }
         match (item.path.as_deref(), item.line) {
@@ -903,7 +899,8 @@ pub fn plan(round: &Round, context: &PlanContext) -> Plan {
         }
     }
     body_parts.push(marker(round.pr, round.number));
-    let manual = manual_alone.then(|| {
+    // The acceptance test always posts as one comment of its own.
+    let manual = (!manual.is_empty()).then(|| {
         let mut parts = vec![match manual.len() {
             1 => "Acceptance test: 1 case to look at.".to_string(),
             count => format!("Acceptance test: {count} cases to look at."),
@@ -1592,6 +1589,21 @@ new file mode 100644\n\
         assert!(manual.body.ends_with(&manual_marker(43539, 1)));
         assert_eq!(manual.attachments, [PathBuf::from("/r/rounds/round-1/MT4.jpg")]);
         assert!(!plan.review.body.contains("### MT4"));
+    }
+
+    #[test]
+    fn manual_cases_without_screenshots_also_post_as_their_own_comment() {
+        let commentable = commentable_lines(PATCH);
+        let mut round = Round::new(43539, 1, "a3ede3e");
+        sync_manual(&mut round, &[ManualCase { attachments: Vec::new(), ..case("MT4", true) }]);
+        round.add(agent("f1", "a.ts", 2));
+        let plan = plan(&round, &plan_context(&commentable));
+        let manual = plan.manual.expect("manual comment");
+        assert!(manual.body.starts_with("Acceptance test: 1 case to look at."));
+        assert!(manual.body.contains("### MT4"));
+        assert!(manual.attachments.is_empty());
+        assert!(!plan.review.body.contains("### MT4"));
+        assert_eq!(plan.review.comments.len(), 1);
     }
 
     #[test]

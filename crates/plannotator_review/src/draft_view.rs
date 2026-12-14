@@ -172,19 +172,6 @@ impl DraftView {
                 let key = key.clone();
                 panel.update(cx, |panel, cx| panel.set_item_included(&key, !include, cx)).ok();
             });
-        let must_fix = {
-            let panel = self.panel.clone();
-            let key = item.key.clone();
-            let must = item.must_fix;
-            Button::new(("must-fix", ix), if must { "Must fix" } else { "Agent decides" })
-                .style(if must { ButtonStyle::Tinted(ui::TintColor::Error) } else { ButtonStyle::Subtle })
-                .label_size(LabelSize::Small)
-                .disabled(!editable)
-                .tooltip(Tooltip::text("For a coding agent: must fix, or the agent decides and gives a reason"))
-                .on_click(move |_, _, cx| {
-                    panel.update(cx, |panel, cx| panel.set_item_must_fix(&key, !must, cx)).ok();
-                })
-        };
         let comment_url = round
             .sent
             .comment_ids
@@ -213,7 +200,6 @@ impl DraftView {
                             .min_w_0()
                             .child(Label::new(item.title.clone().unwrap_or(place)).buffer_font(cx).truncate()),
                     )
-                    .when(round.destination == Some(crate::review_round::Destination::Agent), |row| row.child(must_fix))
                     .when(item.edited, |row| {
                         row.child(Label::new("Edited").size(LabelSize::Small).color(Color::Accent))
                     })
