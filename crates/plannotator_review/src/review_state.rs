@@ -745,6 +745,303 @@ fn chapter_label(number: usize, title: &str) -> String {
     format!("{number} {first}{}", characters.as_str())
 }
 
+/// The color of a case result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaseTone {
+    Pass,
+    Fail,
+    Blocked,
+    Note,
+    Pending,
+}
+
+impl CaseTone {
+    pub fn of(status: &str) -> Self {
+        match status {
+            "pass" => Self::Pass,
+            "fail" => Self::Fail,
+            "blocked" => Self::Blocked,
+            "note" => Self::Note,
+            _ => Self::Pending,
+        }
+    }
+}
+
+/// One case in the list of the Acceptance test tab.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CaseRow {
+    /// The index of the case in `results.json`.
+    pub index: usize,
+    pub id: String,
+    pub title: String,
+    pub ticked: bool,
+    /// "2 of 2" (failed runs of all runs), "Fail", "Pass" or "Blocked".
+    pub run: String,
+    pub tone: CaseTone,
+    /// The number of screenshots.
+    pub shots: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CaseGroup {
+    /// "Your cases", "Failed", "Blocked" or "Passed".
+    pub title: &'static str,
+    pub meta: String,
+    pub cases: Vec<CaseRow>,
+}
+
+/// The status bar, the run line and the case list of the Acceptance test tab.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AcceptanceOverview {
+    /// "Done: 7 passed, 5 failed".
+    pub result: String,
+    pub done: bool,
+    /// "1 blocked", only when a case is blocked.
+    pub blocked: Option<String>,
+    /// "5 of 12 in draft".
+    pub draft: String,
+    /// The instance, the commit and the times.
+    pub run_line: String,
+    pub groups: Vec<CaseGroup>,
+    /// The text under the list when the run put failed cases in the draft.
+    pub hint: Option<String>,
+}
+
+/// In the review draft: ticked and not posted yet.
+fn case_in_draft(case: &crate::manual_test_view::TestCase) -> bool {
+    case.include && case.posted_at.is_empty()
+}
+
+pub fn acceptance_overview(results: &ManualTestResults, offset: &chrono::FixedOffset) -> AcceptanceOverview {
+    let (passed, failed, blocked) = results.counts();
+    let done = !results.ended_at.is_empty();
+    let mut counts = Vec::new();
+    if passed > 0 || failed == 0 {
+        counts.push(format!("{passed} passed"));
+    }
+    if failed > 0 {
+        counts.push(format!("{failed} failed"));
+    }
+    let result = format!("{}: {}", if done { "Done" } else { "Running" }, counts.join(", "));
+    let in_draft = results.cases.iter().filter(|case| case_in_draft(case)).count();
+
+    let mut run_line = Vec::new();
+    let instance = results.instance.trim();
+    let is_url = instance.split_whitespace().next().is_some_and(|word| word.contains("://"));
+    let mut characters = instance.chars();
+    if let Some(first) = characters.next() {
+        // A sentence starts with a capital letter, a URL stays as it is.
+        let first: String = if is_url { first.to_string() } else { first.to_uppercase().collect() };
+        run_line.push(first + characters.as_str());
+    }
+    if !results.sha.is_empty() {
+        run_line.push(results.sha.chars().take(7).collect());
+    }
+    let time = |time: &str| {
+        chrono::DateTime::parse_from_rfc3339(time)
+            .ok()
+            .map(|time| time.with_timezone(offset).format("%-I:%M %p").to_string())
+    };
+    match (time(&results.started_at), time(&results.ended_at)) {
+        (Some(start), Some(end)) => run_line.push(format!("{start} to {end}")),
+        (Some(start), None) => run_line.push(format!("since {start}")),
+        (None, Some(end)) => run_line.push(format!("ended {end}")),
+        (None, None) => {}
+    }
+
+    let row = |(index, case): (usize, &crate::manual_test_view::TestCase)| {
+        let tone = CaseTone::of(&case.status);
+        let failed_runs = case.runs.iter().filter(|run| *run == "fail").count();
+        let run = match tone {
+            CaseTone::Fail if !case.runs.is_empty() => format!("{failed_runs} of {}", case.runs.len()),
+            CaseTone::Fail => "Fail".to_string(),
+            CaseTone::Pass => "Pass".to_string(),
+            CaseTone::Blocked => "Blocked".to_string(),
+            CaseTone::Note => "Note".to_string(),
+            CaseTone::Pending => "Pending".to_string(),
+        };
+        CaseRow {
+            index,
+            id: case.id.clone(),
+            title: case.title.clone(),
+            ticked: case_in_draft(case),
+            run,
+            tone,
+            shots: case.images().len(),
+        }
+    };
+    let group = |title: &'static str, keep: &dyn Fn(&crate::manual_test_view::TestCase) -> bool| {
+        let cases: Vec<CaseRow> = results
+            .cases
+            .iter()
+            .enumerate()
+            .filter(|(_, case)| keep(case))
+            .map(row)
+            .collect();
+        let ticked = cases.iter().filter(|case| case.ticked).count();
+        let meta = match title {
+            "Passed" | "Blocked" => cases.len().to_string(),
+            _ => format!("{ticked} in draft"),
+        };
+        CaseGroup { title, meta, cases }
+    };
+    let groups: Vec<CaseGroup> = [
+        group("Your cases", &|case| case.is_yours()),
+        group("Failed", &|case| !case.is_yours() && !matches!(case.status.as_str(), "pass" | "blocked")),
+        group("Blocked", &|case| !case.is_yours() && case.status == "blocked"),
+        group("Passed", &|case| !case.is_yours() && case.status == "pass"),
+    ]
+    .into_iter()
+    .filter(|group| !group.cases.is_empty())
+    .collect();
+    let hint = (failed > 0).then(|| {
+        format!(
+            "A tick puts the case in the review draft. The run asks for the {failed} failed case{}, and you can untick any of them.",
+            if failed == 1 { "" } else { "s" }
+        )
+    });
+    AcceptanceOverview {
+        result,
+        done,
+        blocked: (blocked > 0).then(|| format!("{blocked} blocked")),
+        draft: format!("{in_draft} of {} in draft", results.cases.len()),
+        run_line: run_line.join(" · "),
+        groups,
+        hint,
+    }
+}
+
+/// A tab above the transcript: all screenshots, or one evidence file.
+#[derive(Clone, Debug, PartialEq)]
+pub enum EvidenceTab {
+    Screenshots(usize),
+    File(String),
+}
+
+impl EvidenceTab {
+    pub fn label(&self) -> String {
+        match self {
+            Self::Screenshots(_) => "Screenshots".to_string(),
+            Self::File(path) => file_name(path),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Screenshot {
+    /// Relative to the `acceptance-test` folder.
+    pub path: String,
+    /// From the file name: `AT2-2-banner-stop-syncing.jpg` is "Banner stop syncing".
+    pub caption: String,
+    /// The 1-based step that links to it.
+    pub step: Option<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CaseStep {
+    pub text: String,
+    /// "Shot 1", "Shots 3, 4" or a file name.
+    pub evidence: Option<String>,
+}
+
+/// The open case of the Acceptance test tab.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CaseDetail {
+    /// "2 of 2 runs failed · High priority".
+    pub meta: String,
+    /// Why the case fails, for the band above its details.
+    pub reason: Option<String>,
+    pub tabs: Vec<EvidenceTab>,
+    pub screenshots: Vec<Screenshot>,
+    pub steps: Vec<CaseStep>,
+}
+
+fn file_name(path: &str) -> String {
+    Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(path)
+        .to_string()
+}
+
+fn caption(id: &str, path: &str) -> String {
+    let stem = Path::new(path)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or(path);
+    let rest = stem.strip_prefix(id).and_then(|rest| rest.strip_prefix('-')).unwrap_or(stem);
+    let rest = rest.trim_start_matches(|character: char| character.is_ascii_digit());
+    let rest = rest.trim_start_matches('-').replace('-', " ");
+    let mut characters = rest.chars();
+    match characters.next() {
+        Some(first) => first.to_uppercase().chain(characters).collect(),
+        None => file_name(path),
+    }
+}
+
+pub fn case_detail(case: &crate::manual_test_view::TestCase) -> CaseDetail {
+    let mut meta = Vec::new();
+    let failed_runs = case.runs.iter().filter(|run| *run == "fail").count();
+    if failed_runs > 0 {
+        meta.push(format!("{failed_runs} of {} runs failed", case.runs.len()));
+    }
+    let mut priority = case.priority.chars();
+    if let Some(first) = priority.next() {
+        meta.push(format!("{}{} priority", first.to_uppercase(), priority.as_str()));
+    }
+    let images = case.images();
+    let shot_number = |path: &str| images.iter().position(|image| *image == path).map(|ix| ix + 1);
+    let steps = case
+        .steps
+        .iter()
+        .enumerate()
+        .map(|(ix, text)| {
+            let files = case.step_evidence.get(ix).map(Vec::as_slice).unwrap_or_default();
+            let shots: Vec<String> = files
+                .iter()
+                .filter_map(|file| shot_number(file))
+                .map(|number| number.to_string())
+                .collect();
+            let evidence = match shots.len() {
+                0 => files.first().map(|file| file_name(file)),
+                1 => Some(format!("Shot {}", shots[0])),
+                _ => Some(format!("Shots {}", shots.join(", "))),
+            };
+            CaseStep { text: text.clone(), evidence }
+        })
+        .collect();
+    let screenshots: Vec<Screenshot> = images
+        .iter()
+        .map(|path| Screenshot {
+            path: path.to_string(),
+            caption: caption(&case.id, path),
+            step: case
+                .step_evidence
+                .iter()
+                .position(|files| files.iter().any(|file| file == path))
+                .map(|ix| ix + 1),
+        })
+        .collect();
+    let mut tabs = Vec::new();
+    if !screenshots.is_empty() {
+        tabs.push(EvidenceTab::Screenshots(screenshots.len()));
+    }
+    tabs.extend(
+        case.evidence
+            .iter()
+            .filter(|path| !crate::manual_test_view::is_image(Path::new(path)))
+            .map(|path| EvidenceTab::File(path.clone())),
+    );
+    let failed = matches!(case.status.as_str(), "fail" | "blocked");
+    CaseDetail {
+        meta: meta.join(" · "),
+        reason: (failed && !case.error.trim().is_empty()).then(|| case.error.trim().to_string()),
+        tabs,
+        screenshots,
+        steps,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1570,5 +1867,141 @@ mod tests {
                 .as_deref(),
             Some("https://linear.app/n8n/issue/CONTEXT-412")
         );
+    }
+
+    fn plus_one_hour() -> chrono::FixedOffset {
+        chrono::FixedOffset::east_opt(3600).expect("a valid offset")
+    }
+
+    #[test]
+    fn the_acceptance_tab_of_pr_47233_shows_the_result_the_draft_count_and_the_run() {
+        let Some(results) = acceptance_results("pr-47233") else {
+            return;
+        };
+        let overview = acceptance_overview(&results, &plus_one_hour());
+        assert_eq!(overview.result, "Done: 7 passed, 5 failed");
+        assert!(overview.done);
+        assert_eq!(overview.blocked, None);
+        assert_eq!(overview.draft, "5 of 12 in draft");
+        assert_eq!(
+            overview.run_line,
+            "Disposable instances booted by the harness from the local worktree build \
+             (http://127.0.0.1:<free port>, SQLite) · 16eb110 · 2:59 PM to 3:11 PM"
+        );
+        let groups: Vec<(&str, &str, Vec<&str>)> = overview
+            .groups
+            .iter()
+            .map(|group| {
+                (
+                    group.title,
+                    group.meta.as_str(),
+                    group.cases.iter().map(|case| case.id.as_str()).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            groups,
+            vec![
+                ("Failed", "5 in draft", vec!["AT3", "AT5", "AT9", "AT8", "X1"]),
+                ("Passed", "7", vec!["AT1", "AT4", "AT2", "AT6", "AT7", "AT11", "AT10"]),
+            ]
+        );
+        let failed = &overview.groups[0].cases;
+        assert!(failed.iter().all(|case| case.ticked));
+        assert_eq!(failed[3].run, "3 of 3");
+        assert_eq!(overview.groups[1].cases[0].run, "Pass");
+        assert!(overview.hint.is_some(), "the hint under the list explains the ticks");
+    }
+
+    #[test]
+    fn a_blocked_case_shows_its_count_and_its_own_group() {
+        let Some(results) = acceptance_results("pr-47461") else {
+            return;
+        };
+        let overview = acceptance_overview(&results, &plus_one_hour());
+        assert_eq!(overview.result, "Done: 8 passed");
+        assert_eq!(overview.blocked.as_deref(), Some("1 blocked"));
+        assert_eq!(overview.draft, "0 of 9 in draft");
+        assert_eq!(
+            overview.run_line,
+            "http://localhost:25692 (local worktree pr-47461) · 5df427b · 2:47 PM to 3:06 PM"
+        );
+        let titles: Vec<(&str, &str)> = overview
+            .groups
+            .iter()
+            .map(|group| (group.title, group.meta.as_str()))
+            .collect();
+        assert_eq!(titles, vec![("Blocked", "1"), ("Passed", "8")]);
+        let at2 = overview.groups[1]
+            .cases
+            .iter()
+            .find(|case| case.id == "AT2")
+            .expect("AT2");
+        assert_eq!(at2.shots, 4);
+        assert_eq!(overview.hint, None);
+    }
+
+    #[test]
+    fn a_failed_case_shows_its_reason_and_its_evidence_files_as_tabs() {
+        let Some(results) = acceptance_results("pr-47233") else {
+            return;
+        };
+        let at5 = results.cases.iter().find(|case| case.id == "AT5").expect("AT5");
+        let detail = case_detail(at5);
+        assert_eq!(detail.meta, "2 of 2 runs failed · High priority");
+        assert_eq!(
+            detail.reason.as_deref(),
+            Some(
+                "Fails only when N8N_INSTANCE_OWNER_MANAGED_BY_ENV and the N8N_INSTANCE_OWNER_* \
+                 values are in the parent environment: the harness spreads process.env into n8n."
+            )
+        );
+        let tabs: Vec<String> = detail.tabs.iter().map(EvidenceTab::label).collect();
+        assert_eq!(tabs, ["AT5.txt", "AT5-run2.txt", "AT5-isolate-1.txt"]);
+        assert!(detail.screenshots.is_empty());
+    }
+
+    #[test]
+    fn a_screenshot_case_has_a_screenshots_tab_with_a_caption_for_each_screenshot() {
+        let Some(results) = acceptance_results("pr-47461") else {
+            return;
+        };
+        let at2 = results.cases.iter().find(|case| case.id == "AT2").expect("AT2");
+        let detail = case_detail(at2);
+        assert_eq!(detail.meta, "High priority");
+        assert_eq!(detail.reason, None, "a passed case has no red band");
+        let tabs: Vec<String> = detail.tabs.iter().map(EvidenceTab::label).collect();
+        assert_eq!(tabs, ["Screenshots", "AT2.txt"]);
+        let captions: Vec<&str> = detail
+            .screenshots
+            .iter()
+            .map(|shot| shot.caption.as_str())
+            .collect();
+        assert_eq!(captions, ["Source rows", "Banner stop syncing", "Confirm", "Stopped"]);
+        assert_eq!(detail.steps.len(), 4);
+    }
+
+    #[test]
+    fn each_step_links_to_its_evidence_when_the_test_names_it() {
+        let case: crate::manual_test_view::TestCase = serde_json::from_str(
+            r#"{"id":"AT2","status":"pass","steps":["Connect.","Call the API.","Open the menu.","Stop syncing."],
+                "evidence":["evidence/AT2-1-rows.jpg","evidence/AT2-2-menu.jpg","evidence/AT2-3-confirm.jpg",
+                            "evidence/AT2-4-stopped.jpg","evidence/AT2.txt"],
+                "stepEvidence":[["evidence/AT2-1-rows.jpg"],["evidence/AT2.txt"],["evidence/AT2-2-menu.jpg"],
+                                ["evidence/AT2-3-confirm.jpg","evidence/AT2-4-stopped.jpg"]]}"#,
+        )
+        .expect("a case");
+        let detail = case_detail(&case);
+        let refs: Vec<Option<&str>> = detail
+            .steps
+            .iter()
+            .map(|step| step.evidence.as_deref())
+            .collect();
+        assert_eq!(
+            refs,
+            [Some("Shot 1"), Some("AT2.txt"), Some("Shot 2"), Some("Shots 3, 4")]
+        );
+        let steps: Vec<Option<usize>> = detail.screenshots.iter().map(|shot| shot.step).collect();
+        assert_eq!(steps, [Some(1), Some(3), Some(4), Some(4)]);
     }
 }

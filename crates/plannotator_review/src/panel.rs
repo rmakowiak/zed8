@@ -1065,6 +1065,7 @@ impl ReviewPanel {
                     ManualTestEvent::Post(comment) => {
                         this.post_manual_comment(view.clone(), comment.clone(), window, cx)
                     }
+                    ManualTestEvent::Tick { case_id, include } => this.tick_case(case_id, *include, cx),
                 }
             }));
         }

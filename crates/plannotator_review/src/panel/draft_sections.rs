@@ -70,7 +70,7 @@ impl ReviewPanel {
             .map(crate::findings::draft_item)
     }
 
-    fn tick_case(&mut self, case_id: &str, ticked: bool, cx: &mut Context<Self>) {
+    pub(crate) fn tick_case(&mut self, case_id: &str, ticked: bool, cx: &mut Context<Self>) {
         let (Some(pr), Some(dir)) = (self.state.pr.clone(), self.state.review_dir.clone()) else {
             self.toast("The review draft needs a PR.", cx);
             return;
@@ -274,7 +274,14 @@ mod tests {
     }
 
     async fn open_dock(cx: &mut TestAppContext) -> Option<(Dock, &mut VisualTestContext)> {
-        let Some(review) = FixtureReview::load("pr-47233").unwrap() else {
+        open_dock_for("pr-47233", cx).await
+    }
+
+    async fn open_dock_for<'a>(
+        target: &str,
+        cx: &'a mut TestAppContext,
+    ) -> Option<(Dock, &'a mut VisualTestContext)> {
+        let Some(review) = FixtureReview::load(target).unwrap() else {
             eprintln!("skipped: zed8/review-cycle/fixtures is missing");
             return None;
         };
@@ -413,5 +420,105 @@ mod tests {
 
         click("draft-section-Findings", cx);
         assert!(cx.debug_bounds("draft-row-agent:br-01").is_none());
+    }
+
+    /// Opens the Acceptance test tab, as a click on its sidebar row does.
+    fn open_acceptance_tab(
+        dock: &Dock,
+        cx: &mut VisualTestContext,
+    ) -> Entity<crate::manual_test_view::ManualTestView> {
+        dock.panel.update_in(cx, |panel, window, cx| {
+            panel.request_open(crate::OpenReview::AcceptanceTest, window, cx)
+        });
+        cx.run_until_parked();
+        dock.panel
+            .read_with(cx, |panel, cx| {
+                panel
+                    .workspace
+                    .upgrade()
+                    .and_then(|workspace| {
+                        workspace
+                            .read(cx)
+                            .items_of_type::<crate::manual_test_view::ManualTestView>(cx)
+                            .next()
+                    })
+            })
+            .expect("the Acceptance test tab")
+    }
+
+    fn tab_ticked(
+        tab: &Entity<crate::manual_test_view::ManualTestView>,
+        id: &str,
+        cx: &mut VisualTestContext,
+    ) -> bool {
+        tab.read_with(cx, |tab, _| {
+            tab.results().cases.iter().any(|case| case.id == id && case.include)
+        })
+    }
+
+    #[gpui::test]
+    async fn a_tick_in_the_acceptance_tab_shows_in_the_dock_and_the_other_way_round(
+        cx: &mut TestAppContext,
+    ) {
+        let Some((dock, cx)) = open_dock(cx).await else {
+            return;
+        };
+        let tab = open_acceptance_tab(&dock, cx);
+        assert!(cx.debug_bounds("acceptance-status-bar").is_some());
+        assert!(tab_ticked(&tab, "AT9", cx));
+
+        click("case-tick-AT9", cx);
+        assert!(!tab_ticked(&tab, "AT9", cx));
+        assert_eq!(meta(&dock, DraftSectionKind::AcceptanceCases, cx), "4 of 5");
+        assert!(!saved_round(&dock).included().any(|item| item.key == "manual:AT9"));
+
+        click("draft-tick-manual:AT3", cx);
+        assert!(!tab_ticked(&tab, "AT3", cx), "the dock untick shows in the tab");
+        assert_eq!(meta(&dock, DraftSectionKind::AcceptanceCases, cx), "3 of 5");
+
+        click("draft-tick-manual:AT9", cx);
+        assert!(tab_ticked(&tab, "AT9", cx));
+        click("case-tick-AT3", cx);
+        assert_eq!(meta(&dock, DraftSectionKind::AcceptanceCases, cx), "5 of 5");
+        assert!(saved_round(&dock).included().any(|item| item.key == "manual:AT3"));
+    }
+
+    #[gpui::test]
+    async fn the_open_case_ticks_into_the_draft_from_its_draft_card(cx: &mut TestAppContext) {
+        let Some((dock, cx)) = open_dock(cx).await else {
+            return;
+        };
+        let tab = open_acceptance_tab(&dock, cx);
+        // The tab opens on the first failed case, AT3.
+        assert!(cx.debug_bounds("case-reason").is_some(), "a failed case shows why it fails");
+        click("case-draft-tick", cx);
+        assert!(!tab_ticked(&tab, "AT3", cx));
+        assert_eq!(meta(&dock, DraftSectionKind::AcceptanceCases, cx), "4 of 5");
+    }
+
+    #[gpui::test]
+    async fn the_screenshots_of_at2_show_one_large_and_all_of_them_in_a_strip(
+        cx: &mut TestAppContext,
+    ) {
+        let Some((dock, cx)) = open_dock_for("pr-47461", cx).await else {
+            return;
+        };
+        open_acceptance_tab(&dock, cx);
+        click("case-row-AT2", cx);
+        assert!(cx.debug_bounds("evidence-tab-Screenshots").is_some());
+        assert!(cx.debug_bounds("evidence-tab-AT2.txt").is_some());
+        assert!(cx.debug_bounds("screenshot-large-1").is_some(), "the first screenshot is large");
+        for ix in 1..=4 {
+            let selector: &'static str = Box::leak(format!("screenshot-thumb-{ix}").into_boxed_str());
+            assert!(cx.debug_bounds(selector).is_some(), "the strip shows screenshot {ix}");
+        }
+
+        click("screenshot-thumb-2", cx);
+        assert!(cx.debug_bounds("screenshot-large-2").is_some());
+        assert!(cx.debug_bounds("screenshot-large-1").is_none());
+
+        click("evidence-tab-AT2.txt", cx);
+        assert!(cx.debug_bounds("evidence-text").is_some());
+        assert!(cx.debug_bounds("screenshot-large-2").is_none());
     }
 }
