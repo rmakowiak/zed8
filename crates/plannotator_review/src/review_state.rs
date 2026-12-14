@@ -84,6 +84,269 @@ pub fn dock_header(state: &PanelState) -> Option<DockHeader> {
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DraftSectionKind {
+    Findings,
+    AcceptanceCases,
+    YourComments,
+    /// Medium and Low findings. They are not in the draft.
+    BelowTheFloor,
+}
+
+impl DraftSectionKind {
+    pub fn title(self) -> &'static str {
+        match self {
+            DraftSectionKind::Findings => "Findings",
+            DraftSectionKind::AcceptanceCases => "Acceptance cases",
+            DraftSectionKind::YourComments => "Your comments",
+            DraftSectionKind::BelowTheFloor => "Below the floor",
+        }
+    }
+
+    pub fn collapsed_by_default(self) -> bool {
+        self == DraftSectionKind::BelowTheFloor
+    }
+}
+
+/// One item of the review draft in the dock.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DraftRow {
+    /// The item key of the draft store: `agent:<id>`, `manual:<case>` or `you:…`.
+    pub key: String,
+    pub title: String,
+    /// The place of a finding or comment, or why a case fails.
+    pub detail: String,
+    /// The severity of a finding, or the result of a case.
+    pub tag: Option<String>,
+    pub ticked: bool,
+    /// The item has your text.
+    pub edited: bool,
+    /// Below the floor items have no tick.
+    pub tickable: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DraftSection {
+    pub kind: DraftSectionKind,
+    /// How many items are ticked, such as "1 of 3".
+    pub meta: String,
+    pub rows: Vec<DraftRow>,
+}
+
+/// The review draft as the dock lists it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DraftSections {
+    /// "Your review · round 1".
+    pub line: String,
+    /// "6 of 8 in draft".
+    pub count: String,
+    pub sections: Vec<DraftSection>,
+}
+
+/// The first sentence of `text` on one line, without Markdown code marks.
+fn first_sentence(text: &str) -> String {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with('#'))
+        .unwrap_or_default()
+        .replace('`', "");
+    let end = line
+        .match_indices(". ")
+        .map(|(ix, _)| ix)
+        .next()
+        .unwrap_or(line.len());
+    line[..end].trim_end_matches('.').trim().to_string()
+}
+
+fn place(path: Option<&str>, line: Option<u32>) -> String {
+    let Some(path) = path else {
+        return String::new();
+    };
+    let name = Path::new(path)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string());
+    match line {
+        Some(line) => format!("{name}:{line}"),
+        None => name,
+    }
+}
+
+fn ticked_meta(rows: &[DraftRow]) -> String {
+    match rows.len() {
+        0 => "0".to_string(),
+        total => format!(
+            "{} of {total}",
+            rows.iter().filter(|row| row.ticked).count()
+        ),
+    }
+}
+
+/// The dock's list of the review draft: the findings above the floor, the
+/// failed acceptance cases, your comments, and the findings below the floor.
+/// A tick is an item that goes into the post.
+pub fn draft_sections(state: &PanelState) -> DraftSections {
+    use crate::review_round::{RoundState, Source};
+
+    let open_round = state
+        .rounds
+        .last()
+        .filter(|round| round.state != RoundState::Sent);
+    let number = match (open_round, state.rounds.last()) {
+        (Some(round), _) => round.number,
+        (None, Some(sent)) => sent.number + 1,
+        (None, None) => 1,
+    };
+    let item = |key: &str| open_round.and_then(|round| round.items.iter().find(|item| item.key == key));
+
+    let saved = state.agent_saved.as_ref();
+    let all_findings = saved
+        .into_iter()
+        .flat_map(|saved| saved.findings.iter().chain(saved.below_floor.iter()));
+    let mut findings = Vec::new();
+    let mut below = Vec::new();
+    for finding in all_findings {
+        let rank = finding
+            .severity
+            .as_deref()
+            .map_or(0, crate::findings::severity_rank);
+        let key = format!("agent:{}", finding.id);
+        let in_draft = item(&key);
+        let above = rank >= 4 || in_draft.is_some();
+        if rank == 0 && in_draft.is_none() {
+            continue;
+        }
+        let row = DraftRow {
+            title: in_draft
+                .and_then(|item| item.title.clone())
+                .unwrap_or_else(|| first_sentence(&finding.text)),
+            detail: place(finding.file_path.as_deref(), finding.line_start),
+            tag: finding.severity.clone(),
+            ticked: in_draft.is_some_and(|item| item.include),
+            edited: in_draft.is_some_and(|item| item.edited),
+            tickable: above,
+            key,
+        };
+        if above {
+            findings.push(row);
+        } else {
+            below.push(row);
+        }
+    }
+    // A finding of an earlier run that the draft still holds.
+    for draft_item in open_round
+        .into_iter()
+        .flat_map(|round| round.items.iter())
+        .filter(|item| item.source == Source::Agent)
+    {
+        if findings.iter().any(|row| row.key == draft_item.key) {
+            continue;
+        }
+        findings.push(DraftRow {
+            key: draft_item.key.clone(),
+            title: draft_item
+                .title
+                .clone()
+                .unwrap_or_else(|| first_sentence(&draft_item.body)),
+            detail: place(draft_item.path.as_deref(), draft_item.line),
+            tag: draft_item.severity.clone(),
+            ticked: draft_item.include,
+            edited: draft_item.edited,
+            tickable: true,
+        });
+    }
+
+    let sent_cases = state
+        .manual_results
+        .as_ref()
+        .map(|(_, results)| crate::review_send::sent_manual_cases(results, &state.rounds))
+        .unwrap_or_default();
+    let cases: Vec<DraftRow> = state
+        .manual_results
+        .iter()
+        .flat_map(|(_, results)| results.cases.iter())
+        .filter(|case| case.status == "fail" || case.include || case.is_yours())
+        .filter(|case| case.posted_at.is_empty() && !sent_cases.contains(&case.id))
+        .map(|case| {
+            let key = format!("manual:{}", case.id);
+            let in_draft = item(&key);
+            let reason = if case.error.is_empty() { &case.observed } else { &case.error };
+            DraftRow {
+                title: in_draft
+                    .and_then(|item| item.title.clone())
+                    .unwrap_or_else(|| format!("{} · {}", case.id, case.title)),
+                detail: first_sentence(reason),
+                tag: match case.status.as_str() {
+                    "fail" => Some("Fail".to_string()),
+                    "blocked" => Some("Blocked".to_string()),
+                    "pass" => Some("Pass".to_string()),
+                    _ => None,
+                },
+                ticked: case.include,
+                edited: in_draft.is_some_and(|item| item.edited),
+                tickable: true,
+                key,
+            }
+        })
+        .collect();
+
+    let yours: Vec<DraftRow> = open_round
+        .into_iter()
+        .flat_map(|round| round.items.iter())
+        .filter(|item| item.source == Source::You)
+        .map(|item| DraftRow {
+            key: item.key.clone(),
+            title: item
+                .title
+                .clone()
+                .unwrap_or_else(|| first_sentence(&item.body)),
+            detail: place(item.path.as_deref(), item.line),
+            tag: None,
+            ticked: item.include,
+            edited: item.edited,
+            tickable: true,
+        })
+        .collect();
+
+    let in_draft = [&findings, &cases, &yours];
+    let total: usize = in_draft.iter().map(|rows| rows.len()).sum();
+    let ticked: usize = in_draft
+        .iter()
+        .map(|rows| rows.iter().filter(|row| row.ticked).count())
+        .sum();
+    let below_meta = match below.len() {
+        0 => "0".to_string(),
+        count => format!("{count} Medium and Low"),
+    };
+    DraftSections {
+        line: format!("Your review · round {number}"),
+        count: format!("{ticked} of {total} in draft"),
+        sections: vec![
+            DraftSection {
+                kind: DraftSectionKind::Findings,
+                meta: ticked_meta(&findings),
+                rows: findings,
+            },
+            DraftSection {
+                kind: DraftSectionKind::AcceptanceCases,
+                meta: ticked_meta(&cases),
+                rows: cases,
+            },
+            DraftSection {
+                kind: DraftSectionKind::YourComments,
+                meta: ticked_meta(&yours),
+                rows: yours,
+            },
+            DraftSection {
+                kind: DraftSectionKind::BelowTheFloor,
+                meta: below_meta,
+                rows: below,
+            },
+        ],
+    }
+}
+
 fn step_labels(action: ReviewAction, progress: Option<&ActionProgress>) -> Vec<String> {
     match progress.filter(|progress| !progress.steps.is_empty()) {
         Some(progress) => progress.steps.clone(),
@@ -837,6 +1100,186 @@ mod tests {
                 .as_deref(),
             Some("https://linear.app/n8n/issue/CONTEXT-431")
         );
+    }
+
+    fn section<'a>(sections: &'a DraftSections, kind: DraftSectionKind) -> &'a DraftSection {
+        sections
+            .sections
+            .iter()
+            .find(|section| section.kind == kind)
+            .expect("the section")
+    }
+
+    fn row_texts(section: &DraftSection) -> Vec<(&str, &str, Option<&str>, bool)> {
+        section
+            .rows
+            .iter()
+            .map(|row| (row.title.as_str(), row.detail.as_str(), row.tag.as_deref(), row.ticked))
+            .collect()
+    }
+
+    #[test]
+    fn the_draft_of_pr_47233_lists_its_findings_and_failed_cases_in_sections() {
+        let Some(review) = fixture("pr-47233") else {
+            return;
+        };
+        let github = review.github();
+        let draft = draft_sections(&review.panel_state(&github));
+        assert_eq!(draft.line, "Your review · round 1");
+        assert_eq!(draft.count, "5 of 8 in draft");
+        let heads: Vec<(DraftSectionKind, &str, &str, bool)> = draft
+            .sections
+            .iter()
+            .map(|section| (section.kind, section.kind.title(), section.meta.as_str(), section.kind.collapsed_by_default()))
+            .collect();
+        assert_eq!(
+            heads,
+            vec![
+                (DraftSectionKind::Findings, "Findings", "0 of 3", false),
+                (DraftSectionKind::AcceptanceCases, "Acceptance cases", "5 of 5", false),
+                (DraftSectionKind::YourComments, "Your comments", "0", false),
+                (DraftSectionKind::BelowTheFloor, "Below the floor", "5 Medium and Low", true),
+            ]
+        );
+        let findings = section(&draft, DraftSectionKind::Findings);
+        assert_eq!(
+            findings.rows[0].title,
+            "setMcpAccess(true) reads GET /rest/mcp/api-key on every call"
+        );
+        assert_eq!(findings.rows[0].detail, "harness.mjs:161");
+        assert_eq!(findings.rows[0].tag.as_deref(), Some("High"));
+        assert!(findings.rows.iter().all(|row| !row.ticked && row.tickable));
+        let cases = section(&draft, DraftSectionKind::AcceptanceCases);
+        assert_eq!(
+            row_texts(cases)[0],
+            (
+                "AT3 · Scenario script from a temp folder uses every helper",
+                "search_workflows lists a workflow with availableInMCP false",
+                Some("Fail"),
+                true
+            )
+        );
+        let ids: Vec<&str> = cases.rows.iter().map(|row| row.key.as_str()).collect();
+        assert_eq!(ids, ["manual:AT3", "manual:AT5", "manual:AT9", "manual:AT8", "manual:X1"]);
+        let below = section(&draft, DraftSectionKind::BelowTheFloor);
+        assert_eq!(below.rows.len(), 5);
+        assert!(below.rows.iter().all(|row| !row.tickable));
+        assert_eq!(below.rows[4].tag.as_deref(), Some("Low"));
+    }
+
+    #[test]
+    fn a_ticked_finding_and_your_comment_count_in_the_draft() {
+        let Some(review) = fixture("pr-47233") else {
+            return;
+        };
+        let github = review.github();
+        let mut state = review.panel_state(&github);
+        let round = state.rounds.last_mut().expect("the open round");
+        round.add(crate::review_round::Item {
+            key: "agent:gr-01".into(),
+            source: crate::review_round::Source::Agent,
+            body: "Pick the broker port too.".into(),
+            include: true,
+            ..Default::default()
+        });
+        round.add(crate::review_round::Item {
+            key: crate::review_round::your_key("a.ts", 3, "Why?"),
+            source: crate::review_round::Source::You,
+            path: Some("src/a.ts".into()),
+            line: Some(3),
+            body: "Why?".into(),
+            include: true,
+            ..Default::default()
+        });
+        assert!(round.edit_item("agent:gr-01", Some("Broker port is not free".into()), "Pick it free.".into()));
+        let draft = draft_sections(&state);
+        assert_eq!(draft.count, "7 of 9 in draft");
+        let findings = section(&draft, DraftSectionKind::Findings);
+        assert_eq!(findings.meta, "1 of 3");
+        let ticked: Vec<(&str, bool)> = findings
+            .rows
+            .iter()
+            .filter(|row| row.ticked)
+            .map(|row| (row.title.as_str(), row.edited))
+            .collect();
+        assert_eq!(ticked, [("Broker port is not free", true)]);
+        let yours = section(&draft, DraftSectionKind::YourComments);
+        assert_eq!(yours.meta, "1 of 1");
+        assert_eq!(row_texts(yours), [("Why?", "a.ts:3", None, true)]);
+    }
+
+    #[test]
+    fn an_unticked_case_stays_in_its_section_with_its_count() {
+        let Some(review) = fixture("pr-47233") else {
+            return;
+        };
+        let github = review.github();
+        let mut state = review.panel_state(&github);
+        if let Some((_, results)) = state.manual_results.as_mut() {
+            for case in results.cases.iter_mut().filter(|case| case.id == "AT9") {
+                case.include = false;
+            }
+        }
+        let draft = draft_sections(&state);
+        let cases = section(&draft, DraftSectionKind::AcceptanceCases);
+        assert_eq!(cases.meta, "4 of 5");
+        assert_eq!(draft.count, "4 of 8 in draft");
+    }
+
+    #[test]
+    fn a_new_run_of_the_agent_review_updates_the_source_text_and_keeps_yours() {
+        let Some(review) = fixture("pr-47233") else {
+            return;
+        };
+        let round_file = review.review_dir().join("rounds").join("round-1.json");
+        let mut round: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&round_file).unwrap()).unwrap();
+        let items = round["items"].as_array_mut().unwrap();
+        items.push(serde_json::json!({
+            "key": "agent:br-01", "source": "agent", "body": "My words", "include": true,
+            "edited": true, "title": "Redacted key after MCP off and on",
+            "original": { "body": "The text of the first run" },
+        }));
+        items.push(serde_json::json!({
+            "key": "agent:gr-01", "source": "agent", "body": "The text of the first run", "include": false,
+        }));
+        std::fs::write(&round_file, round.to_string()).unwrap();
+
+        let github = review.github();
+        let state = review.panel_state(&github);
+        let round = state.rounds.last().unwrap();
+        let item = |key: &str| round.items.iter().find(|item| item.key == key).unwrap();
+        assert_eq!(item("agent:br-01").body, "My words");
+        let source = item("agent:br-01").original.clone().unwrap();
+        assert!(source.body.starts_with("`setMcpAccess(true)` reads"), "{}", source.body);
+        assert!(item("agent:gr-01").body.starts_with("Only the main port is picked free here."));
+
+        let draft = draft_sections(&state);
+        let findings = section(&draft, DraftSectionKind::Findings);
+        assert_eq!(
+            row_texts(findings)[..2],
+            [
+                ("Redacted key after MCP off and on", "harness.mjs:161", Some("High"), true),
+                ("Only the main port is picked free here", "harness.mjs:99", Some("High"), false),
+            ]
+        );
+        assert!(findings.rows[0].edited && !findings.rows[1].edited);
+
+        let saved = std::fs::read_to_string(&round_file).unwrap();
+        assert!(saved.contains("Only the main port is picked free here."), "the new source text is saved");
+    }
+
+    #[test]
+    fn a_review_with_nothing_found_has_empty_sections() {
+        let Some(review) = fixture("pr-47461") else {
+            return;
+        };
+        let github = review.github();
+        let draft = draft_sections(&review.panel_state(&github));
+        assert_eq!(draft.line, "Your review · round 2");
+        assert_eq!(draft.count, "0 of 0 in draft");
+        assert_eq!(section(&draft, DraftSectionKind::Findings).meta, "0");
+        assert_eq!(section(&draft, DraftSectionKind::BelowTheFloor).meta, "2 Medium and Low");
     }
 
     #[test]

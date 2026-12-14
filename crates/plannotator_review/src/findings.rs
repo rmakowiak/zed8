@@ -63,6 +63,22 @@ impl ExternalAnnotation {
     }
 }
 
+/// A finding as an item of the review draft, with the agent's text.
+pub fn draft_item(annotation: &ExternalAnnotation) -> crate::review_round::Item {
+    let line = annotation.file_path.as_ref().and(annotation.line_start);
+    crate::review_round::Item {
+        key: format!("agent:{}", annotation.id),
+        source: crate::review_round::Source::Agent,
+        path: annotation.file_path.clone(),
+        line,
+        line_end: line.and(annotation.line_end).filter(|end| Some(*end) > line),
+        severity: annotation.severity.clone(),
+        body: annotation.full_text(),
+        include: true,
+        ..Default::default()
+    }
+}
+
 /// The findings split into one `GuideDiff` for each changed file (inline
 /// findings become notes) and the general ones (the review body and the
 /// findings that are not on a diff line).

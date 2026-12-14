@@ -43,6 +43,7 @@ actions!(
 );
 
 mod draft;
+mod draft_sections;
 mod header;
 
 /// The `pid` of `AgentFiles` read from a finished review's saved findings.
@@ -1295,7 +1296,8 @@ impl Render for ReviewPanel {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .children(self.render_round_line().map(|line| div().px_2().py_1p5().child(line)))
+                    .children(self.render_round_status().map(|line| div().px_2().py_1p5().child(line)))
+                    .children(self.render_draft_sections(cx))
                     .children(self.render_no_pr(cx)),
             )
             .children(composer)

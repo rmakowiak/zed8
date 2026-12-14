@@ -71,6 +71,8 @@ pub struct PanelState {
 pub struct SavedAgentReview {
     pub summary: Option<String>,
     pub findings: Vec<crate::findings::ExternalAnnotation>,
+    /// The Medium and Low findings, from `findings-below-floor.json`.
+    pub below_floor: Vec<crate::findings::ExternalAnnotation>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -221,19 +223,34 @@ pub fn load_state(github: &dyn crate::github::GitHub, roots: Vec<PathBuf>, previ
         _ => None,
     };
     let agent_saved = agent_dir.as_deref().and_then(|dir| {
-        let findings = std::fs::read_to_string(dir.join("findings-merged.json"))
-            .ok()
-            .and_then(|json| {
-                crate::findings::saved_findings(&json)
-                    .map_err(|error| log::warn!("plannotator: cannot read findings-merged.json: {error:#}"))
-                    .ok()
-            })
-            .unwrap_or_default();
+        let read = |file: &str| {
+            std::fs::read_to_string(dir.join(file))
+                .ok()
+                .and_then(|json| {
+                    crate::findings::saved_findings(&json)
+                        .map_err(|error| log::warn!("plannotator: cannot read {file}: {error:#}"))
+                        .ok()
+                })
+                .unwrap_or_default()
+        };
+        let findings = read("findings-merged.json");
+        let below_floor = read("findings-below-floor.json");
         let summary = std::fs::read_to_string(dir.join("review.md"))
             .ok()
             .and_then(|text| crate::findings::saved_summary(&text));
-        (!findings.is_empty() || summary.is_some()).then_some(SavedAgentReview { summary, findings })
+        (!findings.is_empty() || summary.is_some()).then_some(SavedAgentReview { summary, findings, below_floor })
     });
+    if let (Some(dir), Some(saved), Some(round)) =
+        (&review_dir, &agent_saved, rounds.last_mut().filter(|round| round.is_open()))
+    {
+        let items: Vec<review_round::Item> =
+            saved.findings.iter().chain(&saved.below_floor).map(crate::findings::draft_item).collect();
+        let before = round.clone();
+        review_round::sync_findings(round, &items);
+        if *round != before {
+            review_send::save_round(dir, round).log_err();
+        }
+    }
     let review_rows = ReviewAction::ALL
         .into_iter()
         .filter_map(|action| {
@@ -287,7 +304,7 @@ pub fn load_state(github: &dyn crate::github::GitHub, roots: Vec<PathBuf>, previ
 /// Keeps the manual items of the open round equal to the flagged cases that
 /// no sent round took yet. Such a case starts the next round when no round
 /// is open.
-fn sync_manual_items(
+pub(crate) fn sync_manual_items(
     dir: &std::path::Path,
     pr: &PullRequest,
     rounds: &mut Vec<Round>,

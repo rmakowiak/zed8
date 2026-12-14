@@ -196,8 +196,12 @@ impl Round {
         }
     }
 
-    pub fn remove(&mut self, key: &str) {
-        self.items.retain(|item| item.key != key);
+    /// Ticks or unticks an item. An unticked item keeps your text, so a new
+    /// tick brings it back.
+    pub fn set_ticked(&mut self, key: &str, ticked: bool) {
+        if let Some(item) = self.items.iter_mut().find(|item| item.key == key) {
+            item.include = ticked;
+        }
     }
 
     /// Your text for an item. False when the round cannot change or has no
@@ -287,9 +291,19 @@ pub struct ManualCase {
 /// already the copies.
 pub fn sync_manual(round: &mut Round, cases: &[ManualCase]) {
     let wanted: Vec<&ManualCase> = cases.iter().filter(|case| case.include && !case.posted).collect();
-    round.items.retain(|item| {
-        item.source != Source::Manual
-            || wanted.iter().any(|case| item.key == format!("manual:{}", case.id))
+    let unticked: Vec<String> = cases
+        .iter()
+        .filter(|case| !case.include && !case.posted)
+        .map(|case| format!("manual:{}", case.id))
+        .collect();
+    round.items.retain_mut(|item| {
+        if item.source != Source::Manual || wanted.iter().any(|case| item.key == format!("manual:{}", case.id)) {
+            return true;
+        }
+        // An unticked case keeps your text for when you tick it again.
+        let keep = item.edited && unticked.contains(&item.key);
+        item.include = false;
+        keep
     });
     for case in wanted {
         let key = format!("manual:{}", case.id);
@@ -317,6 +331,30 @@ pub fn sync_manual(round: &mut Round, cases: &[ManualCase]) {
                 include: true,
                 ..Default::default()
             }),
+        }
+    }
+}
+
+/// Keeps the agent review findings of an open round equal to a new run of
+/// the review: the source text, the lines and the severity follow the run,
+/// and your text stays. `findings` are the items of the run.
+pub fn sync_findings(round: &mut Round, findings: &[Item]) {
+    if !round.is_open() {
+        return;
+    }
+    for item in round.items.iter_mut().filter(|item| item.source == Source::Agent) {
+        let Some(finding) = findings.iter().find(|finding| finding.key == item.key) else {
+            continue;
+        };
+        item.path = finding.path.clone();
+        item.line = finding.line;
+        item.line_end = finding.line_end;
+        item.severity = finding.severity.clone();
+        if item.edited {
+            item.original = Some(OriginalText { title: finding.title.clone(), body: finding.body.clone() });
+        } else {
+            item.title = finding.title.clone();
+            item.body = finding.body.clone();
         }
     }
 }
@@ -747,14 +785,6 @@ mod tests {
     }
 
     #[test]
-    fn unticking_before_the_send_removes_the_item() {
-        let mut round = Round::new(1, 1, "abc");
-        round.add(agent("f1", "a.ts", 3));
-        round.remove("agent:f1");
-        assert!(round.items.is_empty());
-    }
-
-    #[test]
     fn ticking_again_keeps_your_edit() {
         let mut round = Round::new(1, 1, "abc");
         round.add(agent("f1", "a.ts", 3));
@@ -806,6 +836,56 @@ mod tests {
         round.edit_item("manual:MT4", Some("MT4 · Mine".into()), "Body".into());
         sync_manual(&mut round, &[case("MT4", true)]);
         assert_eq!(round.items[0].title.as_deref(), Some("MT4 · Mine"));
+    }
+
+    #[test]
+    fn a_new_agent_review_run_updates_the_source_text_and_keeps_yours() {
+        let mut round = Round::new(1, 1, "abc");
+        round.add(agent("f1", "a.ts", 3));
+        round.add(agent("f2", "a.ts", 5));
+        round.edit_item("agent:f2", Some("Mine".into()), "My words".into());
+        let mut rerun_f1 = agent("f1", "a.ts", 4);
+        rerun_f1.body = "Finding f1, said again".into();
+        let mut rerun_f2 = agent("f2", "a.ts", 6);
+        rerun_f2.body = "Finding f2, said again".into();
+        sync_findings(&mut round, &[rerun_f1, rerun_f2, agent("f3", "b.ts", 1)]);
+
+        assert_eq!(round.items.len(), 2, "a new finding is not ticked for you");
+        assert_eq!(round.items[0].body, "Finding f1, said again");
+        assert_eq!(round.items[0].line, Some(4));
+        assert_eq!(round.items[1].body, "My words");
+        assert_eq!(round.items[1].title.as_deref(), Some("Mine"));
+        assert_eq!(round.items[1].line, Some(6));
+        round.undo_edit("agent:f2");
+        assert_eq!(round.items[1].body, "Finding f2, said again");
+        assert_eq!(round.items[1].title, None);
+    }
+
+    #[test]
+    fn an_unticked_case_keeps_your_text_for_the_next_tick() {
+        let mut round = Round::new(1, 1, "abc");
+        sync_manual(&mut round, &[case("MT4", true), case("MT5", true)]);
+        round.edit_item("manual:MT4", Some("MT4 · Mine".into()), "My words".into());
+        sync_manual(&mut round, &[case("MT4", false), case("MT5", false)]);
+        let keys: Vec<(&str, bool)> = round.items.iter().map(|item| (item.key.as_str(), item.include)).collect();
+        assert_eq!(keys, [("manual:MT4", false)]);
+        assert_eq!(round.included().count(), 0);
+
+        sync_manual(&mut round, &[case("MT4", true)]);
+        assert!(round.items[0].include);
+        assert_eq!(round.items[0].body, "My words");
+    }
+
+    #[test]
+    fn unticking_keeps_the_item_and_your_edit() {
+        let mut round = Round::new(1, 1, "abc");
+        round.add(agent("f1", "a.ts", 3));
+        round.edit_item("agent:f1", None, "My words".into());
+        round.set_ticked("agent:f1", false);
+        assert_eq!(round.included().count(), 0);
+        round.add(agent("f1", "a.ts", 3));
+        assert!(round.items[0].include);
+        assert_eq!(round.items[0].body, "My words");
     }
 
     #[test]
