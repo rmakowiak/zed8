@@ -864,9 +864,15 @@ impl ReviewPanel {
         cx.notify();
     }
 
-    /// Tells the threads sidebar the row of each review thread.
+    /// Tells the threads sidebar the row of each review thread and the PR of the worktree.
     fn report_review_rows(&self, cx: &mut Context<Self>) {
         thread_board::set_review_rows(cx.entity_id(), crate::review_state::review_rows(&self.state), cx);
+        thread_board::set_worktree_pr(
+            cx.entity_id(),
+            self.state.roots.clone(),
+            crate::review_state::worktree_pr(&self.state),
+            cx,
+        );
     }
 
     /// The review action whose thread is `terminal`.
@@ -1327,6 +1333,13 @@ impl ReviewPanel {
             anyhow::Ok(())
         })
         .detach_and_log_err(cx);
+    }
+
+    /// Runs the next action of the review row of `terminal_id` in the threads sidebar.
+    pub(crate) fn run_next_action(&mut self, terminal_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = crate::review_state::next_action_target(&self.state, terminal_id) {
+            self.request_open(target, window, cx);
+        }
     }
 
     /// Opens what Up next asked for once the state of this worktree is loaded.

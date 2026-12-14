@@ -130,6 +130,7 @@ pub fn init(cx: &mut App) {
         start::init(workspace);
         workspace
             .register_action(send_review)
+            .register_action(run_next_action)
             .register_action(|workspace, _: &panel::ToggleFocus, window, cx| {
                 workspace.toggle_panel_focus::<panel::ReviewPanel>(window, cx);
             });
@@ -141,6 +142,24 @@ pub fn init(cx: &mut App) {
         workspace.add_panel(review_panel, window, cx);
     })
     .detach();
+}
+
+/// The next action of a review row of the threads sidebar. It opens its
+/// result in the editor pane and leaves the right dock as it is.
+fn run_next_action(
+    workspace: &mut Workspace,
+    action: &thread_board::RunNextAction,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let Some(panel) = workspace.panel::<panel::ReviewPanel>(cx) else {
+        return;
+    };
+    let terminal_id = action.terminal_id.clone();
+    // Opening a tab updates the workspace, which this action updates now.
+    window.defer(cx, move |window, cx| {
+        panel.update(cx, |panel, cx| panel.run_next_action(&terminal_id, window, cx));
+    });
 }
 
 fn send_review(

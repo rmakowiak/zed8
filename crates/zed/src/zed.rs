@@ -6336,6 +6336,7 @@ mod tests {
                 "text_finder",
                 "theme",
                 "theme_selector",
+                "thread_board",
                 "toast",
                 "toolchain",
                 "variable_list",

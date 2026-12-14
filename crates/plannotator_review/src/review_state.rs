@@ -9,7 +9,7 @@ use crate::{
 };
 use agent_ui::TerminalId;
 use std::path::Path;
-use thread_board::{ReviewRow, ReviewStep, StepState, ThreadKind, ThreadState};
+use thread_board::{ReviewRow, ReviewStep, StepState, ThreadKind, ThreadState, WorktreePr};
 use util::ResultExt as _;
 
 /// The sidebar row of each review thread of the worktree, by thread.
@@ -23,6 +23,21 @@ pub fn review_rows(state: &PanelState) -> Vec<(TerminalId, ReviewRow)> {
             Some((thread, row.clone()))
         })
         .collect()
+}
+
+/// What the next action of the review thread `terminal_id` opens.
+pub fn next_action_target(state: &PanelState, terminal_id: &str) -> Option<crate::OpenReview> {
+    (state.actions.thread(ReviewAction::AgentReview) == Some(terminal_id))
+        .then_some(crate::OpenReview::Findings)
+}
+
+/// The PR of the worktree, for its heading in the sidebar.
+pub fn worktree_pr(state: &PanelState) -> Option<WorktreePr> {
+    let pr = state.pr.as_ref()?;
+    Some(WorktreePr {
+        number: pr.number,
+        title: n8n_worktree_manager::reviews::display_title(&pr.title).into(),
+    })
 }
 
 fn step_labels(action: ReviewAction, progress: Option<&ActionProgress>) -> Vec<String> {
@@ -47,6 +62,13 @@ fn steps_with(labels: &[String], state_of: impl Fn(usize) -> StepState) -> Vec<R
         .collect()
 }
 
+fn current_step(labels: &[String], progress: &ActionProgress) -> usize {
+    progress
+        .step
+        .unwrap_or(0)
+        .min(labels.len().saturating_sub(1))
+}
+
 /// A review that runs: the steps before the current one are done, and the
 /// current one runs, or waits on you when the skill asks in its thread.
 fn running_row(
@@ -55,10 +77,7 @@ fn running_row(
     progress: &ActionProgress,
     waits: bool,
 ) -> ReviewRow {
-    let current = progress
-        .step
-        .unwrap_or(0)
-        .min(labels.len().saturating_sub(1));
+    let current = current_step(labels, progress);
     let current_label = labels.get(current).cloned().unwrap_or_default();
     let what = progress.summary.clone().or_else(|| progress.detail.clone());
     let (state, current_state, line) = if waits {
@@ -81,6 +100,7 @@ fn running_row(
             std::cmp::Ordering::Equal => current_state,
             std::cmp::Ordering::Greater => StepState::ToDo,
         }),
+        next_action: None,
     }
 }
 
@@ -104,12 +124,25 @@ pub fn agent_review_row(
         None => findings.is_some(),
     };
     if !done {
-        return Some(running_row(
-            ThreadKind::AgentReview,
-            &labels,
-            progress?,
-            waits,
-        ));
+        let progress = progress?;
+        let mut row = running_row(ThreadKind::AgentReview, &labels, progress, waits);
+        // The older skill waits at its findings gate with the findings written.
+        let at_findings = labels
+            .get(current_step(&labels, progress))
+            .is_some_and(|label| label == "Findings");
+        row.next_action = findings.as_ref().filter(|_| at_findings).map(|findings| {
+            let count = findings
+                .iter()
+                .filter_map(|finding| finding.severity.as_deref())
+                .filter(|severity| crate::findings::severity_rank(severity) >= 4)
+                .count();
+            match count {
+                1 => "Review 1 finding".to_string(),
+                count => format!("Review {count} findings"),
+            }
+            .into()
+        });
+        return Some(row);
     }
     let line = match (
         &findings,
@@ -128,6 +161,7 @@ pub fn agent_review_row(
         state: ThreadState::Done,
         line: line.into(),
         steps: steps_with(&labels, |_| StepState::Done),
+        next_action: None,
     })
 }
 
@@ -179,6 +213,7 @@ pub fn acceptance_test_row(
                 StepState::Done
             }
         }),
+        next_action: None,
     })
 }
 
@@ -214,6 +249,7 @@ pub fn guided_review_row(
             state: ThreadState::Done,
             line: line.into(),
             steps: steps_with(&labels, |_| StepState::Done),
+            next_action: None,
         });
     };
     let chapters = &guide.envelope.guide.sections;
@@ -241,6 +277,7 @@ pub fn guided_review_row(
                 },
             })
             .collect(),
+        next_action: None,
     })
 }
 
@@ -622,6 +659,77 @@ mod tests {
         );
         let plain = id("6f1c1f0e-0000-4000-8000-000000000004");
         assert!(rows.iter().all(|(thread, _)| *thread != plain));
+    }
+
+    #[test]
+    fn a_review_that_waits_at_its_findings_asks_you_to_review_them() {
+        let Some(review) = fixture("pr-47233") else {
+            return;
+        };
+        let at_findings =
+            progress(r#"{"steps":["Plan","Lenses","Verify","Findings"],"step":3,"waiting":true}"#);
+        let row = agent_review_row(Some(&review.review_dir()), Some(&at_findings), true)
+            .expect("a waiting review");
+        assert_eq!(row.state, ThreadState::Waiting);
+        assert_eq!(
+            row.next_action.as_ref().map(|action| action.as_ref()),
+            Some("Review 3 findings")
+        );
+    }
+
+    #[test]
+    fn a_finished_review_has_no_next_action() {
+        let Some(review) = fixture("pr-47233") else {
+            return;
+        };
+        let row = agent_review_row(Some(&review.review_dir()), None, false)
+            .expect("the agent review of PR 47233");
+        assert_eq!(row.next_action, None);
+    }
+
+    #[test]
+    fn a_review_that_asks_a_question_has_no_next_action_but_its_thread() {
+        let asking = progress(r#"{"step":0,"waiting":true,"summary":"Which base branch?"}"#);
+        let row = agent_review_row(None, Some(&asking), true).expect("a waiting review");
+        assert_eq!(row.next_action, None);
+    }
+
+    #[test]
+    fn the_worktree_of_pr_47233_is_headed_by_its_number_and_title() {
+        let Some(review) = fixture("pr-47233") else {
+            return;
+        };
+        let github = review.github();
+        let state = review.panel_state(&github);
+        assert_eq!(
+            worktree_pr(&state),
+            Some(WorktreePr {
+                number: 47233,
+                title: "Add MCP exploratory QA skill and harness".into(),
+            })
+        );
+        assert_eq!(worktree_pr(&PanelState::default()), None);
+    }
+
+    #[test]
+    fn the_next_action_of_the_agent_review_thread_opens_its_findings() {
+        let Some(review) = fixture("pr-47233") else {
+            return;
+        };
+        let thread = "6f1c1f0e-0000-4000-8000-000000000001";
+        review
+            .set_action_thread(ReviewAction::AgentReview, thread)
+            .expect("save the action store");
+        let github = review.github();
+        let state = review.panel_state(&github);
+        assert_eq!(
+            next_action_target(&state, thread),
+            Some(crate::OpenReview::Findings)
+        );
+        assert_eq!(
+            next_action_target(&state, "6f1c1f0e-0000-4000-8000-000000000009"),
+            None
+        );
     }
 
     #[test]

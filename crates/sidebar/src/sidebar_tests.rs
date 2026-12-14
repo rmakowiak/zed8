@@ -2316,7 +2316,7 @@ async fn test_close_all_threads_of_a_folded_worktree(cx: &mut TestAppContext) {
             .next()
             .map(|(ix, heading)| (*ix, heading.clone()))
             .expect("the terminals should have a worktree heading");
-        assert_eq!(heading.count, 2);
+        assert_eq!(sidebar.contents.worktree_rows[&heading_ix].len(), 2);
         sidebar.toggle_worktree_collapse(&heading.full_path, cx);
         heading_ix
     });
@@ -7712,7 +7712,31 @@ async fn test_threads_are_grouped_by_worktree(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(
         worktree_outline(&sidebar, cx),
-        vec!["[project]", "> Faster list (2)", "v wt-feature-b (1)"]
+        vec!["[project]", "> Faster list", "v wt-feature-b"]
+    );
+
+    // Zed8: the Review panel of a worktree reports its PR, and the heading
+    // shows the PR number and title.
+    cx.update(|_window, cx| {
+        let source = cx.new(|_| ()).entity_id();
+        thread_board::set_worktree_pr(
+            source,
+            vec![PathBuf::from("/wt-feature-b")],
+            Some(thread_board::WorktreePr {
+                number: 47233,
+                title: "Add MCP exploratory QA skill and harness".into(),
+            }),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        worktree_outline(&sidebar, cx),
+        vec![
+            "[project]",
+            "> Faster list",
+            "v #47233 Add MCP exploratory QA skill and harness"
+        ]
     );
 
     // Enter on a folded heading unfolds it.
@@ -7725,17 +7749,17 @@ async fn test_threads_are_grouped_by_worktree(cx: &mut TestAppContext) {
         worktree_outline(&sidebar, cx),
         vec![
             "[project]",
-            "v Faster list (2)",
+            "v Faster list",
             "  A old",
-            "v wt-feature-b (1)"
+            "v #47233 Add MCP exploratory QA skill and harness"
         ]
     );
 }
 
 /// The project headers, the worktree headings (folded `>` or open `v`, with
-/// the title and the count) and the rows that have no heading of their own.
+/// the PR number and the title) and the rows that have no heading of their own.
 fn worktree_outline(sidebar: &Entity<Sidebar>, cx: &mut VisualTestContext) -> Vec<String> {
-    sidebar.read_with(cx, |sidebar, _| {
+    sidebar.read_with(cx, |sidebar, cx| {
         sidebar
             .contents
             .entries
@@ -7743,15 +7767,18 @@ fn worktree_outline(sidebar: &Entity<Sidebar>, cx: &mut VisualTestContext) -> Ve
             .enumerate()
             .map(
                 |(ix, entry)| match (sidebar.contents.worktree_headings.get(&ix), entry) {
-                    (Some(heading), _) => format!(
-                        "{} {} ({})",
-                        if heading.collapsed { ">" } else { "v" },
-                        heading
-                            .title
-                            .clone()
-                            .unwrap_or_else(|| heading.name.clone()),
-                        heading.count
-                    ),
+                    (Some(heading), _) => {
+                        let label = heading.label(cx);
+                        format!(
+                            "{} {}{}",
+                            if heading.collapsed { ">" } else { "v" },
+                            label
+                                .pr_number
+                                .map(|number| format!("{number} "))
+                                .unwrap_or_default(),
+                            label.title
+                        )
+                    }
                     (None, ListEntry::ProjectHeader { label, .. }) => format!("[{label}]"),
                     (None, ListEntry::Thread(thread)) => {
                         format!("  {}", thread.metadata.display_title())
@@ -16501,6 +16528,7 @@ mod status_filters {
                         state,
                         line: "".into(),
                         steps: Vec::new(),
+                        next_action: None,
                     },
                 ));
             }
@@ -16525,6 +16553,7 @@ mod status_filters {
                         state: *state,
                         line: "".into(),
                         steps: Vec::new(),
+                        next_action: None,
                     },
                 )
             })

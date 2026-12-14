@@ -1,21 +1,18 @@
 //! The pieces the threads sidebar draws: the state line of a row, the
-//! counts on a worktree heading and the footer with today's tokens.
+//! counts and tokens of a worktree heading and the counts in the footer.
 
 use crate::{
-    Period, ThreadBoard, ThreadSnapshot, ThreadState, ThreadView, format_tokens,
-    review_row::{ReviewRow, ReviewStep, StepState, ThreadKind, review_row},
+    ThreadBoard, ThreadSnapshot, ThreadState, ThreadView, format_tokens,
+    review_row::{ReviewRow, ReviewStep, RunNextAction, StepState, ThreadKind, review_row},
     status_filter::{EmptyFilter, FilterCounts, StatusFilter},
-    transcript::Spend,
 };
 use agent_ui::TerminalId;
 use chrono::Utc;
-use gpui::{
-    Anchor, App, DismissEvent, EventEmitter, FocusHandle, Focusable, Hsla, SharedString, Window,
-    prelude::*, px, relative,
-};
+use gpui::{App, FocusHandle, Hsla, SharedString, Window, prelude::*, px};
+use std::rc::Rc;
 use ui::{
-    Button, ButtonLike, ButtonSize, ButtonStyle, Color, Label, LabelCommon as _, LabelSize,
-    PopoverMenu, StyledExt as _, ThreadItem, Tooltip, h_flex, prelude::*, v_flex,
+    Button, ButtonLike, ButtonStyle, Color, Label, LabelCommon as _, LabelSize, ThreadItem,
+    TintColor, Tooltip, h_flex, prelude::*, v_flex,
 };
 
 /// The terminal threads under one worktree heading of the sidebar.
@@ -23,6 +20,16 @@ use ui::{
 pub struct BoardGroup {
     pub name: SharedString,
     pub threads: Vec<BoardThread>,
+}
+
+/// What a row needs from the sidebar to show the next action of a selected
+/// row that waits on you.
+#[derive(Clone)]
+pub struct RowContext {
+    pub selected: bool,
+    /// The workspace of the thread, which runs the next action.
+    pub workspace_focus: FocusHandle,
+    pub open_thread: Rc<dyn Fn(&mut Window, &mut App)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,10 +93,11 @@ pub fn decorate_row(
     terminal_id: TerminalId,
     notified: bool,
     age: SharedString,
+    context: RowContext,
     cx: &App,
 ) -> ThreadItem {
     if let Some(row) = review_row(terminal_id, cx) {
-        return decorate_review_row(item, terminal_id, notified, row, age, cx);
+        return decorate_review_row(item, terminal_id, notified, row, age, context, cx);
     }
     let Some((view, snapshot)) = view_of(terminal_id, notified, cx) else {
         return item;
@@ -210,12 +218,49 @@ fn steps(steps: &[ReviewStep], cx: &App) -> impl IntoElement {
         }))
 }
 
+/// The next action of a selected row that waits on you, such as "Review 3
+/// findings", and a button that opens its thread.
+fn next_action(
+    terminal_id: TerminalId,
+    label: SharedString,
+    context: RowContext,
+) -> impl IntoElement {
+    let RowContext {
+        workspace_focus,
+        open_thread,
+        ..
+    } = context;
+    h_flex()
+        .gap(px(3.5))
+        .pt(px(3.5))
+        .pb(px(1.75))
+        .child(
+            Button::new("review-row-next-action", label)
+                .style(ButtonStyle::Tinted(TintColor::Warning))
+                .on_click(move |_, window, cx| {
+                    workspace_focus.dispatch_action(
+                        &RunNextAction {
+                            terminal_id: terminal_id.to_key_string(),
+                        },
+                        window,
+                        cx,
+                    );
+                }),
+        )
+        .child(
+            Button::new("review-row-open-thread", "Open thread")
+                .color(Color::Muted)
+                .on_click(move |_, window, cx| open_thread(window, cx)),
+        )
+}
+
 fn decorate_review_row(
     item: ThreadItem,
     terminal_id: TerminalId,
     notified: bool,
     row: ReviewRow,
     age: SharedString,
+    context: RowContext,
     cx: &App,
 ) -> ThreadItem {
     let gate = ThreadBoard::global(cx).and_then(|board| board.read(cx).gate(terminal_id).cloned());
@@ -242,7 +287,13 @@ fn decorate_review_row(
         ))
         .when(!row.steps.is_empty(), |this| {
             this.child(steps(&row.steps, cx))
-        });
+        })
+        .when_some(
+            row.next_action
+                .clone()
+                .filter(|_| context.selected && row.state == ThreadState::Waiting),
+            |this, label| this.child(next_action(terminal_id, label, context.clone())),
+        );
     item.icon(icon)
         .icon_color(Color::Custom(kind_color))
         .icon_tile()
@@ -254,19 +305,6 @@ fn decorate_review_row(
         .when(row.state == ThreadState::Done, |item| {
             item.title_label_color(Color::Muted)
         })
-}
-
-/// "$0.37", "$11.20", "$29".
-fn format_price(cost: f64) -> String {
-    if cost < 100.0 {
-        format!("${cost:.2}")
-    } else {
-        format!("${cost:.0}")
-    }
-}
-
-fn section_label(text: impl Into<SharedString>) -> Label {
-    Label::new(text).size(LabelSize::XSmall).color(Color::Muted)
 }
 
 fn count_pill(count: usize, color: Hsla, label: String, cx: &App) -> impl IntoElement {
@@ -334,8 +372,17 @@ pub fn heading_badges(threads: &[BoardThread], cx: &App) -> Option<AnyElement> {
     )
 }
 
-/// The footer: how many threads run, wait and are stuck, and a button with
-/// today's tokens that opens the breakdown.
+/// The tokens of the threads under a worktree heading.
+pub fn group_tokens(threads: &[BoardThread], cx: &App) -> u64 {
+    let Some(board) = ThreadBoard::global(cx) else {
+        return 0;
+    };
+    board
+        .read(cx)
+        .tokens_of(threads.iter().map(|thread| thread.terminal_id))
+}
+
+/// The footer: how many threads run, wait and are stuck.
 pub fn footer(groups: Vec<BoardGroup>, cx: &App) -> Option<AnyElement> {
     let board = ThreadBoard::global(cx)?;
     let read = board.read(cx);
@@ -352,16 +399,9 @@ pub fn footer(groups: Vec<BoardGroup>, cx: &App) -> Option<AnyElement> {
             _ => {}
         }
     }
-    let today: u64 = read
-        .threads
-        .keys()
-        .map(|id| read.period_spend(*id, Period::Today).tokens.total())
-        .sum();
-    let week_price: f64 = read
-        .threads
-        .keys()
-        .map(|id| read.period_spend(*id, Period::Week).cost)
-        .sum();
+    if running == 0 && waiting == 0 && stuck == 0 {
+        return None;
+    }
     let status = cx.theme().status();
     let count = |count: usize, color: Hsla, label: &'static str| {
         h_flex()
@@ -375,35 +415,6 @@ pub fn footer(groups: Vec<BoardGroup>, cx: &App) -> Option<AnyElement> {
             )
             .tooltip(Tooltip::text(label))
     };
-    let trigger = ButtonLike::new("thread-board-today")
-        .child(
-            h_flex()
-                .gap_1()
-                .px_1()
-                .child(
-                    Label::new("Today")
-                        .size(LabelSize::XSmall)
-                        .color(Color::Muted),
-                )
-                .child(
-                    Label::new(format_tokens(today))
-                        .size(LabelSize::XSmall)
-                        .buffer_font(cx),
-                )
-                .child(
-                    Label::new("· 7 days")
-                        .size(LabelSize::XSmall)
-                        .color(Color::Muted),
-                )
-                .child(
-                    Label::new(format!("≈ {}", format_price(week_price)))
-                        .size(LabelSize::XSmall)
-                        .buffer_font(cx),
-                ),
-        )
-        .tooltip(Tooltip::text(
-            "Tokens today, and the price of the last 7 days at API prices",
-        ));
     Some(
         h_flex()
             .gap_2()
@@ -416,250 +427,8 @@ pub fn footer(groups: Vec<BoardGroup>, cx: &App) -> Option<AnyElement> {
             .when(stuck > 0, |this| {
                 this.child(count(stuck, status.error, "Stuck"))
             })
-            .child(
-                PopoverMenu::new("thread-board-tokens")
-                    .trigger(trigger)
-                    .anchor(Anchor::BottomRight)
-                    .menu(move |window, cx| {
-                        let groups = groups.clone();
-                        Some(cx.new(|cx| TokensPopover::new(groups, window, cx)))
-                    }),
-            )
             .into_any_element(),
     )
-}
-
-pub struct TokensPopover {
-    groups: Vec<BoardGroup>,
-    focus_handle: FocusHandle,
-}
-
-impl TokensPopover {
-    fn new(groups: Vec<BoardGroup>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
-        if let Some(board) = ThreadBoard::global(cx) {
-            cx.observe(&board, |_, _, cx| cx.notify()).detach();
-        }
-        Self {
-            groups,
-            focus_handle: cx.focus_handle(),
-        }
-    }
-}
-
-impl EventEmitter<DismissEvent> for TokensPopover {}
-
-impl Focusable for TokensPopover {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus_handle.clone()
-    }
-}
-
-impl Render for TokensPopover {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(board) = ThreadBoard::global(cx) else {
-            return div().into_any_element();
-        };
-        let read = board.read(cx);
-        let period = read.period;
-        let spend_of = |id: TerminalId| read.period_spend(id, period);
-
-        let mut total = Spend::default();
-        let mut by_group: Vec<(SharedString, u64)> = Vec::new();
-        let mut by_thread: Vec<(SharedString, u64)> = Vec::new();
-        for group in &self.groups {
-            let mut group_tokens = 0;
-            for thread in &group.threads {
-                let spend = spend_of(thread.terminal_id);
-                total.add(&spend);
-                group_tokens += spend.tokens.total();
-                if spend.tokens.total() > 0 {
-                    let title = thread
-                        .title
-                        .trim_start_matches(|c: char| !c.is_alphanumeric());
-                    by_thread.push((SharedString::from(title.to_string()), spend.tokens.total()));
-                }
-            }
-            if group_tokens > 0 {
-                by_group.push((group.name.clone(), group_tokens));
-            }
-        }
-        by_group.sort_by_key(|group| std::cmp::Reverse(group.1));
-        by_thread.sort_by_key(|thread| std::cmp::Reverse(thread.1));
-        by_thread.truncate(3);
-        let max_group = by_group
-            .first()
-            .map(|(_, tokens)| *tokens)
-            .unwrap_or(1)
-            .max(1);
-
-        let colors = cx.theme().colors();
-        let status = cx.theme().status();
-        let tokens = total.tokens;
-        let all = tokens.total().max(1) as f32;
-        let kinds = [
-            ("Cache read", tokens.cache_read, status.info.opacity(0.45)),
-            ("Cache write", tokens.cache_write, status.info),
-            ("Output", tokens.output, status.warning),
-            ("Input", tokens.input, colors.text_muted),
-        ];
-
-        let period_button = |id: &'static str, label: &'static str, value: Period| {
-            Button::new(id, label)
-                .style(ButtonStyle::Subtle)
-                .size(ButtonSize::Compact)
-                .label_size(LabelSize::Small)
-                .toggle_state(period == value)
-                .on_click({
-                    let board = board.clone();
-                    move |_, _, cx| {
-                        board.update(cx, |board, cx| {
-                            board.period = value;
-                            cx.notify();
-                        })
-                    }
-                })
-        };
-
-        v_flex()
-            .w(px(284.))
-            .p_3()
-            .gap_3()
-            .elevation_2(cx)
-            .track_focus(&self.focus_handle)
-            .child(
-                h_flex()
-                    .gap_0p5()
-                    .p_0p5()
-                    .rounded_sm()
-                    .bg(colors.panel_background)
-                    .self_start()
-                    .child(period_button("thread-board-period-today", "Today", Period::Today))
-                    .child(period_button("thread-board-period-week", "7 days", Period::Week)),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_baseline()
-                    .child(
-                        Label::new(format_tokens(tokens.total()))
-                            .size(LabelSize::Large)
-                            .buffer_font(cx),
-                    )
-                    .child(
-                        Label::new(if total.cost > 0.0 {
-                            format!("tokens · ≈ {} at API prices", format_price(total.cost))
-                        } else {
-                            "tokens".to_string()
-                        })
-                        .size(LabelSize::XSmall)
-                        .color(Color::Muted),
-                    ),
-            )
-            .when(!by_group.is_empty(), |this| {
-                this.child(
-                    v_flex()
-                        .gap_1p5()
-                        .child(section_label("BY WORKTREE"))
-                        .children(by_group.into_iter().map(|(name, group_tokens)| {
-                            v_flex()
-                                .gap_0p5()
-                                .child(
-                                    h_flex()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .child(Label::new(name).size(LabelSize::Small).truncate()),
-                                        )
-                                        .child(
-                                            Label::new(format_tokens(group_tokens))
-                                                .size(LabelSize::XSmall)
-                                                .color(Color::Muted)
-                                                .buffer_font(cx),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .h(px(4.))
-                                        .w_full()
-                                        .rounded_full()
-                                        .bg(colors.panel_background)
-                                        .child(
-                                            div()
-                                                .h_full()
-                                                .rounded_full()
-                                                .bg(status.info)
-                                                .w(relative(group_tokens as f32 / max_group as f32)),
-                                        ),
-                                )
-                        })),
-                )
-            })
-            .when(tokens.total() > 0, |this| {
-                this.child(
-                    v_flex()
-                        .gap_1p5()
-                        .child(section_label("KIND OF TOKEN"))
-                        .child(
-                            h_flex()
-                                .h(px(6.))
-                                .w_full()
-                                .rounded_full()
-                                .overflow_hidden()
-                                .bg(colors.panel_background)
-                                .children(kinds.iter().filter(|(_, count, _)| *count > 0).map(
-                                    |(_, count, color)| {
-                                        div().h_full().bg(*color).w(relative(*count as f32 / all))
-                                    },
-                                )),
-                        )
-                        .child(h_flex().flex_wrap().gap_x_3().gap_y_1().children(kinds.iter().map(
-                            |(label, count, color)| {
-                                h_flex()
-                                    .gap_1()
-                                    .child(div().size(px(8.)).rounded_xs().bg(*color))
-                                    .child(
-                                        Label::new(format!(
-                                            "{label} {:.0}%",
-                                            *count as f32 * 100.0 / all
-                                        ))
-                                        .size(LabelSize::XSmall),
-                                    )
-                            },
-                        ))),
-                )
-            })
-            .when(!by_thread.is_empty(), |this| {
-                this.child(
-                    v_flex()
-                        .gap_1()
-                        .child(section_label("TOP THREADS"))
-                        .children(by_thread.into_iter().map(|(title, thread_tokens)| {
-                            h_flex()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .child(Label::new(title).size(LabelSize::Small).truncate()),
-                                )
-                                .child(
-                                    Label::new(format_tokens(thread_tokens))
-                                        .size(LabelSize::XSmall)
-                                        .color(Color::Muted)
-                                        .buffer_font(cx),
-                                )
-                        })),
-                )
-            })
-            .child(
-                Label::new("From the transcripts in ~/.claude/projects. Subagent tokens count toward their thread.")
-                    .size(LabelSize::XSmall)
-                    .color(Color::Muted),
-            )
-            .into_any_element()
-    }
 }
 
 fn filter_color(filter: StatusFilter, cx: &App) -> Option<Hsla> {
