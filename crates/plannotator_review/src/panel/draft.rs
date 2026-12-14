@@ -1,5 +1,5 @@
 //! The review draft in the Review panel: the composer pinned at the bottom,
-//! the round line and the tool buttons of the header. See
+//! and the round line. See
 //! `zed8/REVIEW_FLOW.md`.
 
 use super::*;
@@ -14,14 +14,6 @@ use crate::{
 use editor::Editor;
 use ui::{ButtonLike, PopoverMenuHandle, SplitButton};
 
-/// The tab of the Review panel.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum DockTab {
-    #[default]
-    Review,
-    Tools,
-}
-
 /// The summary editor of the open round.
 pub(crate) struct SummaryEditor {
     round: u32,
@@ -32,7 +24,6 @@ pub(crate) struct SummaryEditor {
 /// What the panel keeps for the review draft.
 #[derive(Default)]
 pub(crate) struct DraftUi {
-    pub tab: DockTab,
     pub sending: Option<Task<()>>,
     pub summary: Option<SummaryEditor>,
     pub summary_save: Option<Task<()>>,
@@ -176,9 +167,6 @@ impl ReviewPanel {
             new_tab = true;
             let subscription = cx.subscribe_in(&view, window, |this, _, event: &ChapterNavEvent, _, cx| match event {
                 ChapterNavEvent::Draft(change) => this.apply_draft_change(change, cx),
-                ChapterNavEvent::FindingsSent { session, approved } => {
-                    this.record_findings_result(session.clone(), *approved, cx)
-                }
                 _ => {}
             });
             self.draft.tab_subscriptions.insert(view.entity_id(), subscription);
@@ -473,37 +461,6 @@ impl ReviewPanel {
                 })
                 .into_any_element(),
         )
-    }
-
-    /// Review and Tools, as the Work panel has Up next and Project.
-    pub(crate) fn render_dock_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
-        let tab_button = |id: &'static str, label: &'static str, tab: DockTab, cx: &mut Context<Self>| {
-            let selected = self.draft.tab == tab;
-            Button::new(id, label)
-                .label_size(LabelSize::Small)
-                .style(if selected { ButtonStyle::Outlined } else { ButtonStyle::Subtle })
-                .when(!selected, |button| button.color(Color::Muted))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.draft.tab = tab;
-                    cx.notify();
-                }))
-        };
-        let running = self.state.local_n8n.as_ref().is_some_and(|local| local.running)
-            || self.state.tools.as_ref().is_some_and(|tools| tools.preview.is_some());
-        h_flex()
-            .w_full()
-            .pt_1p5()
-            .gap_1()
-            .child(tab_button("dock-tab-review", "Review", DockTab::Review, cx))
-            .child(
-                h_flex()
-                    .gap_0p5()
-                    .child(tab_button("dock-tab-tools", "Tools", DockTab::Tools, cx))
-                    .when(running, |tab| {
-                        tab.child(Icon::new(IconName::Circle).size(IconSize::XSmall).color(Color::Success))
-                    }),
-            )
-            .into_any_element()
     }
 
     pub(crate) fn open_draft_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {

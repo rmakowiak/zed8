@@ -48,6 +48,42 @@ pub fn worktree_pr(state: &PanelState) -> Option<WorktreePr> {
     })
 }
 
+/// The header of the Review dock: the PR and its links.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DockHeader {
+    /// The PR number and title, such as "#47233 Add MCP exploratory QA skill".
+    pub title: String,
+    /// The author and the base branch.
+    pub byline: String,
+    pub pr_url: String,
+    /// None when no ticket key is known: the Linear button is then disabled.
+    pub linear_url: Option<String>,
+}
+
+/// The dock header of the worktree's PR. None without a PR.
+pub fn dock_header(state: &PanelState) -> Option<DockHeader> {
+    let pr = state.pr.as_ref()?;
+    let base = (!pr.base_ref_name.is_empty()).then(|| format!("base origin/{}", pr.base_ref_name));
+    let author = Some(pr.author_login().to_string()).filter(|author| !author.is_empty());
+    Some(DockHeader {
+        title: format!(
+            "#{} {}",
+            pr.number,
+            n8n_worktree_manager::reviews::display_title(&pr.title)
+        ),
+        byline: author
+            .into_iter()
+            .chain(base)
+            .collect::<Vec<_>>()
+            .join(" · "),
+        pr_url: pr.url.clone(),
+        linear_url: state
+            .linear_issue
+            .as_deref()
+            .map(crate::tools::linear_issue_url),
+    })
+}
+
 fn step_labels(action: ReviewAction, progress: Option<&ActionProgress>) -> Vec<String> {
     match progress.filter(|progress| !progress.steps.is_empty()) {
         Some(progress) => progress.steps.clone(),
@@ -764,6 +800,59 @@ mod tests {
         assert_eq!(
             row.steps.len(),
             ReviewAction::AgentReview.default_steps().len()
+        );
+    }
+
+    #[test]
+    fn the_dock_header_of_pr_47233_shows_the_pr_its_author_and_base() {
+        let Some(review) = fixture("pr-47233") else {
+            return;
+        };
+        let github = review.github();
+        let state = review.panel_state(&github);
+        assert_eq!(
+            dock_header(&state),
+            Some(DockHeader {
+                title: "#47233 Add MCP exploratory QA skill and harness".into(),
+                byline: "scdekov · base origin/master".into(),
+                pr_url: "https://github.com/n8n-io/n8n/pull/47233".into(),
+                linear_url: None,
+            })
+        );
+        assert_eq!(dock_header(&PanelState::default()), None);
+    }
+
+    #[test]
+    fn the_linear_button_of_the_dock_opens_a_ticket_named_in_the_pr_body() {
+        let Some(review) = fixture("pr-47233") else {
+            return;
+        };
+        let mut pull_request = review.pull_request.clone();
+        pull_request.body = "## Summary\n\nAdds the harness.\n\nFixes CONTEXT-431\n".into();
+        let github = crate::test_support::FakeGitHub::new(Some(pull_request), String::new());
+        let state = review.panel_state(&github);
+        assert_eq!(
+            dock_header(&state)
+                .and_then(|header| header.linear_url)
+                .as_deref(),
+            Some("https://linear.app/n8n/issue/CONTEXT-431")
+        );
+    }
+
+    #[test]
+    fn the_linear_button_of_the_dock_opens_a_ticket_named_in_the_pr_title() {
+        let Some(review) = fixture("pr-47233") else {
+            return;
+        };
+        let mut pull_request = review.pull_request.clone();
+        pull_request.title = "chore: Add MCP exploratory QA skill (CONTEXT-412)".into();
+        let github = crate::test_support::FakeGitHub::new(Some(pull_request), String::new());
+        let state = review.panel_state(&github);
+        assert_eq!(
+            dock_header(&state)
+                .and_then(|header| header.linear_url)
+                .as_deref(),
+            Some("https://linear.app/n8n/issue/CONTEXT-412")
         );
     }
 }

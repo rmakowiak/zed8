@@ -6,7 +6,7 @@ use crate::{
     manual_test_view::{self, ManualTestResults},
     review_round::{self, Round, RoundState},
     review_send,
-    tools::{self, LocalN8n, PrTools},
+    tools::{self, PrTools},
     guide::{self, LoadedGuide},
     session::{self, Session},
     start::PullRequest,
@@ -47,7 +47,6 @@ pub struct PanelState {
     pub manual_results: Option<(PathBuf, ManualTestResults)>,
     /// The labels and the preview of the PR. Refreshed with the PR.
     pub tools: Option<PrTools>,
-    pub local_n8n: Option<LocalN8n>,
     /// The Linear issue key of the worktree, such as CONTEXT-429.
     pub linear_issue: Option<String>,
     /// Without a PR: the commits ahead of the base and whether the branch
@@ -162,11 +161,11 @@ pub fn load_state(github: &dyn crate::github::GitHub, roots: Vec<PathBuf>, previ
         };
         (pr, Some(Instant::now()), tools)
     };
-    let local_n8n = root.as_deref().and_then(tools::local_n8n);
     let linear_issue = tools::linear_issue(
         root.as_deref(),
         branch.as_deref(),
         pr.as_ref().map(|pr| pr.title.as_str()),
+        pr.as_ref().map(|pr| pr.body.as_str()),
     );
     let branch_ahead = pr.is_none().then(|| {
         let ahead = git(&["rev-list", "--count", "origin/master..HEAD"])
@@ -266,7 +265,6 @@ pub fn load_state(github: &dyn crate::github::GitHub, roots: Vec<PathBuf>, previ
         since_sent,
         branch_ahead,
         tools,
-        local_n8n,
         linear_issue,
         manual_results,
         actions,

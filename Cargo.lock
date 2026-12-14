@@ -13517,7 +13517,6 @@ dependencies = [
  "buffer_diff",
  "chrono",
  "editor",
- "file_icons",
  "fs",
  "futures 0.3.34",
  "git_ui",

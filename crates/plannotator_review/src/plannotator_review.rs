@@ -61,6 +61,8 @@ pub enum OpenReview {
     AcceptanceTest,
     /// The guided review: the first chapter that you did not read yet.
     Guide,
+    /// A chapter tab of the guided review, by its index.
+    GuideChapter(usize),
     Draft,
     RunAgentReview,
     RunManualTest,
