@@ -14,7 +14,7 @@ One JSON object. Every field is optional. Write the whole object each time, with
 
 ```json
 {
-  "steps": ["Plan", "Lenses", "Findings", "Post"],
+  "steps": ["Plan", "Lenses", "Verify", "Findings"],
   "step": 1,
   "detail": "Lenses 2/4",
   "summary": "Running 6 lenses",
@@ -34,7 +34,7 @@ One JSON object. Every field is optional. Write the whole object each time, with
 
 | Action | Skill | Steps |
 |---|---|---|
-| Agent review | `agent-review` | Plan, Lenses, Findings, Post |
+| Agent review | `agent-review` | Plan, Lenses, Verify, Findings |
 | Acceptance test | `acceptance-test` | Charter, Instance, Run, Results |
 | Guided review | `guided-review` | Guide, Chapters, Feedback |
 | Verify | `review-verify` | Read, Check, Rerun, Result |
@@ -44,6 +44,6 @@ Write the file with one shell command, for example:
 
 ```bash
 cat > "$STATE" <<'EOF'
-{"steps":["Plan","Lenses","Findings","Post"],"step":1,"detail":"Lenses 0/4","summary":"Running 4 lenses"}
+{"steps":["Plan","Lenses","Verify","Findings"],"step":1,"detail":"Lenses 0/4","summary":"Running 4 lenses"}
 EOF
 ```

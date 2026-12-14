@@ -49,7 +49,7 @@ impl ReviewAction {
 
     pub fn description(self) -> &'static str {
         match self {
-            Self::AgentReview => "Claude reviews the PR: plan, lenses, findings. You approve each gate.",
+            Self::AgentReview => "Claude reviews the PR: plan, lenses, verify, findings. It ends when it writes the findings.",
             Self::ManualTest => "Claude writes a test charter, starts n8n and runs it in Chrome.",
             Self::GuidedReview => "Claude explains the change in chapters. You review the code.",
             Self::Fix => "Claude fixes the items of the review draft in this worktree.",
@@ -59,7 +59,7 @@ impl ReviewAction {
     /// The steps before Claude reports its own, so a new card shows them.
     pub fn default_steps(self) -> &'static [&'static str] {
         match self {
-            Self::AgentReview => &["Plan", "Lenses", "Findings", "Post"],
+            Self::AgentReview => &["Plan", "Lenses", "Verify", "Findings"],
             Self::ManualTest => &["Charter", "Instance", "Run", "Results"],
             Self::GuidedReview => &["Guide", "Chapters", "Feedback"],
             Self::Fix => &["Read", "Fix", "Push", "Answers"],
@@ -131,7 +131,7 @@ impl ActionStore {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActionProgress {
-    /// The step names, such as Plan, Lenses, Findings, Post.
+    /// The step names, such as Plan, Lenses, Verify, Findings.
     #[serde(default)]
     pub steps: Vec<String>,
     /// The index of the current step in `steps`.
@@ -322,6 +322,33 @@ mod tests {
         assert_eq!(ticket_in_branch("roman/ado-12-fix").as_deref(), Some("ADO-12"));
         assert_eq!(ticket_in_branch("fix-the-thing"), None);
         assert!(create_pr_prompt(Some("CONTEXT-433"), &["a".into()]).contains("flag:a"));
+    }
+
+    /// The agent review has no findings gate: it ends when it writes its
+    /// findings, so it has no Post step.
+    #[test]
+    fn the_agent_review_steps_end_with_its_findings() {
+        assert_eq!(ReviewAction::AgentReview.default_steps(), ["Plan", "Lenses", "Verify", "Findings"]);
+        assert!(!ReviewAction::AgentReview.description().contains("gate"));
+    }
+
+    #[test]
+    fn a_finished_agent_review_does_not_wait_on_you() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Path::new("/tmp/worktree");
+        let path = progress_path(dir.path(), root, ReviewAction::AgentReview);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"steps":["Plan","Lenses","Verify","Findings"],"step":3,"summary":"3 High findings","done":true}"#,
+        )
+        .unwrap();
+
+        let progress = load_progress(dir.path(), root);
+        let agent = &progress[&ReviewAction::AgentReview];
+        assert!(agent.done);
+        assert!(!agent.waits(None));
+        assert_eq!(agent.summary.as_deref(), Some("3 High findings"));
     }
 
     #[test]

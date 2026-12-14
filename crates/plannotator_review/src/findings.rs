@@ -1,8 +1,11 @@
-//! Gate 2 of the agent review in Zed: the findings that `agent-review` posts
-//! into its Plannotator code review session as external annotations
-//! (`GET /api/external-annotations`), and the message that Approve and Send
-//! feedback send back. The message has the shape of Plannotator's own
-//! export, which step 4 of `agent-review` reads.
+//! The findings of the agent review in Zed. `agent-review` ends when it
+//! writes them to `findings-merged.json`, with no findings gate.
+//!
+//! An older `agent-review` still opens gate 2: it posts the findings into its
+//! Plannotator code review session as external annotations
+//! (`GET /api/external-annotations`) and waits for the message that Approve
+//! and Send feedback send back. The message has the shape of Plannotator's
+//! own export, which that skill reads.
 
 use crate::guide::{GuideDiff, GuideNote};
 use editor::ExportedReviewComment;
@@ -124,6 +127,32 @@ pub fn severity_rank(severity: &str) -> u8 {
         "low" => 2,
         "nit" => 1,
         _ => 0,
+    }
+}
+
+/// The result of a finished agent review in words, such as "Done: 3 High
+/// findings". Only Critical and High findings count: the review shows
+/// nothing under the floor, and the guided review flag is not a finding.
+pub fn result_line<'a>(severities: impl Iterator<Item = &'a str>) -> String {
+    let (mut critical, mut high) = (0, 0);
+    for severity in severities {
+        match severity_rank(severity) {
+            5 => critical += 1,
+            4 => high += 1,
+            _ => {}
+        }
+    }
+    let total = critical + high;
+    let counts = [(critical, "Critical"), (high, "High")]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, name)| format!("{count} {name}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    match total {
+        0 => "Done: No findings".to_string(),
+        1 => format!("Done: {counts} finding"),
+        _ => format!("Done: {counts} findings"),
     }
 }
 
@@ -418,6 +447,40 @@ mod tests {
         let md = "# Review: pr-1\n\nIntro.\n\n## Summary\n\nFirst.\n\nSecond.\n\n## Requirements\n\nNo.\n";
         assert_eq!(saved_summary(md).as_deref(), Some("First.\n\nSecond."));
         assert_eq!(saved_summary("# Review\n\nNo summary.\n"), None);
+    }
+
+    fn fixture_result(target: &str) -> Option<String> {
+        let review = crate::test_support::FixtureReview::load(target).unwrap()?;
+        let github = review.github();
+        let state = review.panel_state(&github);
+        let findings = state.agent_saved.map(|saved| saved.findings).unwrap_or_default();
+        Some(result_line(findings.iter().filter_map(|finding| finding.severity.as_deref())))
+    }
+
+    #[test]
+    fn the_result_of_pr_47233_is_three_high_findings() {
+        let Some(result) = fixture_result("pr-47233") else {
+            eprintln!("skipped: zed8/review-cycle/fixtures is missing");
+            return;
+        };
+        assert_eq!(result, "Done: 3 High findings");
+    }
+
+    #[test]
+    fn a_review_with_only_the_guided_review_flag_found_nothing() {
+        let Some(result) = fixture_result("pr-47461") else {
+            eprintln!("skipped: zed8/review-cycle/fixtures is missing");
+            return;
+        };
+        assert_eq!(result, "Done: No findings");
+    }
+
+    #[test]
+    fn the_result_counts_critical_and_high_findings_only() {
+        assert_eq!(result_line(["High", "Critical", "Look", "high", "Medium"].into_iter()), "Done: 1 Critical, 2 High findings");
+        assert_eq!(result_line(["High"].into_iter()), "Done: 1 High finding");
+        assert_eq!(result_line(["Critical"].into_iter()), "Done: 1 Critical finding");
+        assert_eq!(result_line(std::iter::empty()), "Done: No findings");
     }
 
     #[test]
