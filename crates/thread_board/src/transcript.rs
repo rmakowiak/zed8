@@ -2,10 +2,10 @@
 //! a piece at a time: each read continues from where the last one stopped.
 
 use anyhow::Result;
-use chrono::{DateTime, Local, NaiveDate, Utc};
+use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, HashSet, VecDeque},
+    collections::{HashSet, VecDeque},
     io::{Read as _, Seek as _, SeekFrom},
     path::Path,
 };
@@ -64,7 +64,6 @@ pub struct Transcript {
     offset: u64,
     seen_messages: HashSet<String>,
     pub spend: Spend,
-    pub daily: BTreeMap<NaiveDate, Spend>,
     pub model: Option<String>,
     /// The prompt size of the last API call: what the context holds now.
     pub context_tokens: u64,
@@ -164,12 +163,6 @@ impl Transcript {
                     .map_or(0.0, |model| cost(model, &tokens)),
             };
             self.spend.add(&spend);
-            if let Some(at) = at {
-                self.daily
-                    .entry(at.with_timezone(&Local).date_naive())
-                    .or_default()
-                    .add(&spend);
-            }
             self.context_tokens = tokens.input + tokens.cache_write + tokens.cache_read;
         }
         let Some(blocks) = message.get("content").and_then(Value::as_array) else {

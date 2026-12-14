@@ -4,8 +4,13 @@
 
 use crate::ThreadState;
 use agent_ui::TerminalId;
-use gpui::{App, AppContext as _, Entity, EntityId, Global, SharedString};
-use std::collections::HashMap;
+use gpui::{Action, App, AppContext as _, Entity, EntityId, Global, SharedString};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThreadKind {
@@ -36,6 +41,27 @@ pub struct ReviewRow {
     pub state: ThreadState,
     pub line: SharedString,
     pub steps: Vec<ReviewStep>,
+    /// What you do next when the row waits on you, such as "Review 3
+    /// findings". A selected waiting row shows it as a button.
+    pub next_action: Option<SharedString>,
+}
+
+/// Runs the next action of a review row that waits on you, such as
+/// "Review 3 findings": its result opens in the editor pane. The right dock
+/// does not change.
+#[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
+#[action(namespace = thread_board)]
+#[serde(deny_unknown_fields)]
+pub struct RunNextAction {
+    /// The terminal thread of the review, as its key string.
+    pub terminal_id: String,
+}
+
+/// The GitHub PR of a worktree, for its heading in the sidebar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorktreePr {
+    pub number: u64,
+    pub title: SharedString,
 }
 
 impl ReviewRow {
@@ -60,6 +86,8 @@ impl ReviewRow {
 #[derive(Default)]
 pub struct ReviewRows {
     by_source: HashMap<EntityId, HashMap<TerminalId, ReviewRow>>,
+    /// The worktree folders of each Review panel and their PR.
+    prs: HashMap<EntityId, (Vec<PathBuf>, WorktreePr)>,
 }
 
 struct GlobalReviewRows(Entity<ReviewRows>);
@@ -83,6 +111,42 @@ impl ReviewRows {
             .values()
             .find_map(|rows| rows.get(&terminal_id))
     }
+
+    pub fn worktree_pr(&self, worktree: &Path) -> Option<&WorktreePr> {
+        self.prs.values().find_map(|(roots, pr)| {
+            roots
+                .iter()
+                .any(|root| root.as_path() == worktree)
+                .then_some(pr)
+        })
+    }
+}
+
+/// The PR of the worktree folder, if a Review panel reported one.
+pub fn worktree_pr(worktree: &Path, cx: &App) -> Option<WorktreePr> {
+    let rows = cx.try_global::<GlobalReviewRows>()?.0.read(cx);
+    rows.worktree_pr(worktree).cloned()
+}
+
+/// The Review panel `source` reports the PR of its worktree folders.
+pub fn set_worktree_pr(
+    source: EntityId,
+    roots: Vec<PathBuf>,
+    pr: Option<WorktreePr>,
+    cx: &mut App,
+) {
+    let store = ReviewRows::global(cx);
+    store.update(cx, |store, cx| {
+        let new = pr.map(|pr| (roots, pr));
+        if store.prs.get(&source) == new.as_ref() {
+            return;
+        }
+        match new {
+            Some(new) => store.prs.insert(source, new),
+            None => store.prs.remove(&source),
+        };
+        cx.notify();
+    });
 }
 
 /// The review row of a terminal thread, if a Review panel reported one.
@@ -125,6 +189,7 @@ mod tests {
                 step("Plan", StepState::Done),
                 step("Lenses", StepState::Running),
             ],
+            next_action: None,
         };
         let waiting = running.waiting_on("Findings");
         assert_eq!(waiting.state, ThreadState::Waiting);
@@ -145,6 +210,7 @@ mod tests {
             state: ThreadState::Done,
             line: "Done: 3 High findings".into(),
             steps: vec![step("Findings", StepState::Done)],
+            next_action: None,
         };
         assert_eq!(done.clone().waiting_on("Findings"), done);
     }
@@ -159,6 +225,7 @@ mod tests {
             state: ThreadState::Done,
             line: "Done: 3 High findings".into(),
             steps: Vec::new(),
+            next_action: None,
         };
         cx.update(|cx| {
             assert_eq!(review_row(terminal_id, cx), None);
@@ -166,6 +233,24 @@ mod tests {
             assert_eq!(review_row(terminal_id, cx), Some(row));
             set_review_rows(source, Vec::new(), cx);
             assert_eq!(review_row(terminal_id, cx), None);
+        });
+    }
+
+    #[gpui::test]
+    fn the_sidebar_reads_the_pr_of_a_worktree(cx: &mut gpui::TestAppContext) {
+        let source = cx.update(|cx| cx.new(|_| ())).entity_id();
+        let worktree = PathBuf::from("/worktrees/pr-47233");
+        let pr = WorktreePr {
+            number: 47233,
+            title: "Add MCP exploratory QA skill and harness".into(),
+        };
+        cx.update(|cx| {
+            assert_eq!(worktree_pr(&worktree, cx), None);
+            set_worktree_pr(source, vec![worktree.clone()], Some(pr.clone()), cx);
+            assert_eq!(worktree_pr(&worktree, cx), Some(pr));
+            assert_eq!(worktree_pr(Path::new("/worktrees/other"), cx), None);
+            set_worktree_pr(source, vec![worktree.clone()], None, cx);
+            assert_eq!(worktree_pr(&worktree, cx), None);
         });
     }
 }

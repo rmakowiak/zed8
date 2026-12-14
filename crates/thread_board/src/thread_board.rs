@@ -10,19 +10,22 @@ mod board_ui;
 mod review_row;
 mod transcript;
 
-pub use board_ui::{BoardGroup, BoardThread, decorate_row, footer, heading_badges};
+pub use board_ui::{
+    BoardGroup, BoardThread, RowContext, decorate_row, footer, group_tokens, heading_badges,
+};
 pub use review_row::{
-    ReviewRow, ReviewRows, ReviewStep, StepState, ThreadKind, review_row, set_review_rows,
+    ReviewRow, ReviewRows, ReviewStep, RunNextAction, StepState, ThreadKind, WorktreePr,
+    review_row, set_review_rows, set_worktree_pr, worktree_pr,
 };
 
 use agent_ui::{AgentPanel, TerminalId};
-use chrono::{DateTime, Duration as ChronoDuration, Local, NaiveDate, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use gpui::{
     App, AppContext as _, Context, Entity, EntityId, Global, SharedString, WeakEntity, Window,
 };
 use serde::Deserialize;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
@@ -46,13 +49,6 @@ pub enum ThreadState {
     Done,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Period {
-    #[default]
-    Today,
-    Week,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 struct ProcessState {
     busy: bool,
@@ -65,7 +61,6 @@ pub struct ThreadSnapshot {
     pub transcript_path: Option<PathBuf>,
     /// Main thread and subagents together.
     pub spend: Spend,
-    pub daily: BTreeMap<NaiveDate, Spend>,
     pub model: Option<String>,
     pub context_tokens: u64,
     pub last_prompt: Option<(String, DateTime<Utc>)>,
@@ -104,7 +99,6 @@ pub struct ThreadBoard {
     gates: HashMap<EntityId, HashMap<TerminalId, SharedString>>,
     gate_since: HashMap<(TerminalId, SharedString), DateTime<Utc>>,
     cache: Arc<Mutex<TranscriptCache>>,
-    pub period: Period,
 }
 
 struct GlobalThreadBoard(Entity<ThreadBoard>);
@@ -118,7 +112,6 @@ pub fn init(cx: &mut App) {
         gates: HashMap::default(),
         gate_since: HashMap::default(),
         cache: Arc::default(),
-        period: Period::default(),
     });
     cx.set_global(GlobalThreadBoard(board));
     cx.observe_new(|_workspace: &mut Workspace, window, cx| {
@@ -250,21 +243,13 @@ impl ThreadBoard {
         Some(ThreadView::plain(ThreadState::Running, line, turn_elapsed))
     }
 
-    /// Spend per thread in the chosen period.
-    pub fn period_spend(&self, terminal_id: TerminalId, period: Period) -> Spend {
-        let Some(snapshot) = self.threads.get(&terminal_id) else {
-            return Spend::default();
-        };
-        let today = Local::now().date_naive();
-        let first_day = match period {
-            Period::Today => today,
-            Period::Week => today - ChronoDuration::days(6),
-        };
-        let mut spend = Spend::default();
-        for (_, day) in snapshot.daily.range(first_day..) {
-            spend.add(day);
-        }
-        spend
+    /// The tokens of these threads together, subagents included.
+    pub fn tokens_of(&self, terminal_ids: impl IntoIterator<Item = TerminalId>) -> u64 {
+        terminal_ids
+            .into_iter()
+            .filter_map(|terminal_id| self.threads.get(&terminal_id))
+            .map(|snapshot| snapshot.spend.tokens.total())
+            .sum()
     }
 
     fn apply(
@@ -507,11 +492,9 @@ fn snapshot_of(
         files.path = find_transcript(claude_dir, &session_id);
     }
     let mut spend = Spend::default();
-    let mut daily = BTreeMap::new();
     if let Some(path) = &files.path {
         files.main.read_new(path).log_err();
         spend.add(&files.main.spend);
-        daily = files.main.daily.clone();
         let subagents_dir = path.with_extension("").join("subagents");
         if let Ok(entries) = std::fs::read_dir(&subagents_dir) {
             for entry in entries.flatten() {
@@ -525,12 +508,6 @@ fn snapshot_of(
         }
         for subagent in files.subagents.values() {
             spend.add(&subagent.spend);
-            for (day, day_spend) in &subagent.daily {
-                daily
-                    .entry(*day)
-                    .or_insert_with(Spend::default)
-                    .add(day_spend);
-            }
         }
     }
     let main = &files.main;
@@ -539,7 +516,6 @@ fn snapshot_of(
         running,
         transcript_path: files.path.clone(),
         spend,
-        daily,
         model: main.model.clone(),
         context_tokens: main.context_tokens,
         last_prompt: main.last_prompt.clone(),
@@ -569,7 +545,6 @@ mod tests {
                 gates: HashMap::default(),
                 gate_since: HashMap::default(),
                 cache: Arc::default(),
-                period: Period::default(),
             },
             terminal_id,
         )
@@ -586,7 +561,6 @@ mod tests {
             running: busy.map(|busy| ProcessState { busy }),
             transcript_path: None,
             spend: Spend::default(),
-            daily: BTreeMap::new(),
             model: None,
             context_tokens: 0,
             last_prompt: Some(("go".into(), now - ChronoDuration::minutes(30))),
@@ -700,6 +674,18 @@ mod tests {
             Some(None)
         );
         assert!(results[2].1.is_none());
+    }
+
+    #[test]
+    fn a_worktree_heading_counts_the_tokens_of_its_threads() {
+        let mut spent = snapshot(Some(false), 40, None);
+        spent.spend.tokens.output = 1_200_000;
+        let (mut board, first) = board_with(spent.clone());
+        let second = TerminalId::from_key_string("00000000-0000-4000-8000-000000000002").unwrap();
+        board.threads.insert(second, spent);
+        let unknown = TerminalId::from_key_string("00000000-0000-4000-8000-000000000009").unwrap();
+        assert_eq!(board.tokens_of([first, second, unknown]), 2_400_000);
+        assert_eq!(board.tokens_of([unknown]), 0);
     }
 
     #[test]

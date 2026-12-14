@@ -525,10 +525,32 @@ struct WorktreeHeading {
     collapsed: bool,
     branch: Option<SharedString>,
     full_path: SharedString,
-    /// The number of threads under the heading.
-    count: usize,
     /// Zed8: the terminal threads under the heading, for the thread board.
     threads: Vec<thread_board::BoardThread>,
+}
+
+/// Zed8: what the first line of a worktree heading names.
+struct WorktreeHeadingLabel {
+    /// Such as `#47233`, when a Review panel knows the PR of the worktree.
+    pr_number: Option<SharedString>,
+    title: SharedString,
+}
+
+impl WorktreeHeading {
+    /// The PR title when the worktree has a PR, else the Linear or PR title
+    /// of the worktree, else its name.
+    fn label(&self, cx: &App) -> WorktreeHeadingLabel {
+        match thread_board::worktree_pr(Path::new(self.full_path.as_ref()), cx) {
+            Some(pr) => WorktreeHeadingLabel {
+                pr_number: Some(format!("#{}", pr.number).into()),
+                title: pr.title,
+            },
+            None => WorktreeHeadingLabel {
+                pr_number: None,
+                title: self.title.clone().unwrap_or_else(|| self.name.clone()),
+            },
+        }
+    }
 }
 
 /// Identity-and-layout key for a [`ListEntry`] used to preserve measured list items
@@ -2441,9 +2463,10 @@ impl Sidebar {
         }
     }
 
-    /// The heading above the threads of one worktree: a fold chevron, the
-    /// Linear or PR title of the worktree (else its name and branch) and the
-    /// thread count. A click folds or unfolds the threads.
+    /// The heading above the threads of one worktree: a fold chevron, the PR
+    /// or Linear title of the worktree (else its name) and the counts of
+    /// threads that wait on you. Under it: the PR number, the branch and the
+    /// tokens of the group. A click folds or unfolds the threads.
     fn render_worktree_heading(
         ix: usize,
         heading: &WorktreeHeading,
@@ -2456,17 +2479,19 @@ impl Sidebar {
             Some(branch) => format!("{} · {branch}\n{}", heading.name, heading.full_path),
             None => format!("{}\n{}", heading.name, heading.full_path),
         };
+        let label = heading.label(cx);
+        let tokens = thread_board::group_tokens(&heading.threads, cx);
+        let has_details = label.pr_number.is_some() || heading.branch.is_some() || tokens > 0;
         let group_name = SharedString::from(format!("worktree-heading-{ix}"));
-        h_flex()
+        v_flex()
             .id(("worktree-heading", ix))
             .group(group_name.clone())
             .w_full()
             .min_w_0()
-            .pl_2()
-            .pr_2()
+            .px_2()
             .pt_2()
             .pb_1()
-            .gap_1p5()
+            .gap(px(1.75))
             .cursor_pointer()
             .hover(|style| style.bg(colors.ghost_element_hover))
             .when(is_selected, |this| {
@@ -2475,75 +2500,78 @@ impl Sidebar {
                     .border_color(colors.panel_focused_border)
             })
             .child(
-                Icon::new(if heading.collapsed {
-                    IconName::ChevronRight
-                } else {
-                    IconName::ChevronDown
-                })
-                .size(IconSize::XSmall)
-                .color(Color::Muted),
-            )
-            .map(|this| match heading.title.clone() {
-                Some(title) => this.child(
-                    div().flex_1().min_w_0().child(
-                        Label::new(title)
-                            .size(LabelSize::Small)
-                            .weight(gpui::FontWeight::SEMIBOLD)
-                            .truncate(),
-                    ),
-                ),
-                None => this
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap_1p5()
                     .child(
-                        Label::new(heading.name.clone())
-                            .size(LabelSize::Small)
-                            .weight(gpui::FontWeight::SEMIBOLD),
+                        Icon::new(if heading.collapsed {
+                            IconName::ChevronRight
+                        } else {
+                            IconName::ChevronDown
+                        })
+                        .size(IconSize::XSmall)
+                        .color(Color::Muted),
                     )
-                    .child(div().flex_1().min_w_0().when_some(
-                        heading.branch.clone(),
-                        |el, branch| {
-                            el.child(
-                                h_flex()
-                                    .gap_0p5()
-                                    .min_w_0()
-                                    .child(
-                                        Icon::new(IconName::GitBranch)
-                                            .size(IconSize::XSmall)
-                                            .color(Color::Muted),
-                                    )
-                                    .child(
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Label::new(label.title)
+                                .weight(gpui::FontWeight::SEMIBOLD)
+                                .truncate(),
+                        ),
+                    )
+                    .children(thread_board::heading_badges(&heading.threads, cx))
+                    .child(
+                        IconButton::new(("close-worktree-threads", ix), IconName::Close)
+                            .icon_size(IconSize::Small)
+                            .icon_color(Color::Muted)
+                            .tooltip(Tooltip::text("Close All Threads"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.close_worktree_threads(ix, window, cx);
+                            }))
+                            .visible_on_hover(group_name),
+                    ),
+            )
+            .when(has_details, |this| {
+                this.child(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap_1p5()
+                        // Lines up with the title: the chevron and the gap.
+                        .pl(px(15.75))
+                        .when_some(label.pr_number, |this, number| {
+                            this.child(Label::new(number).size(LabelSize::XSmall))
+                        })
+                        .child(h_flex().flex_1().min_w_0().gap_1p5().when_some(
+                            heading.branch.clone(),
+                            |this, branch| {
+                                this.child(
+                                    Icon::new(IconName::GitBranch)
+                                        .size(IconSize::XSmall)
+                                        .color(Color::Muted),
+                                )
+                                .child(
+                                    div().flex_1().min_w_0().child(
                                         Label::new(branch)
                                             .size(LabelSize::XSmall)
                                             .color(Color::Muted)
                                             .truncate(),
                                     ),
+                                )
+                            },
+                        ))
+                        .when(tokens > 0, |this| {
+                            this.child(
+                                Label::new(thread_board::format_tokens(tokens))
+                                    .size(LabelSize::XSmall)
+                                    .color(Color::Muted)
+                                    .buffer_font(cx),
                             )
-                        },
-                    )),
+                        }),
+                )
             })
-            .children(thread_board::heading_badges(&heading.threads, cx))
-            .child(
-                div()
-                    .flex_none()
-                    .px_1p5()
-                    .rounded_full()
-                    .bg(colors.element_background)
-                    .child(
-                        Label::new(heading.count.to_string())
-                            .size(LabelSize::XSmall)
-                            .color(Color::Muted),
-                    ),
-            )
-            .child(
-                IconButton::new(("close-worktree-threads", ix), IconName::Close)
-                    .icon_size(IconSize::Small)
-                    .icon_color(Color::Muted)
-                    .tooltip(Tooltip::text("Close All Threads"))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.close_worktree_threads(ix, window, cx);
-                    }))
-                    .visible_on_hover(group_name),
-            )
             .tooltip(Tooltip::text(tooltip))
             .on_click(cx.listener(move |this, _, _window, cx| {
                 this.toggle_worktree_collapse(&full_path, cx);
@@ -6164,7 +6192,6 @@ impl Sidebar {
                 collapsed: false,
                 branch: join(&|worktree| worktree.branch_name.clone()),
                 full_path: join(&|worktree| Some(worktree.full_path.clone())).unwrap_or_default(),
-                count: 0,
                 threads: Vec::new(),
             }
         };
@@ -6190,7 +6217,6 @@ impl Sidebar {
             }
         }
         for (mut heading, rows) in groups {
-            heading.count = rows.len();
             heading.threads = rows
                 .iter()
                 .filter_map(|entry| match entry {
@@ -7066,11 +7092,38 @@ impl Sidebar {
                 }
             }));
 
+        let row_context = thread_board::RowContext {
+            selected: is_active,
+            workspace_focus: match &terminal.workspace {
+                ThreadEntryWorkspace::Open(workspace) => workspace.read(cx).focus_handle(cx),
+                ThreadEntryWorkspace::Closed { .. } => self.focus_handle.clone(),
+            },
+            open_thread: Rc::new({
+                let sidebar = cx.weak_entity();
+                let metadata = terminal.metadata.clone();
+                let workspace = terminal.workspace.clone();
+                move |window, cx| {
+                    sidebar
+                        .update(cx, |sidebar, cx| {
+                            sidebar.selection = None;
+                            sidebar.activate_terminal_entry(
+                                metadata.clone(),
+                                workspace.clone(),
+                                false,
+                                window,
+                                cx,
+                            );
+                        })
+                        .log_err();
+                }
+            }),
+        };
         let terminal_item = thread_board::decorate_row(
             terminal_item,
             terminal.metadata.terminal_id,
             terminal.has_notification,
             timestamp.into(),
+            row_context,
             cx,
         );
 
