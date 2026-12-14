@@ -57,6 +57,43 @@ impl ExternalAnnotation {
     }
 }
 
+/// The acceptance test cases behind each finding of the acceptance test, by
+/// the file of the finding. A case shows in the evidence file names, such as
+/// `evidence/AT8-run-6s.txt` for case AT8.
+pub fn failed_cases_by_file(
+    json: &str,
+) -> anyhow::Result<BTreeMap<String, std::collections::BTreeSet<String>>> {
+    #[derive(Deserialize)]
+    struct AcceptanceFinding {
+        file: Option<String>,
+        /// A comma separated string, or a list.
+        #[serde(default)]
+        evidence: serde_json::Value,
+    }
+    let findings: Vec<AcceptanceFinding> = serde_json::from_str(json)?;
+    let mut cases: BTreeMap<String, std::collections::BTreeSet<String>> = BTreeMap::new();
+    for finding in findings {
+        let Some(file) = finding.file else {
+            continue;
+        };
+        let paths: Vec<String> = match finding.evidence {
+            serde_json::Value::String(text) => text.split(',').map(str::to_string).collect(),
+            serde_json::Value::Array(values) => values
+                .into_iter()
+                .filter_map(|value| value.as_str().map(str::to_string))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let names = paths.iter().filter_map(|path| {
+            let name = Path::new(path.trim()).file_stem()?.to_str()?;
+            let case = name.split('-').next()?;
+            (!case.is_empty()).then(|| case.to_string())
+        });
+        cases.entry(file).or_default().extend(names);
+    }
+    Ok(cases)
+}
+
 /// A finding as an item of the review draft, with the agent's text.
 pub fn draft_item(annotation: &ExternalAnnotation) -> crate::review_round::Item {
     let line = annotation.file_path.as_ref().and(annotation.line_start);

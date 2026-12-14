@@ -1028,6 +1028,459 @@ fn chapter_label(number: usize, title: &str) -> String {
     format!("{number} {first}{}", characters.as_str())
 }
 
+/// How a part of the guide visual looks: what the PR does to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PartKind {
+    /// The PR adds it.
+    New,
+    /// It exists and the PR changes it.
+    Changed,
+    /// It exists and the PR does not change it.
+    Existing,
+    /// Something writes it later, such as the script an agent writes per run.
+    Later,
+}
+
+impl PartKind {
+    fn parse(kind: &str) -> Self {
+        match kind {
+            "new" => Self::New,
+            "changed" => Self::Changed,
+            "later" => Self::Later,
+            _ => Self::Existing,
+        }
+    }
+}
+
+/// One part of the guide visual, with what the other reviews found on it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GuidePart {
+    pub id: String,
+    pub label: String,
+    pub detail: Option<String>,
+    pub kind: PartKind,
+    /// The chapter that explains the part, from 1.
+    pub chapter: Option<usize>,
+    /// The lines that the PR adds to the files of the part.
+    pub added: Option<u32>,
+    /// "3 High findings" and "4 failed cases": the problems on the part's files.
+    pub problems: Vec<String>,
+}
+
+/// A link of the guide visual, by the index of its parts.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GuideLink {
+    pub from: usize,
+    pub to: usize,
+    pub label: Option<String>,
+    /// Routes that are not a public contract: the link is orange.
+    pub internal_routes: Vec<String>,
+}
+
+/// The visual of the whole PR: its parts, its links, and the parts of each
+/// column from left to right, in the order of the calls.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GuideVisual {
+    pub parts: Vec<GuidePart>,
+    pub links: Vec<GuideLink>,
+    pub columns: Vec<Vec<usize>>,
+}
+
+impl GuideVisual {
+    /// The parts that chapter `chapter` (from 1) explains.
+    pub fn parts_of_chapter(&self, chapter: usize) -> Vec<usize> {
+        (0..self.parts.len())
+            .filter(|ix| self.parts[*ix].chapter == Some(chapter))
+            .collect()
+    }
+
+    /// Whether the link joins a part of `chapter`: it turns blue with it.
+    pub fn link_is_pointed(&self, link: &GuideLink, chapter: Option<usize>) -> bool {
+        let Some(chapter) = chapter else {
+            return false;
+        };
+        [link.from, link.to]
+            .iter()
+            .any(|ix| self.parts.get(*ix).is_some_and(|part| part.chapter == Some(chapter)))
+    }
+}
+
+/// One of the three short facts under the visual.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GuideFact {
+    pub label: &'static str,
+    /// Markdown with inline code only.
+    pub text: String,
+    /// "Look closely" when it names a risk.
+    pub warns: bool,
+}
+
+/// A chapter of the reading path.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GuideChapterRow {
+    /// From 1.
+    pub number: usize,
+    pub title: String,
+    pub summary: String,
+    /// "SKILL.md +93 · context-mcp-qa +1".
+    pub files: String,
+    pub problems: Vec<String>,
+    pub read: bool,
+    pub start_here: bool,
+}
+
+/// The Guide tab: the visual of the PR, three facts and the chapters.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GuideOverview {
+    pub title: String,
+    /// "4 files · +697".
+    pub meta: String,
+    /// "Ready: 3 chapters".
+    pub status: String,
+    /// "0 of 3 read".
+    pub read: String,
+    /// "0 notes": your comments on the files of the guide.
+    pub notes: String,
+    /// None for a guide written before the skill wrote its diagram as data.
+    pub visual: Option<GuideVisual>,
+    pub facts: Vec<GuideFact>,
+    pub chapters: Vec<GuideChapterRow>,
+    /// The chapter (from 0) that the main button opens, and its label.
+    pub next: (usize, String),
+}
+
+fn plural(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
+}
+
+/// The PR title without the guide's "PR #1: " and a "chore(core): " prefix.
+fn plain_title(title: &str) -> String {
+    let title = match title.strip_prefix("PR #") {
+        Some(rest) => rest.split_once(": ").map_or(title, |(_, rest)| rest),
+        None => title,
+    };
+    match title.split_once(": ") {
+        Some((prefix, rest))
+            if !prefix.contains(' ')
+                && prefix
+                    .chars()
+                    .all(|character| character.is_ascii_alphanumeric() || "()!-_".contains(character)) =>
+        {
+            rest.to_string()
+        }
+        _ => title.to_string(),
+    }
+}
+
+/// Splits Markdown prose into sentences. A period inside inline code does
+/// not end a sentence.
+fn sentences(text: &str) -> Vec<String> {
+    let mut sentences = Vec::new();
+    let mut current = String::new();
+    let mut in_code = false;
+    let mut characters = text.chars().peekable();
+    while let Some(character) = characters.next() {
+        current.push(character);
+        if character == '`' {
+            in_code = !in_code;
+        }
+        let at_end = characters.peek().is_none_or(|next| next.is_whitespace());
+        if !in_code && matches!(character, '.' | '!' | '?') && at_end {
+            sentences.push(current.trim().to_string());
+            current.clear();
+        }
+    }
+    if !current.trim().is_empty() {
+        sentences.push(current.trim().to_string());
+    }
+    sentences
+}
+
+/// The first paragraph of a chapter overview as one line of plain text.
+fn overview_summary(overview: &str) -> String {
+    let paragraph = overview
+        .split("\n\n")
+        .map(str::trim)
+        .find(|paragraph| !paragraph.is_empty() && !paragraph.starts_with("```") && !paragraph.starts_with('#'))
+        .unwrap_or_default();
+    paragraph
+        .replace("**", "")
+        .replace('`', "")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The findings above the floor and the failed acceptance cases on `files`.
+fn problems_on(state: &PanelState, files: &[String]) -> Vec<String> {
+    let mut problems = Vec::new();
+    if let Some(saved) = &state.agent_saved {
+        let on_files: Vec<_> = above_the_floor(&saved.findings)
+            .into_iter()
+            .filter(|finding| finding.file_path.as_ref().is_some_and(|path| files.contains(path)))
+            .collect();
+        for severity in ["Critical", "High"] {
+            let count = on_files
+                .iter()
+                .filter(|finding| finding.severity.as_deref() == Some(severity))
+                .count();
+            if count > 0 {
+                problems.push(plural(count, &format!("{severity} finding"), &format!("{severity} findings")));
+            }
+        }
+    }
+    let failed: std::collections::BTreeSet<&str> = state
+        .manual_results
+        .iter()
+        .flat_map(|(_, results)| results.cases.iter())
+        .filter(|case| case.status == "fail")
+        .map(|case| case.id.as_str())
+        .collect();
+    let cases: std::collections::BTreeSet<&str> = files
+        .iter()
+        .filter_map(|file| state.acceptance_findings.get(file))
+        .flatten()
+        .map(String::as_str)
+        .filter(|case| failed.contains(case))
+        .collect();
+    if !cases.is_empty() {
+        problems.push(plural(cases.len(), "failed case", "failed cases"));
+    }
+    problems
+}
+
+/// Columns from left to right: a part sits one column right of the furthest
+/// part that links to it. Inside a column, parts follow the parts that link
+/// to them, so links cross less.
+fn visual_columns(part_count: usize, links: &[GuideLink]) -> Vec<Vec<usize>> {
+    let mut column = vec![0usize; part_count];
+    // At most one pass per part: a cycle stops growing after that.
+    for _ in 0..part_count {
+        let mut changed = false;
+        for link in links {
+            if link.from != link.to && column[link.to] < column[link.from] + 1 {
+                column[link.to] = column[link.from] + 1;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let count = column.iter().max().map_or(0, |last| last + 1);
+    let mut columns: Vec<Vec<usize>> = vec![Vec::new(); count];
+    let mut position = vec![0f32; part_count];
+    for (ix, part_column) in column.iter().enumerate() {
+        columns[*part_column].push(ix);
+    }
+    for parts in columns.iter_mut() {
+        let weight = |part: usize| {
+            let sources: Vec<f32> = links
+                .iter()
+                .filter(|link| link.to == part && link.from != part)
+                .map(|link| position[link.from])
+                .collect();
+            if sources.is_empty() {
+                f32::MAX
+            } else {
+                sources.iter().sum::<f32>() / sources.len() as f32
+            }
+        };
+        let mut weighted: Vec<(f32, usize)> = parts.iter().map(|part| (weight(*part), *part)).collect();
+        weighted.sort_by(|left, right| left.0.total_cmp(&right.0).then(left.1.cmp(&right.1)));
+        *parts = weighted.into_iter().map(|(_, part)| part).collect();
+        for (row, part) in parts.iter().enumerate() {
+            position[*part] = row as f32;
+        }
+    }
+    columns
+}
+
+fn guide_visual(state: &PanelState, diagram: &crate::guide::Diagram) -> GuideVisual {
+    let parts: Vec<GuidePart> = diagram
+        .parts
+        .iter()
+        .map(|part| GuidePart {
+            id: part.id.clone(),
+            label: part.label.clone(),
+            detail: part.detail.clone(),
+            kind: PartKind::parse(&part.kind),
+            chapter: part.chapter,
+            added: (!part.files.is_empty()).then(|| {
+                part.files
+                    .iter()
+                    .filter_map(|file| state.file_stats.get(file))
+                    .map(|stat| stat.added)
+                    .sum()
+            }),
+            problems: problems_on(state, &part.files),
+        })
+        .collect();
+    let index = |id: &str| parts.iter().position(|part| part.id == id);
+    let links: Vec<GuideLink> = diagram
+        .links
+        .iter()
+        .filter_map(|link| {
+            Some(GuideLink {
+                from: index(&link.from)?,
+                to: index(&link.to)?,
+                label: link.label.clone(),
+                internal_routes: link.internal_routes.clone(),
+            })
+        })
+        .collect();
+    let columns = visual_columns(parts.len(), &links);
+    GuideVisual { parts, links, columns }
+}
+
+/// "What it adds", "Look closely" and "Not changed", from the intent of the
+/// guide and its diagram.
+fn guide_facts(intent: &str, visual: Option<&GuideVisual>) -> Vec<GuideFact> {
+    let mut adds = Vec::new();
+    let mut not_changed = Vec::new();
+    let mut blast_radius = None;
+    for sentence in sentences(intent) {
+        let lower = sentence.to_lowercase();
+        if lower.starts_with("blast radius:") {
+            blast_radius = Some(sentence);
+        } else if blast_radius.is_some() {
+            // The reasons that follow the level.
+            if let Some(text) = blast_radius.as_mut() {
+                text.push(' ');
+                text.push_str(&sentence);
+            }
+        } else if lower.starts_with("no ")
+            || lower.starts_with("nothing ")
+            || lower.contains(" not change")
+            || lower.contains("unchanged")
+        {
+            not_changed.push(sentence);
+        } else {
+            adds.push(sentence);
+        }
+    }
+    let mut look_closely: Vec<String> = Vec::new();
+    if let Some(visual) = visual {
+        for link in visual.links.iter().filter(|link| !link.internal_routes.is_empty()) {
+            let (Some(from), Some(to)) = (visual.parts.get(link.from), visual.parts.get(link.to)) else {
+                continue;
+            };
+            look_closely.push(format!(
+                "{} calls {} of {} that {} not a public contract.",
+                from.label,
+                plural(link.internal_routes.len(), "internal route", "internal routes"),
+                to.label,
+                if link.internal_routes.len() == 1 { "is" } else { "are" },
+            ));
+        }
+        if not_changed.is_empty() {
+            let existing: Vec<&str> = visual
+                .parts
+                .iter()
+                .filter(|part| part.kind == PartKind::Existing)
+                .map(|part| part.label.as_str())
+                .collect();
+            if !existing.is_empty() {
+                not_changed.push(format!("{}.", existing.join(", ")));
+            }
+        }
+    }
+    look_closely.extend(blast_radius);
+    let warns = !look_closely.is_empty();
+    let or_nothing = |texts: Vec<String>, nothing: &str| {
+        if texts.is_empty() {
+            nothing.to_string()
+        } else {
+            texts.join(" ")
+        }
+    };
+    vec![
+        GuideFact { label: "What it adds", text: or_nothing(adds, "The guide does not say."), warns: false },
+        GuideFact { label: "Look closely", text: or_nothing(look_closely, "The guide names no risk."), warns },
+        GuideFact { label: "Not changed", text: or_nothing(not_changed, "The guide does not say."), warns: false },
+    ]
+}
+
+/// The Guide tab of the worktree's guide. None when there is no guide.
+pub fn guide_overview(state: &PanelState) -> Option<GuideOverview> {
+    let loaded = state.guide.as_ref()?;
+    let guide = &loaded.envelope.guide;
+    let visual = guide.diagram.as_ref().map(|diagram| guide_visual(state, diagram));
+    let files: Vec<&String> = guide
+        .sections
+        .iter()
+        .flat_map(|section| section.diffs.iter().map(|diff| &diff.file))
+        .collect();
+    let added: u32 = files
+        .iter()
+        .filter_map(|file| state.file_stats.get(*file))
+        .map(|stat| stat.added)
+        .sum();
+    let count = guide.sections.len();
+    let read = (0..count).filter(|chapter| loaded.is_reviewed(*chapter)).count();
+    let notes = state
+        .rounds
+        .last()
+        .map(|round| {
+            round
+                .items
+                .iter()
+                .filter(|item| item.source == crate::review_round::Source::You)
+                .filter(|item| item.path.as_ref().is_some_and(|path| files.contains(&path)))
+                .count()
+        })
+        .unwrap_or(0);
+    let chapters = guide
+        .sections
+        .iter()
+        .enumerate()
+        .map(|(ix, section)| {
+            let section_files: Vec<String> = section.diffs.iter().map(|diff| diff.file.clone()).collect();
+            GuideChapterRow {
+                number: ix + 1,
+                title: section.title.clone(),
+                summary: overview_summary(&section.overview),
+                files: section_files
+                    .iter()
+                    .map(|file| match state.file_stats.get(file) {
+                        Some(stat) => format!("{} +{}", file_name(file), stat.added),
+                        None => file_name(file),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" · "),
+                problems: problems_on(state, &section_files),
+                read: loaded.is_reviewed(ix),
+                start_here: ix == 0,
+            }
+        })
+        .collect();
+    let next = match (0..count).find(|chapter| !loaded.is_reviewed(*chapter)) {
+        Some(0) => (0, "Start with chapter 1".to_string()),
+        Some(chapter) => (chapter, format!("Continue with chapter {}", chapter + 1)),
+        None => (0, "Read chapter 1 again".to_string()),
+    };
+    let title = state
+        .pr
+        .as_ref()
+        .map(|pr| pr.title.as_str())
+        .unwrap_or(guide.title.as_str());
+    Some(GuideOverview {
+        title: plain_title(title),
+        meta: format!("{} · +{added}", plural(files.len(), "file", "files")),
+        status: format!(
+            "{}: {}",
+            if read == count { "Done" } else { "Ready" },
+            plural(count, "chapter", "chapters")
+        ),
+        read: format!("{read} of {count} read"),
+        notes: plural(notes, "note", "notes"),
+        facts: guide_facts(&guide.intent, visual.as_ref()),
+        visual,
+        chapters,
+        next,
+    })
+}
+
 /// The color of a case result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CaseTone {
@@ -2472,5 +2925,220 @@ mod tests {
         assert_eq!(edit.lines, None);
         assert_eq!(edit.placement(), "Goes in the review body");
         assert_eq!(finding_row(&state, "agent:br-01").detail, "Review body");
+    }
+
+    fn guide_of(target: &str) -> Option<(FixtureReview, GuideOverview)> {
+        let review = fixture(target)?;
+        let github = review.github();
+        let overview = guide_overview(&review.panel_state(&github)).expect("the guide overview");
+        Some((review, overview))
+    }
+
+    fn part<'a>(visual: &'a GuideVisual, id: &str) -> &'a GuidePart {
+        visual
+            .parts
+            .iter()
+            .find(|part| part.id == id)
+            .unwrap_or_else(|| panic!("no part {id}"))
+    }
+
+    #[test]
+    fn the_visual_of_pr_47233_shows_its_parts_with_chapters_and_added_lines() {
+        let Some((_review, overview)) = guide_of("pr-47233") else {
+            return;
+        };
+        let visual = overview.visual.expect("the guide has its diagram as data");
+        let parts: Vec<(&str, PartKind, Option<usize>, Option<u32>)> = visual
+            .parts
+            .iter()
+            .map(|part| (part.id.as_str(), part.kind, part.chapter, part.added))
+            .collect();
+        assert_eq!(
+            parts,
+            vec![
+                ("claude-code", PartKind::Existing, None, None),
+                ("plugin-link", PartKind::New, Some(1), Some(1)),
+                ("skill", PartKind::New, Some(1), Some(93)),
+                ("smoke", PartKind::New, Some(3), Some(123)),
+                ("scenario", PartKind::Later, None, None),
+                ("harness", PartKind::New, Some(2), Some(480)),
+                ("n8n", PartKind::Existing, None, None),
+                ("cli-deps", PartKind::Existing, None, None),
+            ]
+        );
+        assert_eq!(part(&visual, "harness").label, "harness.mjs");
+        assert_eq!(part(&visual, "harness").detail.as_deref(), Some("8 exports"));
+    }
+
+    fn column_ids(visual: &GuideVisual) -> Vec<Vec<&str>> {
+        visual
+            .columns
+            .iter()
+            .map(|column| column.iter().map(|ix| visual.parts[*ix].id.as_str()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn the_parts_of_pr_47233_sit_in_columns_in_the_order_of_the_calls() {
+        let Some((_review, overview)) = guide_of("pr-47233") else {
+            return;
+        };
+        let visual = overview.visual.expect("the visual");
+        assert_eq!(
+            column_ids(&visual),
+            vec![
+                vec!["claude-code"],
+                vec!["plugin-link"],
+                vec!["skill"],
+                vec!["smoke", "scenario"],
+                vec!["harness"],
+                vec!["n8n", "cli-deps"],
+            ]
+        );
+    }
+
+    #[test]
+    fn only_the_link_to_the_disposable_n8n_depends_on_internal_routes() {
+        let Some((_review, overview)) = guide_of("pr-47233") else {
+            return;
+        };
+        let visual = overview.visual.expect("the visual");
+        let orange: Vec<(&str, &str, usize)> = visual
+            .links
+            .iter()
+            .filter(|link| !link.internal_routes.is_empty())
+            .map(|link| {
+                (
+                    visual.parts[link.from].id.as_str(),
+                    visual.parts[link.to].id.as_str(),
+                    link.internal_routes.len(),
+                )
+            })
+            .collect();
+        assert_eq!(orange, vec![("harness", "n8n", 5)]);
+        assert_eq!(visual.links.len(), 8);
+    }
+
+    #[test]
+    fn the_findings_and_failed_cases_show_on_the_part_they_hit() {
+        let Some((_review, overview)) = guide_of("pr-47233") else {
+            return;
+        };
+        let visual = overview.visual.expect("the visual");
+        assert_eq!(part(&visual, "harness").problems, vec!["3 High findings", "4 failed cases"]);
+        // AT3 failed on SKILL.md; its finding is Low, so no finding shows.
+        assert_eq!(part(&visual, "skill").problems, vec!["1 failed case"]);
+        assert!(part(&visual, "smoke").problems.is_empty());
+        assert!(part(&visual, "n8n").problems.is_empty());
+    }
+
+    #[test]
+    fn pointing_at_chapter_2_lights_the_harness_and_its_links() {
+        let Some((_review, overview)) = guide_of("pr-47233") else {
+            return;
+        };
+        let visual = overview.visual.expect("the visual");
+        let pointed: Vec<&str> = visual
+            .parts_of_chapter(2)
+            .into_iter()
+            .map(|ix| visual.parts[ix].id.as_str())
+            .collect();
+        assert_eq!(pointed, vec!["harness"]);
+        let lit: Vec<(&str, &str)> = visual
+            .links
+            .iter()
+            .filter(|link| visual.link_is_pointed(link, Some(2)))
+            .map(|link| (visual.parts[link.from].id.as_str(), visual.parts[link.to].id.as_str()))
+            .collect();
+        assert_eq!(
+            lit,
+            vec![("smoke", "harness"), ("scenario", "harness"), ("harness", "n8n"), ("harness", "cli-deps")]
+        );
+        assert!(!visual.links.iter().any(|link| visual.link_is_pointed(link, None)));
+    }
+
+    #[test]
+    fn the_guide_tab_of_pr_47233_shows_its_facts_and_its_chapters_as_a_reading_path() {
+        let Some((_review, overview)) = guide_of("pr-47233") else {
+            return;
+        };
+        assert_eq!(overview.title, "Add MCP exploratory QA skill and harness");
+        assert_eq!(overview.meta, "4 files · +697");
+        assert_eq!(overview.status, "Ready: 3 chapters");
+        assert_eq!(overview.read, "0 of 3 read");
+        assert_eq!(overview.notes, "0 notes");
+        let facts: Vec<(&str, bool)> = overview.facts.iter().map(|fact| (fact.label, fact.warns)).collect();
+        assert_eq!(facts, vec![("What it adds", false), ("Look closely", true), ("Not changed", false)]);
+        assert!(overview.facts[0].text.starts_with("The PR adds the `n8n:context-mcp-qa` skill"));
+        assert!(!overview.facts[0].text.contains("No product code"));
+        assert_eq!(
+            overview.facts[1].text,
+            "harness.mjs calls 5 internal routes of Disposable n8n that are not a public contract."
+        );
+        assert_eq!(
+            overview.facts[2].text,
+            "No product code changes: the four files are agent tooling outside any package."
+        );
+
+        let chapters: Vec<(usize, &str, &str, Vec<String>, bool)> = overview
+            .chapters
+            .iter()
+            .map(|chapter| {
+                (chapter.number, chapter.title.as_str(), chapter.files.as_str(), chapter.problems.clone(), chapter.start_here)
+            })
+            .collect();
+        assert_eq!(
+            chapters,
+            vec![
+                (1, "The skill and its plugin link", "SKILL.md +93 · context-mcp-qa +1", vec!["1 failed case".to_string()], true),
+                (2, "The harness", "harness.mjs +480", vec!["3 High findings".to_string(), "4 failed cases".to_string()], false),
+                (3, "The smoke check", "smoke.mjs +123", vec![], false),
+            ]
+        );
+        assert!(overview.chapters[0].summary.starts_with("The skill tells the agent how to scope"));
+        assert!(!overview.chapters[1].summary.contains('`'));
+        assert_eq!(overview.next, (0, "Start with chapter 1".to_string()));
+    }
+
+    #[test]
+    fn a_read_chapter_moves_the_main_button_to_the_next_one() {
+        let Some(review) = fixture("pr-47233") else {
+            return;
+        };
+        let github = review.github();
+        let mut state = review.panel_state(&github);
+        let guide = state.guide.as_mut().expect("the guide");
+        guide.envelope.reviewed = vec![true, false, false];
+        let overview = guide_overview(&state).expect("the overview");
+        assert_eq!(overview.read, "1 of 3 read");
+        assert!(overview.chapters[0].read);
+        assert_eq!(overview.next, (1, "Continue with chapter 2".to_string()));
+
+        state.guide.as_mut().expect("the guide").envelope.reviewed = vec![true, true, true];
+        let overview = guide_overview(&state).expect("the overview");
+        assert_eq!(overview.status, "Done: 3 chapters");
+        assert_eq!(overview.next, (0, "Read chapter 1 again".to_string()));
+    }
+
+    #[test]
+    fn a_guide_without_a_diagram_has_no_visual_and_a_worktree_without_a_guide_has_no_tab() {
+        let Some(review) = fixture("pr-47233") else {
+            return;
+        };
+        let github = review.github();
+        let mut state = review.panel_state(&github);
+        // A guide written before the skill wrote its diagram as data.
+        state.guide.as_mut().expect("the guide").envelope.guide.diagram = None;
+        let overview = guide_overview(&state).expect("the guide of PR 47233");
+        assert_eq!(overview.visual, None);
+        assert_eq!(overview.facts.len(), 3);
+        assert_eq!(guide_overview(&PanelState::default()), None);
+    }
+
+    #[test]
+    fn the_pr_title_loses_its_conventional_prefix() {
+        assert_eq!(plain_title("PR #47233: chore: Add MCP harness"), "Add MCP harness");
+        assert_eq!(plain_title("feat(core): Serve files"), "Serve files");
+        assert_eq!(plain_title("Fix the crash: in the panel"), "Fix the crash: in the panel");
     }
 }

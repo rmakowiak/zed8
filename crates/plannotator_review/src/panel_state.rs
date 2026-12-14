@@ -13,7 +13,7 @@ use crate::{
 };
 use util::ResultExt as _;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::PathBuf,
     time::{Duration, Instant},
 };
@@ -65,6 +65,9 @@ pub struct PanelState {
     pub agent_saved: Option<SavedAgentReview>,
     /// The sidebar row of each review that started or left a result.
     pub review_rows: BTreeMap<ReviewAction, thread_board::ReviewRow>,
+    /// The acceptance test cases that each file failed, by path, from the
+    /// acceptance test's findings in the review folder.
+    pub acceptance_findings: BTreeMap<String, BTreeSet<String>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -272,6 +275,15 @@ pub fn load_state(github: &dyn crate::github::GitHub, roots: Vec<PathBuf>, previ
             review_send::save_round(dir, round).log_err();
         }
     }
+    let acceptance_findings = review_dir
+        .as_deref()
+        .and_then(|dir| std::fs::read_to_string(dir.join("findings").join("acceptance-test.json")).ok())
+        .and_then(|json| {
+            crate::findings::failed_cases_by_file(&json)
+                .map_err(|error| log::warn!("plannotator: cannot read findings/acceptance-test.json: {error:#}"))
+                .ok()
+        })
+        .unwrap_or_default();
     let review_rows = ReviewAction::ALL
         .into_iter()
         .filter_map(|action| {
@@ -300,6 +312,7 @@ pub fn load_state(github: &dyn crate::github::GitHub, roots: Vec<PathBuf>, previ
         })
         .collect();
     PanelState {
+        acceptance_findings,
         review_rows,
         agent_saved,
         review_dir,

@@ -3753,6 +3753,7 @@ const REVIEW_CYCLE_CASES: &[&str] = &[
     "review_cycle_findings",
     "review_cycle_acceptance_test",
     "review_cycle_acceptance_screens",
+    "review_cycle_guide",
     "review_cycle_guide_chapter",
     "review_cycle_draft",
     "review_cycle_finding_tab",
@@ -4386,6 +4387,8 @@ fn run_review_cycle_workspace_cases(
     let tabs = [
         ("review_cycle_findings", ReviewView::Findings),
         ("review_cycle_acceptance_test", ReviewView::AcceptanceTest),
+        // Chapter 2 pointed at, as the GuidedReview board shows it.
+        ("review_cycle_guide", ReviewView::Guide(Some(2))),
         ("review_cycle_guide_chapter", ReviewView::GuideChapter(0)),
         ("review_cycle_draft", ReviewView::Draft),
         ("review_cycle_finding_tab", ReviewView::Item("agent:br-01")),
@@ -4405,6 +4408,12 @@ fn run_review_cycle_workspace_cases(
             workspace.close_panel::<ReviewPanel>(window, cx)
         })?;
         settle(cx);
+        if let ReviewView::Guide(chapter) = view {
+            window.update(cx, |workspace, _window, cx| {
+                plannotator_review::test_support::point_at_guide_chapter(workspace, chapter, cx)
+            })??;
+            settle(cx);
+        }
         counts.record(name, capture(name, cx));
         window.update(cx, |workspace, window, cx| {
             workspace.open_panel::<ReviewPanel>(window, cx)

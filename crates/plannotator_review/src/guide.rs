@@ -52,6 +52,45 @@ pub struct Guide {
     pub intent: String,
     #[serde(default)]
     pub sections: Vec<GuideSection>,
+    /// The visual of the whole PR, which `sdlc:guided-review` writes for Zed8.
+    #[serde(default)]
+    pub diagram: Option<Diagram>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Diagram {
+    #[serde(default)]
+    pub parts: Vec<DiagramPart>,
+    #[serde(default)]
+    pub links: Vec<DiagramLink>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct DiagramPart {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub detail: Option<String>,
+    /// `new`, `changed`, `existing` or `later`.
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub files: Vec<String>,
+    /// The chapter that explains the part, from 1.
+    #[serde(default)]
+    pub chapter: Option<usize>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagramLink {
+    pub from: String,
+    pub to: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    /// Routes of `to` that `from` depends on and that are not a public contract.
+    #[serde(default)]
+    pub internal_routes: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
