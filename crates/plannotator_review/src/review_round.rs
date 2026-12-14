@@ -66,31 +66,6 @@ pub enum RoundState {
     Unknown,
 }
 
-/// What Verify found for one item of the round before.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ItemResult {
-    Fixed,
-    Partly,
-    NotAddressed,
-    WillNotFix,
-    ResolvedWithoutChange,
-    NoAnswer,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Carried {
-    pub round: u32,
-    /// The GitHub review comment of the item, for a reply on its thread.
-    #[serde(default)]
-    pub comment_id: Option<u64>,
-    #[serde(default)]
-    pub result: Option<ItemResult>,
-    #[serde(default)]
-    pub evidence: String,
-}
-
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Item {
@@ -131,8 +106,6 @@ pub struct Item {
     /// The source no longer has it, after a rerun.
     #[serde(default)]
     pub orphaned: bool,
-    #[serde(default)]
-    pub carried: Option<Carried>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
@@ -163,38 +136,9 @@ pub struct SentInfo {
     /// GitHub review comment of each inline item, by item key.
     #[serde(default)]
     pub comment_ids: BTreeMap<String, u64>,
-    /// Carried items whose reply is posted.
-    #[serde(default)]
-    pub replied: BTreeSet<String>,
     /// The terminal title of the fix thread.
     #[serde(default)]
     pub thread: String,
-}
-
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum VerifyRun {
-    #[default]
-    NotStarted,
-    Running,
-    Done,
-    Failed,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct VerifyRecord {
-    pub run: VerifyRun,
-    /// The PR head that Verify checked.
-    #[serde(default)]
-    pub head: String,
-    #[serde(default)]
-    pub started_at: String,
-    /// The process of the Verify thread, to tell Running from Interrupted.
-    #[serde(default)]
-    pub thread: String,
-    #[serde(default)]
-    pub error: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
@@ -219,8 +163,6 @@ pub struct Round {
     pub error: String,
     #[serde(default)]
     pub sent: SentInfo,
-    #[serde(default)]
-    pub verify: Option<VerifyRecord>,
 }
 
 /// The hidden line in every review body and acceptance test comment of a round,
@@ -244,12 +186,6 @@ impl Round {
 
     pub fn is_open(&self) -> bool {
         matches!(self.state, RoundState::Draft | RoundState::Failed)
-    }
-
-    /// A draft that holds nothing of yours, so the round of Verify can take
-    /// its place.
-    pub fn is_empty_draft(&self) -> bool {
-        self.state == RoundState::Draft && self.items.is_empty() && self.summary.trim().is_empty()
     }
 
     /// Ticks an item. An item already in the draft keeps your edits.
@@ -353,7 +289,6 @@ pub fn sync_manual(round: &mut Round, cases: &[ManualCase]) {
     let wanted: Vec<&ManualCase> = cases.iter().filter(|case| case.include && !case.posted).collect();
     round.items.retain(|item| {
         item.source != Source::Manual
-            || item.carried.is_some()
             || wanted.iter().any(|case| item.key == format!("manual:{}", case.id))
     });
     for case in wanted {
@@ -532,19 +467,10 @@ pub struct ManualComment {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Reply {
-    pub key: String,
-    pub comment_id: u64,
-    pub body: String,
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct Plan {
     /// Posted first, because the review body cannot carry uploads (O1).
     pub manual: Option<ManualComment>,
     pub review: ReviewRequest,
-    /// Replies on the threads of carried items, after the review.
-    pub replies: Vec<Reply>,
     /// Item keys keyed by the index of their inline comment.
     pub inline_keys: Vec<String>,
     /// Items that could not sit on a diff line and went into the body.
@@ -564,7 +490,6 @@ pub fn plan(round: &Round, context: &PlanContext) -> Plan {
     let manual_alone = manual.iter().any(|item| !item.attachments.is_empty());
     let mut comments = Vec::new();
     let mut inline_keys = Vec::new();
-    let mut replies = Vec::new();
     let mut moved_to_body = Vec::new();
     let mut body_parts: Vec<String> = Vec::new();
     if !round.summary.trim().is_empty() {
@@ -575,10 +500,6 @@ pub fn plan(round: &Round, context: &PlanContext) -> Plan {
             if !manual_alone {
                 body_parts.push(item.body.trim().to_string());
             }
-            continue;
-        }
-        if let Some(comment_id) = item.carried.as_ref().and_then(|carried| carried.comment_id) {
-            replies.push(Reply { key: item.key.clone(), comment_id, body: item.body.clone() });
             continue;
         }
         match (item.path.as_deref(), item.line) {
@@ -637,7 +558,6 @@ pub fn plan(round: &Round, context: &PlanContext) -> Plan {
             event: (!context.pending).then(|| round.decision.github_event()),
             comments,
         },
-        replies,
         inline_keys,
         moved_to_body,
     }
@@ -699,83 +619,15 @@ pub fn find_review<'a>(round: &Round, reviews: &'a [GitHubReview]) -> Option<&'a
     reviews.iter().rev().find(|review| review.body.contains(&marker))
 }
 
-/// What the PR looks like now, for the Verify card.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct PrNow {
-    pub open: bool,
-    pub head: String,
-    /// The author asked you to review again: you are in `reviewRequests`.
-    pub asked_again: bool,
-    /// Commits on the PR since the round's commit.
-    pub commits_since: u32,
-    /// The fix thread wrote its answers file (own PR).
-    pub answers: bool,
-    /// The fix thread is still running (own PR).
-    pub fix_thread_running: bool,
-    /// The Verify thread is still running.
-    pub verify_thread_running: bool,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum VerifyState {
-    None,
-    Waiting,
-    Ready,
-    /// The fix thread stopped without an answers file.
-    NoAnswers,
-    Start,
-    Running,
-    Done,
-    Stale,
-    Interrupted,
-    Failed(String),
-    Off,
-}
-
-/// The Verify card for the newest round that left Zed8.
-pub fn verify_state(round: &Round, destination: Destination, pr: &PrNow) -> VerifyState {
-    if round.state != RoundState::Sent || round.sent.decision == Some(Decision::Approve) {
-        return VerifyState::None;
-    }
-    if !pr.open {
-        return VerifyState::Off;
-    }
-    if let Some(verify) = &round.verify {
-        match verify.run {
-            VerifyRun::Running if pr.verify_thread_running => return VerifyState::Running,
-            VerifyRun::Running => return VerifyState::Interrupted,
-            VerifyRun::Done if pr.head != verify.head => return VerifyState::Stale,
-            VerifyRun::Done => return VerifyState::Done,
-            VerifyRun::Failed => return VerifyState::Failed(verify.error.clone()),
-            VerifyRun::NotStarted => {}
-        }
-    }
-    match destination {
-        Destination::GitHub if pr.asked_again => VerifyState::Start,
-        Destination::GitHub if pr.commits_since > 0 => VerifyState::Ready,
-        Destination::GitHub => VerifyState::Waiting,
-        Destination::Agent if pr.answers => VerifyState::Start,
-        Destination::Agent if pr.fix_thread_running || round.sent.thread.is_empty() => VerifyState::Waiting,
-        Destination::Agent => VerifyState::NoAnswers,
-    }
-}
-
 /// The chip of a review row in Up next (`zed8/UP_NEXT_REVIEWS.md`). The
 /// first match wins. `agent` is the progress of the agent review, and
 /// `findings` the number of findings that gate 2 holds.
 pub fn up_next_chip(
     rounds: &[Round],
-    pr: &PrNow,
     agent: Option<&crate::actions::ActionProgress>,
     findings: Option<usize>,
 ) -> Option<String> {
-    let latest = rounds.last();
-    if let Some(round) = latest {
-        match verify_state(round, Destination::GitHub, pr) {
-            VerifyState::Ready | VerifyState::Start => return Some("Verify ready".into()),
-            VerifyState::Done => return Some("Verify done".into()),
-            _ => {}
-        }
+    if let Some(round) = rounds.last() {
         if round.state == RoundState::Pending {
             return Some("Pending on GitHub".into());
         }
@@ -793,70 +645,6 @@ pub fn up_next_chip(
         });
     }
     Some("Agent review · running".into())
-}
-
-/// What the Verify thread writes to `round-<n>.verify.json`.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct VerifyResults {
-    #[serde(default)]
-    pub head: String,
-    #[serde(default)]
-    pub items: Vec<VerifyItem>,
-    /// Changed files that no item covers.
-    #[serde(default)]
-    pub uncovered: Vec<String>,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct VerifyItem {
-    pub key: String,
-    pub result: ItemResult,
-    #[serde(default)]
-    pub evidence: String,
-}
-
-impl VerifyResults {
-    pub fn count(&self, result: ItemResult) -> usize {
-        self.items.iter().filter(|item| item.result == result).count()
-    }
-}
-
-/// The next round after Verify: every item that is not fixed, carried with
-/// its result. Partly fixed, not addressed and unanswered items are ticked.
-/// Items with a reason or resolved by the author wait for you, not ticked.
-pub fn next_round(sent: &Round, results: &VerifyResults) -> Round {
-    let mut next = Round::new(sent.pr, sent.number + 1, results.head.clone());
-    next.destination = sent.destination;
-    for item in sent.included() {
-        let Some(found) = results.items.iter().find(|found| found.key == item.key) else {
-            continue;
-        };
-        let include = match found.result {
-            ItemResult::Fixed => continue,
-            ItemResult::Partly | ItemResult::NotAddressed | ItemResult::NoAnswer => true,
-            ItemResult::WillNotFix | ItemResult::ResolvedWithoutChange => false,
-        };
-        let comment_id = sent
-            .sent
-            .comment_ids
-            .get(&item.key)
-            .copied()
-            .or_else(|| item.carried.as_ref().and_then(|carried| carried.comment_id));
-        next.items.push(Item {
-            include,
-            carried: Some(Carried {
-                round: sent.number,
-                comment_id,
-                result: Some(found.result),
-                evidence: found.evidence.clone(),
-            }),
-            ..item.clone()
-        });
-    }
-    next.decision = if next.included().next().is_some() { Decision::RequestChanges } else { Decision::Approve };
-    next
 }
 
 /// The round file of round `number`, in the review folder of the PR.
@@ -877,33 +665,42 @@ mod tests {
         }
     }
 
-    fn pr_now(head: &str) -> PrNow {
-        PrNow { open: true, head: head.into(), ..Default::default() }
-    }
-
     #[test]
     fn up_next_chip_follows_the_spec_order() {
-        assert_eq!(up_next_chip(&[], &pr_now("a"), None, None), None);
-        assert_eq!(up_next_chip(&[], &pr_now("a"), Some(&progress(0, false)), None).as_deref(), Some("Agent review · running"));
-        assert_eq!(up_next_chip(&[], &pr_now("a"), Some(&progress(2, false)), Some(14)).as_deref(), Some("Agent review · 14 findings"));
-        assert_eq!(up_next_chip(&[], &pr_now("a"), Some(&progress(3, true)), Some(14)), None);
+        assert_eq!(up_next_chip(&[], None, None), None);
+        assert_eq!(up_next_chip(&[], Some(&progress(0, false)), None).as_deref(), Some("Agent review · running"));
+        assert_eq!(up_next_chip(&[], Some(&progress(2, false)), Some(14)).as_deref(), Some("Agent review · 14 findings"));
+        assert_eq!(up_next_chip(&[], Some(&progress(3, true)), Some(14)), None);
 
         let mut draft = Round::new(1, 1, "a");
         draft.add(agent("1", "a.ts", 1));
         draft.add(agent("2", "a.ts", 2));
-        assert_eq!(up_next_chip(&[draft.clone()], &pr_now("a"), Some(&progress(2, false)), Some(14)).as_deref(), Some("Draft · 2 items"));
+        assert_eq!(up_next_chip(&[draft.clone()], Some(&progress(2, false)), Some(14)).as_deref(), Some("Draft · 2 items"));
 
         let mut pending = draft.clone();
         pending.state = RoundState::Pending;
-        assert_eq!(up_next_chip(&[pending], &pr_now("a"), None, None).as_deref(), Some("Pending on GitHub"));
+        assert_eq!(up_next_chip(&[pending], None, None).as_deref(), Some("Pending on GitHub"));
 
         let mut sent = draft;
         sent.state = RoundState::Sent;
-        assert_eq!(up_next_chip(&[sent.clone()], &pr_now("a"), None, None), None);
-        let pushed = PrNow { commits_since: 3, ..pr_now("b") };
-        assert_eq!(up_next_chip(&[sent.clone()], &pushed, None, None).as_deref(), Some("Verify ready"));
-        sent.verify = Some(VerifyRecord { run: VerifyRun::Done, head: "b".into(), ..Default::default() });
-        assert_eq!(up_next_chip(&[sent], &pushed, None, None).as_deref(), Some("Verify done"));
+        assert_eq!(up_next_chip(&[sent], None, None), None);
+    }
+
+    #[test]
+    fn a_sent_round_never_shows_a_verify_chip() {
+        let mut sent = Round::new(1, 1, "a");
+        sent.add(agent("1", "a.ts", 1));
+        sent.state = RoundState::Sent;
+        sent.sent.decision = Some(Decision::RequestChanges);
+        let round_file = serde_json::json!({
+            "pr": 1, "number": 1, "sha": "a", "state": "sent",
+            "items": [{ "key": "agent:1", "source": "agent", "body": "Finding 1" }],
+            "verify": { "run": "done", "head": "b" },
+        });
+        let from_file: Round = serde_json::from_value(round_file).expect("a round file with a verify run");
+        for rounds in [vec![sent], vec![from_file]] {
+            assert_eq!(up_next_chip(&rounds, None, None), None);
+        }
     }
 
     fn agent(id: &str, path: &str, line: u32) -> Item {
@@ -936,10 +733,6 @@ mod tests {
         round.add(agent("f1", "a.ts", 3));
         round.state = RoundState::Sent;
         round
-    }
-
-    fn pr(head: &str) -> PrNow {
-        PrNow { open: true, head: head.into(), ..Default::default() }
     }
 
     // Collect
@@ -1132,10 +925,6 @@ mod tests {
         let keys: Vec<&str> = stale.items.iter().map(|item| item.key.as_str()).collect();
         assert_eq!(keys, ["manual:MT6"]);
 
-        sync_manual(&mut stale, &[]);
-        assert!(stale.is_empty_draft());
-        stale.summary = "Mine".into();
-        assert!(!stale.is_empty_draft());
     }
 
     #[test]
@@ -1298,65 +1087,6 @@ new file mode 100644\n\
         assert_eq!(plan.review.event, None);
     }
 
-    #[test]
-    fn a_carried_item_with_a_thread_becomes_a_reply() {
-        let commentable = commentable_lines(PATCH);
-        let mut round = Round::new(1, 2, "def");
-        let mut item = agent("f1", "a.ts", 2);
-        item.carried = Some(Carried { round: 1, comment_id: Some(77), ..Default::default() });
-        round.add(item);
-        let plan = plan(&round, &plan_context(&commentable));
-        assert!(plan.review.comments.is_empty());
-        assert_eq!(plan.replies, [Reply { key: "agent:f1".into(), comment_id: 77, body: "Finding f1".into() }]);
-    }
-
-    // Next round
-
-    #[test]
-    fn the_next_round_carries_what_is_not_fixed() {
-        let mut sent = sent_round();
-        sent.add(agent("f2", "a.ts", 9));
-        sent.add(agent("f3", "b.ts", 1));
-        sent.add(agent("f4", "b.ts", 2));
-        sent.sent.comment_ids.insert("agent:f2".into(), 77);
-        let result = |key: &str, result| VerifyItem { key: key.into(), result, evidence: format!("about {key}") };
-        let results = VerifyResults {
-            head: "new".into(),
-            items: vec![
-                result("agent:f1", ItemResult::Fixed),
-                result("agent:f2", ItemResult::Partly),
-                result("agent:f3", ItemResult::WillNotFix),
-                result("agent:f4", ItemResult::NotAddressed),
-            ],
-            uncovered: Vec::new(),
-        };
-        let next = next_round(&sent, &results);
-        assert_eq!(next.number, 2);
-        assert_eq!(next.sha, "new");
-        assert_eq!(next.state, RoundState::Draft);
-        let keys: Vec<(&str, bool)> = next.items.iter().map(|item| (item.key.as_str(), item.include)).collect();
-        assert_eq!(keys, [("agent:f2", true), ("agent:f3", false), ("agent:f4", true)]);
-        let carried = next.items[0].carried.clone().expect("carried");
-        assert_eq!(carried.round, 1);
-        assert_eq!(carried.comment_id, Some(77));
-        assert_eq!(carried.result, Some(ItemResult::Partly));
-        assert_eq!(carried.evidence, "about agent:f2");
-        assert_eq!(next.decision, Decision::RequestChanges);
-    }
-
-    #[test]
-    fn nothing_open_after_verify_makes_approve_the_default() {
-        let sent = sent_round();
-        let results = VerifyResults {
-            head: "new".into(),
-            items: vec![VerifyItem { key: "agent:f1".into(), result: ItemResult::Fixed, evidence: String::new() }],
-            uncovered: Vec::new(),
-        };
-        let next = next_round(&sent, &results);
-        assert!(next.items.is_empty());
-        assert_eq!(next.decision, Decision::Approve);
-    }
-
     // Round state
 
     #[test]
@@ -1403,38 +1133,6 @@ new file mode 100644\n\
         assert_eq!(find_review(&Round::new(43539, 3, "x"), &reviews), None);
     }
 
-    // Verify
-
-    #[test]
-    fn only_a_sent_round_shows_verify() {
-        for state in [RoundState::Draft, RoundState::Pending, RoundState::Sending, RoundState::Failed, RoundState::Partial, RoundState::Unknown] {
-            let mut round = sent_round();
-            round.state = state;
-            let now = PrNow { asked_again: true, commits_since: 3, ..pr("new") };
-            assert_eq!(verify_state(&round, Destination::GitHub, &now), VerifyState::None, "{state:?}");
-        }
-    }
-
-    #[test]
-    fn a_plain_approve_never_shows_verify() {
-        let mut round = sent_round();
-        round.sent.decision = Some(Decision::Approve);
-        let now = PrNow { asked_again: true, commits_since: 3, ..pr("new") };
-        assert_eq!(verify_state(&round, Destination::GitHub, &now), VerifyState::None);
-    }
-
-    #[test]
-    fn commits_alone_make_verify_ready_and_asking_again_starts_it() {
-        let round = sent_round();
-        assert_eq!(verify_state(&round, Destination::GitHub, &pr("a3ede3e")), VerifyState::Waiting);
-        let pushed = PrNow { commits_since: 3, ..pr("new") };
-        assert_eq!(verify_state(&round, Destination::GitHub, &pushed), VerifyState::Ready);
-        let asked = PrNow { asked_again: true, ..pushed };
-        assert_eq!(verify_state(&round, Destination::GitHub, &asked), VerifyState::Start);
-        let asked_without_commits = PrNow { asked_again: true, ..pr("a3ede3e") };
-        assert_eq!(verify_state(&round, Destination::GitHub, &asked_without_commits), VerifyState::Start);
-    }
-
     #[test]
     fn only_a_sent_round_with_manual_cases_says_when_they_left() {
         let mut round = Round::new(43539, 1, "a3ede3e");
@@ -1449,46 +1147,5 @@ new file mode 100644\n\
         let mut without_cases = sent_round();
         without_cases.sent.at = "2026-11-20T09:00:00Z".into();
         assert_eq!(manual_cases_sent_at(&[round, without_cases]), Some(sent_at));
-    }
-
-    #[test]
-    fn your_own_pr_starts_verify_on_the_answers_file() {
-        let mut round = sent_round();
-        round.sent.thread = "Fix: round 1".into();
-        let running = PrNow { fix_thread_running: true, ..pr("a3ede3e") };
-        assert_eq!(verify_state(&round, Destination::Agent, &running), VerifyState::Waiting);
-        let answered = PrNow { answers: true, ..pr("a3ede3e") };
-        assert_eq!(verify_state(&round, Destination::Agent, &answered), VerifyState::Start);
-        let stopped = pr("a3ede3e");
-        assert_eq!(verify_state(&round, Destination::Agent, &stopped), VerifyState::NoAnswers);
-    }
-
-    #[test]
-    fn a_running_verify_is_not_started_again_and_a_dead_one_is_interrupted() {
-        let mut round = sent_round();
-        round.verify = Some(VerifyRecord { run: VerifyRun::Running, head: "new".into(), ..Default::default() });
-        let asked = PrNow { asked_again: true, commits_since: 3, verify_thread_running: true, ..pr("new") };
-        assert_eq!(verify_state(&round, Destination::GitHub, &asked), VerifyState::Running);
-        let dead = PrNow { verify_thread_running: false, ..asked };
-        assert_eq!(verify_state(&round, Destination::GitHub, &dead), VerifyState::Interrupted);
-    }
-
-    #[test]
-    fn new_commits_after_verify_make_it_stale() {
-        let mut round = sent_round();
-        round.verify = Some(VerifyRecord { run: VerifyRun::Done, head: "new".into(), ..Default::default() });
-        let same = PrNow { commits_since: 3, ..pr("new") };
-        assert_eq!(verify_state(&round, Destination::GitHub, &same), VerifyState::Done);
-        let more = PrNow { commits_since: 5, ..pr("newer") };
-        assert_eq!(verify_state(&round, Destination::GitHub, &more), VerifyState::Stale);
-    }
-
-    #[test]
-    fn a_failed_verify_shows_its_error_and_a_closed_pr_turns_verify_off() {
-        let mut round = sent_round();
-        round.verify = Some(VerifyRecord { run: VerifyRun::Failed, error: "limit".into(), ..Default::default() });
-        assert_eq!(verify_state(&round, Destination::GitHub, &pr("x")), VerifyState::Failed("limit".into()));
-        let closed = PrNow { open: false, asked_again: true, ..pr("x") };
-        assert_eq!(verify_state(&round, Destination::GitHub, &closed), VerifyState::Off);
     }
 }

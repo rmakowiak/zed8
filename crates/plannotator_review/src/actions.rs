@@ -18,8 +18,6 @@ pub enum ReviewAction {
     AgentReview,
     ManualTest,
     GuidedReview,
-    /// Checks the fixes against the round before. Not a card of its own.
-    Verify,
     /// Fixes your own PR from a round of the review draft. Not a card.
     Fix,
 }
@@ -28,15 +26,13 @@ impl ReviewAction {
     /// The cards of the Review panel.
     pub const ALL: [ReviewAction; 3] = [Self::AgentReview, Self::ManualTest, Self::GuidedReview];
     /// Every action whose thread and progress Zed follows.
-    pub const TRACKED: [ReviewAction; 5] =
-        [Self::AgentReview, Self::ManualTest, Self::GuidedReview, Self::Verify, Self::Fix];
+    pub const TRACKED: [ReviewAction; 4] = [Self::AgentReview, Self::ManualTest, Self::GuidedReview, Self::Fix];
 
     pub fn key(self) -> &'static str {
         match self {
             Self::AgentReview => "agent-review",
             Self::ManualTest => "acceptance-test",
             Self::GuidedReview => "guided-review",
-            Self::Verify => "verify",
             Self::Fix => "fix",
         }
     }
@@ -47,7 +43,6 @@ impl ReviewAction {
             Self::AgentReview => "Agent review",
             Self::ManualTest => "Acceptance test",
             Self::GuidedReview => "Guided review",
-            Self::Verify => "Verify",
             Self::Fix => "Fix",
         }
     }
@@ -57,7 +52,6 @@ impl ReviewAction {
             Self::AgentReview => "Claude reviews the PR: plan, lenses, findings. You approve each gate.",
             Self::ManualTest => "Claude writes a test charter, starts n8n and runs it in Chrome.",
             Self::GuidedReview => "Claude explains the change in chapters. You review the code.",
-            Self::Verify => "Claude checks each item of the round before against the new commits.",
             Self::Fix => "Claude fixes the items of the review draft in this worktree.",
         }
     }
@@ -68,7 +62,6 @@ impl ReviewAction {
             Self::AgentReview => &["Plan", "Lenses", "Findings", "Post"],
             Self::ManualTest => &["Charter", "Instance", "Run", "Results"],
             Self::GuidedReview => &["Guide", "Chapters", "Feedback"],
-            Self::Verify => &["Read", "Check", "Rerun", "Result"],
             Self::Fix => &["Read", "Fix", "Push", "Answers"],
         }
     }
@@ -85,7 +78,6 @@ impl ReviewAction {
             Self::AgentReview => "/sdlc:agent-review",
             Self::ManualTest => "/sdlc:acceptance-test",
             Self::GuidedReview => "/sdlc:guided-review",
-            Self::Verify => "/sdlc:review-verify",
             Self::Fix => "/sdlc:review-fix",
         };
         format!("{skill} --state {}", state_file.display())

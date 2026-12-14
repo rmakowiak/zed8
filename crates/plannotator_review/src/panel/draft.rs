@@ -1,5 +1,5 @@
 //! The review draft in the Review panel: the composer pinned at the bottom,
-//! the Verify card, the round line and the tool buttons of the header. See
+//! the round line and the tool buttons of the header. See
 //! `zed8/REVIEW_FLOW.md`.
 
 use super::*;
@@ -7,8 +7,7 @@ use crate::{
     chapter_view::DraftChange,
     draft_view::DraftView,
     review_round::{
-        self, Block, Decision, Destination, GuardContext, ItemResult, PrNow, Round, RoundState, Source,
-        VerifyRecord, VerifyResults, VerifyRun, VerifyState,
+        self, Block, Decision, Destination, GuardContext, Round, RoundState, Source,
     },
     review_send,
 };
@@ -40,8 +39,6 @@ pub(crate) struct DraftUi {
     pub decision_menu: PopoverMenuHandle<ContextMenu>,
     /// Draft events of every chapter and findings tab, by tab.
     pub tab_subscriptions: HashMap<EntityId, Subscription>,
-    /// Verify started by itself for this round, so it does not start twice.
-    pub auto_verified: HashSet<u32>,
 }
 
 fn local_time(rfc3339: &str) -> String {
@@ -364,7 +361,7 @@ impl ReviewPanel {
         }));
     }
 
-    /// Starts Verify or Fix in its own thread, with the round file.
+    /// Starts Fix in its own thread, with the round file.
     pub(crate) fn start_round_action(
         &mut self,
         action: ReviewAction,
@@ -388,131 +385,6 @@ impl ReviewPanel {
         let prompt = format!("{} {}", action.command(&progress_file), round_path.display());
         let command = format!("claude {}", shell_quote(&prompt));
         self.start_thread_with_focus(action, command, focus, window, cx)
-    }
-
-    fn thread_running(&self, action: ReviewAction, cx: &App) -> bool {
-        let terminals = self.claude_terminals(cx);
-        let terminal = self.action_terminal(action, &terminals);
-        matches!(
-            self.action_status(action, terminal.as_ref()),
-            ActionStatus::Working | ActionStatus::Idle | ActionStatus::Waiting
-        )
-    }
-
-    fn verify_results(&self, round: &Round) -> Option<VerifyResults> {
-        let dir = self.state.review_dir.as_ref()?;
-        let path = dir.join("rounds").join(format!("round-{}.verify.json", round.number));
-        serde_json::from_slice(&std::fs::read(path).ok()?).ok()
-    }
-
-    fn pr_now(&self, round: &Round, cx: &App) -> PrNow {
-        let Some(pr) = self.state.pr.as_ref() else {
-            return PrNow::default();
-        };
-        // Right after a send, the PR info may still list your old review request.
-        let fetched_after_send = match (
-            self.state.pr_fetched_at,
-            chrono::DateTime::parse_from_rfc3339(&round.sent.at),
-        ) {
-            (Some(fetched), Ok(sent)) => fetched > sent.with_timezone(&chrono::Utc) + chrono::Duration::seconds(5),
-            _ => false,
-        };
-        let commits_since = self
-            .state
-            .since_sent
-            .as_ref()
-            .filter(|(sha, _, _)| *sha == round.sha)
-            .map_or(0, |(_, count, _)| *count);
-        PrNow {
-            open: pr.is_open(),
-            head: pr.head_ref_oid.clone(),
-            asked_again: fetched_after_send && pr.asks(&self.state.me),
-            commits_since,
-            answers: self.state.answers,
-            fix_thread_running: self.thread_running(ReviewAction::Fix, cx),
-            verify_thread_running: self.thread_running(ReviewAction::Verify, cx),
-        }
-    }
-
-    fn verify_card_state(&self, cx: &App) -> Option<(Round, VerifyState)> {
-        let round = self.last_sent()?.clone();
-        // A newer round that left Zed8 replaces the one before.
-        if self.state.rounds.last().is_some_and(|last| last.number > round.number && last.state != RoundState::Draft) {
-            return None;
-        }
-        let destination = self.destination_of(Some(&round));
-        let state = review_round::verify_state(&round, destination, &self.pr_now(&round, cx));
-        (state != VerifyState::None).then_some((round, state))
-    }
-
-    /// Starts Verify for the newest sent round.
-    pub(crate) fn start_verify(&mut self, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(mut round), Some(dir), Some(pr)) =
-            (self.last_sent().cloned(), self.state.review_dir.clone(), self.state.pr.clone())
-        else {
-            return;
-        };
-        let path = review_round::round_path(&dir, round.number);
-        if !self.start_round_action(ReviewAction::Verify, &path, focus, window, cx) {
-            return;
-        }
-        round.verify = Some(VerifyRecord {
-            run: VerifyRun::Running,
-            head: pr.head_ref_oid,
-            started_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-            thread: ReviewAction::Verify.title().to_string(),
-            error: String::new(),
-        });
-        review_send::save_round(&dir, &round).log_err();
-        self.replace_round(round, cx);
-    }
-
-    /// Runs on each poll: starts Verify on a clear signal, and turns a
-    /// finished Verify into the next round.
-    pub(crate) fn follow_verify(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((round, state)) = self.verify_card_state(cx) else {
-            return;
-        };
-        let done = self.state.progress.get(&ReviewAction::Verify).is_some_and(|progress| progress.done);
-        if matches!(round.verify.as_ref().map(|verify| verify.run), Some(VerifyRun::Running))
-            && done
-            && let Some(results) = self.verify_results(&round)
-        {
-            self.finish_verify(round, results, cx);
-            return;
-        }
-        if state == VerifyState::Start && self.draft.auto_verified.insert(round.number) {
-            self.start_verify(false, window, cx);
-        }
-    }
-
-    fn finish_verify(&mut self, mut round: Round, results: VerifyResults, cx: &mut Context<Self>) {
-        let Some(dir) = self.state.review_dir.clone() else {
-            return;
-        };
-        if let Some(verify) = round.verify.as_mut() {
-            verify.run = VerifyRun::Done;
-            if !results.head.is_empty() {
-                verify.head = results.head.clone();
-            }
-        }
-        review_send::save_round(&dir, &round).log_err();
-        let next = review_round::next_round(&round, &results);
-        let has_next =
-            self.state.rounds.iter().any(|existing| existing.number == next.number && !existing.is_empty_draft());
-        self.replace_round(round, cx);
-        if !has_next {
-            review_send::save_round(&dir, &next).log_err();
-            let open = next.included().count();
-            self.replace_round(next, cx);
-            self.toast(
-                match open {
-                    0 => "Verify is done. Nothing is open: Approve is ready in the draft.".to_string(),
-                    open => format!("Verify is done. {open} open items are in the next round's draft."),
-                },
-                cx,
-            );
-        }
     }
 
     /// A round left in Sending by an earlier run of Zed becomes Unknown, so
@@ -634,169 +506,6 @@ impl ReviewPanel {
             .into_any_element()
     }
 
-    pub(crate) fn render_verify_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (round, state) = self.verify_card_state(cx)?;
-        let colors = cx.theme().colors().clone();
-        let warning = cx.theme().status().warning;
-        let terminals = self.claude_terminals(cx);
-        let progress = self.state.progress.get(&ReviewAction::Verify);
-        let results = self.verify_results(&round);
-        let commits = self.state.since_sent.as_ref().map_or(0, |(_, count, _)| *count);
-        let (summary, color, button): (String, Color, Option<(&str, bool)>) = match &state {
-            VerifyState::Waiting => (
-                format!("Waiting for fixes · round {} at {}", round.number, short(&round.sha)),
-                Color::Muted,
-                Some(("Verify now", false)),
-            ),
-            VerifyState::Ready => (
-                match commits {
-                    1 => "1 new commit · nobody asked you again yet".to_string(),
-                    count => format!("{count} new commits · nobody asked you again yet"),
-                },
-                Color::Accent,
-                Some(("Verify now", true)),
-            ),
-            VerifyState::NoAnswers => (
-                "The fix thread ended without answers".to_string(),
-                Color::Warning,
-                Some(("Verify anyway", true)),
-            ),
-            VerifyState::Start => ("Starting".to_string(), Color::Accent, None),
-            VerifyState::Running => (
-                progress.and_then(|progress| progress.summary.clone()).unwrap_or_else(|| "Claude checks each item".to_string()),
-                Color::Accent,
-                None,
-            ),
-            VerifyState::Done => (
-                results
-                    .as_ref()
-                    .map(|results| format!("Done at {} · open items are in the next draft", short(&results.head)))
-                    .unwrap_or_else(|| "Done".to_string()),
-                Color::Success,
-                None,
-            ),
-            VerifyState::Stale => (
-                "New commits since Verify. The results below are older.".to_string(),
-                Color::Warning,
-                Some(("Run again", true)),
-            ),
-            VerifyState::Interrupted => (
-                "Verify stopped before it finished".to_string(),
-                Color::Warning,
-                Some(("Retry", true)),
-            ),
-            VerifyState::Failed(error) => (format!("Verify failed: {error}"), Color::Error, Some(("Retry", true))),
-            VerifyState::Off => ("The PR is merged or closed. Nothing to verify.".to_string(), Color::Muted, None),
-            VerifyState::None => return None,
-        };
-        let running = matches!(state, VerifyState::Running | VerifyState::Start);
-        let header = h_flex()
-            .w_full()
-            .gap_2()
-            .flex_wrap()
-            .justify_end()
-            .child(
-                div()
-                    .size_7()
-                    .flex_none()
-                    .rounded_md()
-                    .bg(colors.element_background)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(Icon::new(IconName::Check).size(IconSize::Small).color(color)),
-            )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w(px(96.))
-                    .child(Label::new(format!("Verify round {}", round.number)).weight(FontWeight::SEMIBOLD).truncate())
-                    .child(Label::new(summary).size(LabelSize::Small).color(Color::Muted).truncate()),
-            )
-            .when(running, |row| row.child(SpinnerLabel::new().size(LabelSize::Small).color(Color::Accent)))
-            .when_some(button, |row, (label, filled)| {
-                row.child(
-                    Button::new("verify-start", label)
-                        .style(if filled { ButtonStyle::Filled } else { ButtonStyle::Outlined })
-                        .label_size(LabelSize::Small)
-                        .tooltip(Tooltip::text(
-                            "Claude reads the round, the new commits and the replies, and checks each item. It only reads.",
-                        ))
-                        .on_click(cx.listener(|this, _, window, cx| this.start_verify(true, window, cx))),
-                )
-            })
-            .when(matches!(state, VerifyState::Done | VerifyState::Stale), |row| {
-                row.child(
-                    Button::new("verify-results", "Results")
-                        .style(ButtonStyle::Outlined)
-                        .label_size(LabelSize::Small)
-                        .on_click(cx.listener(|this, _, window, cx| this.open_draft_tab(window, cx))),
-                )
-            });
-        let steps = (running || matches!(state, VerifyState::Done)).then(|| {
-            let steps: Vec<String> = match progress.filter(|progress| !progress.steps.is_empty()) {
-                Some(progress) => progress.steps.clone(),
-                None => ReviewAction::Verify.default_steps().iter().map(|step| step.to_string()).collect(),
-            };
-            let current = progress.and_then(|progress| progress.step);
-            let done = matches!(state, VerifyState::Done);
-            h_flex().w_full().gap_1().children(steps.into_iter().enumerate().map(move |(ix, step)| {
-                let finished = done || current.is_some_and(|current| ix < current);
-                let bar = if finished {
-                    colors.version_control_added
-                } else if current == Some(ix) {
-                    colors.text_accent
-                } else {
-                    colors.border
-                };
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_0p5()
-                    .child(div().h(px(3.)).w_full().rounded_sm().bg(bar))
-                    .child(Label::new(step).size(LabelSize::Small).color(Color::Muted).truncate())
-            }))
-        });
-        let chips = results.filter(|_| matches!(state, VerifyState::Done | VerifyState::Stale)).map(|results| {
-            let mut parts = vec![
-                format!("{} fixed", results.count(ItemResult::Fixed)),
-                format!("{} partly", results.count(ItemResult::Partly)),
-                format!("{} open", results.count(ItemResult::NotAddressed) + results.count(ItemResult::NoAnswer)),
-                format!(
-                    "{} with a reason",
-                    results.count(ItemResult::WillNotFix) + results.count(ItemResult::ResolvedWithoutChange)
-                ),
-            ];
-            if !results.uncovered.is_empty() {
-                parts.push(format!("{} files no item covers", results.uncovered.len()));
-            }
-            Label::new(parts.join(" · ")).size(LabelSize::Small)
-        });
-        let thread = self
-            .action_terminal(ReviewAction::Verify, &terminals)
-            .filter(|_| running)
-            .map(|terminal| Self::render_thread_label("thread-verify", Some(&terminal), cx));
-        Some(
-            v_flex()
-                .w_full()
-                .p_2()
-                .gap_1p5()
-                .rounded_md()
-                .border_1()
-                .border_color(if matches!(state, VerifyState::Ready | VerifyState::NoAnswers | VerifyState::Stale) {
-                    warning.opacity(0.6)
-                } else {
-                    colors.border
-                })
-                .bg(colors.editor_background)
-                .child(header)
-                .children(steps)
-                .children(chips)
-                .children(thread)
-                .into_any_element(),
-        )
-    }
-
     pub(crate) fn open_draft_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(pr), Some(workspace)) = (self.state.pr.clone(), self.workspace.upgrade()) else {
             return;
@@ -871,10 +580,6 @@ impl ReviewPanel {
         }
         if count(Source::You) > 0 {
             chips.push(format!("{} yours", count(Source::You)));
-        }
-        let carried = items.iter().filter(|item| item.carried.is_some()).count();
-        if carried > 0 {
-            chips.push(format!("{carried} carried over"));
         }
         let state = round.as_ref().map_or(RoundState::Draft, |round| round.state);
         let sending = self.draft.sending.is_some() || state == RoundState::Sending;
