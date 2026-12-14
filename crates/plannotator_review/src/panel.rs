@@ -42,6 +42,7 @@ actions!(
     ]
 );
 
+mod case_tab;
 mod draft;
 mod draft_sections;
 mod header;

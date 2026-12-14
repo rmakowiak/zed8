@@ -106,6 +106,263 @@ pub struct Item {
     /// The source no longer has it, after a rerun.
     #[serde(default)]
     pub orphaned: bool,
+    /// The text of an acceptance test case as the test wrote it, field by field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub case: Option<CaseText>,
+    /// Your text of an acceptance test case, field by field, and your screenshots.
+    #[serde(default, skip_serializing_if = "CaseEdits::is_empty")]
+    pub yours: CaseEdits,
+}
+
+/// The fields of an acceptance test case that you can edit in its tab.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum CaseField {
+    Title,
+    Expected,
+    Observed,
+    Steps,
+    WhyItFails,
+}
+
+impl CaseField {
+    pub const ALL: [CaseField; 5] =
+        [CaseField::Title, CaseField::Expected, CaseField::Observed, CaseField::Steps, CaseField::WhyItFails];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CaseField::Title => "Title",
+            CaseField::Expected => "Expected",
+            CaseField::Observed => "Observed",
+            CaseField::Steps => "Steps",
+            CaseField::WhyItFails => "Why it fails",
+        }
+    }
+}
+
+/// The text of an acceptance test case. The steps are one per line, numbered.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaseText {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub expected: String,
+    #[serde(default)]
+    pub observed: String,
+    #[serde(default)]
+    pub steps: String,
+    #[serde(default)]
+    pub why_it_fails: String,
+    /// Your comment from the Acceptance test tab. The case tab does not edit it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+}
+
+impl CaseText {
+    pub fn field(&self, field: CaseField) -> &str {
+        match field {
+            CaseField::Title => &self.title,
+            CaseField::Expected => &self.expected,
+            CaseField::Observed => &self.observed,
+            CaseField::Steps => &self.steps,
+            CaseField::WhyItFails => &self.why_it_fails,
+        }
+    }
+
+    fn field_mut(&mut self, field: CaseField) -> &mut String {
+        match field {
+            CaseField::Title => &mut self.title,
+            CaseField::Expected => &mut self.expected,
+            CaseField::Observed => &mut self.observed,
+            CaseField::Steps => &mut self.steps,
+            CaseField::WhyItFails => &mut self.why_it_fails,
+        }
+    }
+}
+
+/// A screenshot that you added to a case: taken, pasted or dropped. Zed8
+/// keeps it in the round folder.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub struct YourShot {
+    pub path: PathBuf,
+    #[serde(default = "yes")]
+    pub ticked: bool,
+}
+
+/// Your part of an acceptance test case. A field that you did not change has
+/// no text here, so a new run of the test still changes it.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaseEdits {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub text: BTreeMap<String, String>,
+    /// Your caption of each screenshot, by file name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub captions: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shots: Vec<YourShot>,
+}
+
+impl CaseEdits {
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty() && self.captions.is_empty() && self.shots.is_empty()
+    }
+
+    /// You changed a field or a caption.
+    pub fn has_text(&self) -> bool {
+        !self.text.is_empty() || !self.captions.is_empty()
+    }
+
+    pub fn field(&self, field: CaseField) -> Option<&str> {
+        self.text.get(field_key(field)).map(String::as_str)
+    }
+}
+
+fn field_key(field: CaseField) -> &'static str {
+    match field {
+        CaseField::Title => "title",
+        CaseField::Expected => "expected",
+        CaseField::Observed => "observed",
+        CaseField::Steps => "steps",
+        CaseField::WhyItFails => "whyItFails",
+    }
+}
+
+/// The caption that a screenshot has until you write one: its file name
+/// without the case id and the step number, such as "Broken chip" for
+/// `AT5-2-broken-chip.jpg`. Empty when the name says nothing more.
+pub fn default_caption(case_id: &str, file: &Path) -> String {
+    let stem = file.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default();
+    let rest = stem.strip_prefix(case_id).unwrap_or(stem);
+    let rest = rest.trim_start_matches(|character: char| character == '-' || character.is_ascii_digit());
+    let words = rest.replace(['-', '_'], " ");
+    let mut characters = words.trim().chars();
+    match characters.next() {
+        Some(first) => first.to_uppercase().chain(characters).collect(),
+        None => String::new(),
+    }
+}
+
+impl Item {
+    /// The text of the case as it goes out: your text where you wrote one,
+    /// the test's text elsewhere.
+    pub fn case_text(&self) -> Option<CaseText> {
+        let mut text = self.case.clone()?;
+        for field in CaseField::ALL {
+            if let Some(yours) = self.yours.field(field) {
+                *text.field_mut(field) = yours.to_string();
+            }
+        }
+        Some(text)
+    }
+
+    /// Your text for one field of a case. Text equal to the test's text is
+    /// no edit.
+    pub fn set_case_field(&mut self, field: CaseField, text: String) {
+        let source = self.case.as_ref().map(|case| case.field(field)).unwrap_or_default();
+        if text.trim() == source.trim() {
+            self.yours.text.remove(field_key(field));
+        } else {
+            self.yours.text.insert(field_key(field).to_string(), text);
+        }
+    }
+
+    /// Your caption of a screenshot. The default caption is no edit.
+    pub fn set_caption(&mut self, file: &Path, caption: String) {
+        let Some(name) = file.file_name().and_then(|name| name.to_str()) else {
+            return;
+        };
+        let id = self.key.trim_start_matches("manual:");
+        if caption.trim() == default_caption(id, file) {
+            self.yours.captions.remove(name);
+        } else {
+            self.yours.captions.insert(name.to_string(), caption);
+        }
+    }
+
+    /// The caption of a screenshot in the post.
+    pub fn caption(&self, file: &Path) -> String {
+        let name = file.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+        let id = self.key.trim_start_matches("manual:");
+        match self.yours.captions.get(name) {
+            Some(caption) => caption.clone(),
+            None => default_caption(id, file),
+        }
+    }
+
+    /// Puts back the test's text of every field and caption. Your screenshots stay.
+    pub fn reset_case_text(&mut self) {
+        self.yours.text.clear();
+        self.yours.captions.clear();
+        self.edited = false;
+    }
+
+    /// Follows the case: the test's text, your text over it, and the
+    /// screenshots that go. `case.attachments` are the copies of the ticked
+    /// screenshots of the test.
+    pub fn follow_case(&mut self, case: &ManualCase) {
+        self.case = Some(case.text.clone());
+        self.case_status = Some(case.status.clone());
+        self.attachments = case.attachments.clone();
+        self.attachments
+            .extend(self.yours.shots.iter().filter(|shot| shot.ticked).map(|shot| shot.path.clone()));
+        let source = OriginalText { title: Some(case.title.clone()), body: case.body.clone() };
+        if self.yours.has_text() {
+            let text = self.case_text().unwrap_or_default();
+            self.title = Some(format!("{} · {}", case.id, text.title.trim()));
+            self.body = case_body_from_fields(&case.id, &text);
+            self.edited = true;
+            self.original = Some(source);
+        } else if self.edited {
+            // A whole-text edit from the Draft tab: `manual_case_sent`
+            // compares the case with the text before your edit, so that
+            // text follows the case.
+            self.original = Some(source);
+        } else {
+            self.title = source.title;
+            self.body = source.body;
+            self.edited = false;
+            self.original = None;
+        }
+    }
+}
+
+/// The case as it reads in the acceptance test comment, from its fields.
+fn case_body_from_fields(id: &str, text: &CaseText) -> String {
+    let mut parts = vec![format!("### {id} · {}", text.title.trim())];
+    if !text.note.trim().is_empty() {
+        parts.push(text.note.trim().to_string());
+    }
+    let outcome = [("Expected", &text.expected), ("Observed", &text.observed)]
+        .into_iter()
+        .filter(|(_, text)| !text.trim().is_empty())
+        .map(|(label, text)| format!("{label}: {}", text.trim()))
+        .collect::<Vec<_>>()
+        .join("<br>");
+    parts.push(outcome);
+    if !text.why_it_fails.trim().is_empty() {
+        parts.push(format!("Why it fails: {}", text.why_it_fails.trim()));
+    }
+    let steps: Vec<&str> = text.steps.lines().map(str::trim).filter(|step| !step.is_empty()).collect();
+    if !steps.is_empty() {
+        let mut details = "<details><summary>Steps</summary>\n\n".to_string();
+        for (ix, step) in steps.iter().enumerate() {
+            if starts_with_number(step) {
+                details.push_str(&format!("{step}\n"));
+            } else {
+                details.push_str(&format!("{}. {step}\n", ix + 1));
+            }
+        }
+        details.push_str("\n</details>");
+        parts.push(details);
+    }
+    parts.retain(|part| !part.is_empty());
+    parts.join("\n\n")
+}
+
+fn starts_with_number(step: &str) -> bool {
+    let digits = step.chars().take_while(char::is_ascii_digit).count();
+    digits > 0 && step[digits..].starts_with('.')
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
@@ -284,6 +541,8 @@ pub struct ManualCase {
     /// The case as it reads in the comment: note or outcome, then steps.
     pub body: String,
     pub attachments: Vec<PathBuf>,
+    /// The test's text, field by field, for the case tab.
+    pub text: CaseText,
 }
 
 /// Keeps the manual items of an open round equal to the flagged cases.
@@ -300,8 +559,8 @@ pub fn sync_manual(round: &mut Round, cases: &[ManualCase]) {
         if item.source != Source::Manual || wanted.iter().any(|case| item.key == format!("manual:{}", case.id)) {
             return true;
         }
-        // An unticked case keeps your text for when you tick it again.
-        let keep = item.edited && unticked.contains(&item.key);
+        // An unticked case keeps your text and screenshots for when you tick it again.
+        let keep = (item.edited || !item.yours.is_empty()) && unticked.contains(&item.key);
         item.include = false;
         keep
     });
@@ -310,29 +569,42 @@ pub fn sync_manual(round: &mut Round, cases: &[ManualCase]) {
         match round.items.iter_mut().find(|item| item.key == key) {
             Some(item) => {
                 item.include = true;
-                item.attachments = case.attachments.clone();
-                item.case_status = Some(case.status.clone());
-                if item.edited {
-                    // `manual_case_sent` compares the case with the text
-                    // before your edit, so that text follows the case.
-                    item.original = Some(OriginalText { title: Some(case.title.clone()), body: case.body.clone() });
-                } else {
-                    item.title = Some(case.title.clone());
-                    item.body = case.body.clone();
-                }
+                item.follow_case(case);
             }
-            None => round.items.push(Item {
-                key,
-                source: Source::Manual,
-                title: Some(case.title.clone()),
-                body: case.body.clone(),
-                attachments: case.attachments.clone(),
-                case_status: Some(case.status.clone()),
-                include: true,
-                ..Default::default()
-            }),
+            None => {
+                let mut item = Item { key, source: Source::Manual, include: true, ..Default::default() };
+                item.follow_case(case);
+                round.items.push(item);
+            }
         }
     }
+}
+
+/// Changes your part of one acceptance test case in an open round. A case
+/// that is not in the draft yet joins it unticked, so your text stays.
+pub fn edit_case(round: &mut Round, case: &ManualCase, change: impl FnOnce(&mut Item)) -> bool {
+    if !round.is_open() {
+        return false;
+    }
+    let key = format!("manual:{}", case.id);
+    let ix = match round.items.iter().position(|item| item.key == key) {
+        Some(ix) => ix,
+        None => {
+            round.items.push(Item {
+                key,
+                source: Source::Manual,
+                include: case.include && !case.posted,
+                ..Default::default()
+            });
+            round.items.len() - 1
+        }
+    };
+    let Some(item) = round.items.get_mut(ix) else {
+        return false;
+    };
+    change(item);
+    item.follow_case(case);
+    true
 }
 
 /// Keeps the agent review findings of an open round equal to a new run of
@@ -578,7 +850,9 @@ pub fn plan(round: &Round, context: &PlanContext) -> Plan {
                 .iter()
                 .map(|path| {
                     attachments.push(path.clone());
-                    format!("![{id}](<{}>)", path.display())
+                    let caption = item.caption(path);
+                    let alt = if caption.is_empty() { id } else { caption.as_str() };
+                    format!("![{alt}](<{}>)", path.display())
                 })
                 .collect();
             if !images.is_empty() {
@@ -763,6 +1037,7 @@ mod tests {
             posted: false,
             body: format!("### {id}\n\nNote for {id}"),
             attachments: vec![PathBuf::from(format!("/r/rounds/round-1/{id}.jpg"))],
+            text: CaseText { title: format!("Case {id}"), ..Default::default() },
         }
     }
 
@@ -771,6 +1046,42 @@ mod tests {
         round.add(agent("f1", "a.ts", 3));
         round.state = RoundState::Sent;
         round
+    }
+
+    // Your text of a case
+
+    fn case_with_text(id: &str, observed: &str) -> ManualCase {
+        ManualCase {
+            text: CaseText {
+                title: format!("Case {id}"),
+                expected: "It works".into(),
+                observed: observed.into(),
+                steps: "1. Open it".into(),
+                why_it_fails: String::new(),
+                note: String::new(),
+            },
+            ..case(id, true)
+        }
+    }
+
+    #[test]
+    fn a_new_run_of_the_test_keeps_your_text_and_your_captions() {
+        let mut round = Round::new(43539, 1, "a3ede3e");
+        sync_manual(&mut round, &[case_with_text("MT4", "It breaks")]);
+        edit_case(&mut round, &case_with_text("MT4", "It breaks"), |item| {
+            item.set_case_field(CaseField::Expected, "It saves".into());
+            item.set_caption(Path::new("/r/rounds/round-1/MT4.jpg"), "The saved form".into());
+        });
+
+        sync_manual(&mut round, &[case_with_text("MT4", "It breaks on save")]);
+        let item = &round.items[0];
+        let text = item.case_text().unwrap();
+        assert_eq!(text.expected, "It saves", "your text stays");
+        assert_eq!(text.observed, "It breaks on save", "the new run's text comes in");
+        assert!(item.edited);
+        assert!(item.body.contains("Expected: It saves<br>Observed: It breaks on save"));
+        let plan = plan(&round, &plan_context(&commentable_lines(PATCH)));
+        assert!(plan.manual.unwrap().body.contains("![The saved form](</r/rounds/round-1/MT4.jpg>)"));
     }
 
     // Collect

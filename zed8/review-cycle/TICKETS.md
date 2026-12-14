@@ -342,15 +342,29 @@ Notes (rc/t13):
 
 **Blocked by:** 12
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Each item opens in its own tab. Opening it again focuses that tab.
-- [ ] A field with your text has a blue mark.
-- [ ] "Reset to the test's text" brings back the source text.
-- [ ] Your text saves as you type, and the dock shows it at once.
-- [ ] AT5 of PR 46664 opens with its three real screenshots.
-- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [x] Each item opens in its own tab. Opening it again focuses that tab.
+- [x] A field with your text has a blue mark.
+- [x] "Reset to the test's text" brings back the source text.
+- [x] Your text saves as you type, and the dock shows it at once.
+- [x] AT5 of PR 46664 opens with its three real screenshots.
+- [x] The visual baselines changed only for the views this ticket changes, on purpose.
 - [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+Notes (rc/t14):
+
+- The draft store keeps your text per field. An acceptance item now has `case` (the test's text: title, expected, observed, steps, why it fails) and `yours` (your text per field, your captions by file name, and your screenshots). `Item::follow_case` builds the title and body from both, so a new run updates the test's text and keeps yours. An item with no `yours` text keeps the old body format, so sent rounds still match their cases. Reset clears your text and captions, not your screenshots.
+- A case that is not in the draft joins it unticked when you edit it (`review_round::edit_case`), so your text stays.
+- Screenshot ticks of the test's screenshots go into `attach` of `results.json`, as in the Acceptance test tab. Screenshots that you take, paste (cmd-v on the tab) or drop go into `rounds/round-N/<case>/you-N.<ext>`, ticked. A caption defaults to the file name ("Broken chip" for `AT5-2-broken-chip.jpg`) and is the image alt text in the post.
+- The post: an edited case adds "Why it fails: ..." to its body. An unedited case does not show the test's `error` in the post, as before (ticket 17 may want to change this).
+- Seam 1: `review_state::case_tab(state, case_id)` gives the fields with the `yours` mark, the screenshots with ticks and captions, the tags and the tab title. Tests: `at5_of_pr_46664_opens_with_its_three_screenshots`, `your_text_wins_and_reset_brings_back_the_test_text`. Unit: `a_new_run_of_the_test_keeps_your_text_and_your_captions`.
+- Seam 2: `panel/case_tab.rs` tests click the dock rows: one tab per case and a second click focuses it, a tick opens no tab, typing saves at once and the dock shows Edited and your text, Reset, and AT5 of PR 46664 with three screenshots and a screenshot tick.
+- `FixtureReview` writes a stand-in `pr.json` (in its temp copy) for a fixture without one, such as PR 46664.
+- A click on a case row in the dock, or its pencil, opens the case tab. The tick stops the click, so it does not open the tab. Finding rows still open the Draft tab until ticket 15.
+- Visual: new case `review_cycle_case_tab` (AT5 of PR 46664), baseline added. Screenshot: `fixtures/built/t14-case-tab.png`. The other cases pass except `review_cycle_acceptance_test` and `review_cycle_open_acceptance_test`, whose baselines rc/t13 rewrote at 23:47 in the shared baseline folder; this branch does not change the Acceptance test tab.
+- Differences from the board left: Why it fails is below the fold at 800 px high (the tab scrolls); code spans in Expected show as plain backticks; the unticked screenshot tick is a plain checkbox.
+- Not done: the "Built" board on the claude.ai canvas (this run has no write access to the canvas).
 
 ### 15: Edit a finding in its own tab
 

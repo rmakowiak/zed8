@@ -178,6 +178,23 @@ pub fn write_include(path: &Path, id: &str, include: bool) -> anyhow::Result<()>
     Ok(())
 }
 
+/// Sets which screenshots of one case go with the post, and keeps every other field.
+pub fn write_attach(path: &Path, id: &str, attach: &[String]) -> anyhow::Result<()> {
+    let mut value: serde_json::Value = serde_json::from_slice(&std::fs::read(path)?)?;
+    let case = value
+        .get_mut("cases")
+        .and_then(|cases| cases.as_array_mut())
+        .and_then(|cases| {
+            cases
+                .iter_mut()
+                .find(|case| case.get("id").and_then(|case_id| case_id.as_str()) == Some(id))
+        })
+        .ok_or_else(|| anyhow::anyhow!("no case {id} in {}", path.display()))?;
+    case["attach"] = serde_json::json!(attach);
+    std::fs::write(path, serde_json::to_vec_pretty(&value)?)?;
+    Ok(())
+}
+
 /// Sets `postedAt` of the posted cases, keeping every other field.
 fn write_posted(path: &Path, case_ids: &[String], at: &str) -> anyhow::Result<()> {
     let mut value: serde_json::Value = serde_json::from_slice(&std::fs::read(path)?)?;

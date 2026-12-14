@@ -184,6 +184,8 @@ impl ReviewPanel {
                 .on_click(cx.listener({
                     let key = row.key.clone();
                     move |this, state: &ToggleState, _, cx| {
+                        // The row opens the case tab on a click; a tick does not.
+                        cx.stop_propagation();
                         this.tick_draft_item(&key, *state == ToggleState::Selected, cx)
                     }
                 })),
@@ -199,9 +201,15 @@ impl ReviewPanel {
             tag_chip(tag, color, cx)
         });
         let row_selector = format!("draft-row-{key}");
+        let case_id = key.strip_prefix("manual:").map(str::to_string);
         h_flex()
             .id(SharedString::from(row_selector.clone()))
             .debug_selector(move || row_selector.clone())
+            .when_some(case_id.clone(), |row_element, case_id| {
+                row_element
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_case_tab(&case_id, window, cx)))
+            })
             .w_full()
             .items_start()
             .gap_1p5()
@@ -230,14 +238,18 @@ impl ReviewPanel {
                     }),
             )
             .children(tag)
-            .when(row.ticked || row.edited, |row_element| {
-                row_element.child(
-                IconButton::new(SharedString::from(format!("draft-edit-{key}")), IconName::Pencil)
+            .when(row.ticked || row.edited || case_id.is_some(), |row_element| {
+                let edit = IconButton::new(SharedString::from(format!("draft-edit-{key}")), IconName::Pencil)
                     .icon_size(IconSize::XSmall)
-                    .icon_color(Color::Muted)
-                    .tooltip(Tooltip::text("Edit in the draft tab"))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_draft_tab(window, cx))),
-                )
+                    .icon_color(Color::Muted);
+                row_element.child(match case_id {
+                    Some(case_id) => edit
+                        .tooltip(Tooltip::text("Edit the case in its own tab"))
+                        .on_click(cx.listener(move |this, _, window, cx| this.open_case_tab(&case_id, window, cx))),
+                    None => edit
+                        .tooltip(Tooltip::text("Edit in the draft tab"))
+                        .on_click(cx.listener(|this, _, window, cx| this.open_draft_tab(window, cx))),
+                })
             })
             .into_any_element()
     }
