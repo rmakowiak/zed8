@@ -39,6 +39,110 @@ pub fn result_target(state: &PanelState, terminal_id: &str) -> Option<crate::Ope
     }
 }
 
+/// How a fact of the findings tab shows its value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FactTone {
+    Plain,
+    /// The blast radius level, as a severity rank: 4 for high.
+    Level(u8),
+    /// The "For you" note.
+    Accent,
+}
+
+/// One short fact beside the review summary in the findings tab.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FindingsFact {
+    pub label: &'static str,
+    pub value: String,
+    pub tone: FactTone,
+    /// The full text, for the tooltip.
+    pub detail: Option<String>,
+}
+
+/// The top of the findings tab: the review summary, the facts beside it,
+/// and the findings above the floor (High and Critical) that you tick.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FindingsOverview {
+    pub summary: Option<String>,
+    pub facts: Vec<FindingsFact>,
+    pub findings: Vec<crate::findings::ExternalAnnotation>,
+}
+
+/// The findings tab of the finished agent review of the worktree.
+pub fn findings_overview(state: &PanelState) -> Option<FindingsOverview> {
+    let saved = state.agent_saved.as_ref()?;
+    Some(saved_findings_overview(saved))
+}
+
+pub fn saved_findings_overview(saved: &crate::panel_state::SavedAgentReview) -> FindingsOverview {
+    let mut facts = Vec::new();
+    if let Some(blast_radius) = &saved.blast_radius {
+        let value = match &blast_radius.reason {
+            Some(reason) => format!("{} · {reason}", blast_radius.level),
+            None => blast_radius.level.clone(),
+        };
+        facts.push(FindingsFact {
+            label: "Blast radius",
+            detail: Some(value.clone()),
+            value,
+            tone: FactTone::Level(blast_radius_rank(&blast_radius.level)),
+        });
+    }
+    if let Some(requirements) = &saved.requirements {
+        facts.push(FindingsFact {
+            label: "Requirements",
+            value: requirements.clone(),
+            tone: FactTone::Plain,
+            detail: None,
+        });
+    }
+    if let Some(below_floor) = &saved.below_floor {
+        facts.push(FindingsFact {
+            label: "Below the floor",
+            value: crate::findings::severity_counts(below_floor),
+            tone: FactTone::Plain,
+            detail: None,
+        });
+    }
+    if let Some(note) = crate::findings::for_you_note(&saved.findings) {
+        facts.push(FindingsFact {
+            label: "For you",
+            value: crate::findings::for_you_headline(&note),
+            tone: FactTone::Accent,
+            detail: Some(note),
+        });
+    }
+    FindingsOverview {
+        summary: saved.summary.clone(),
+        facts,
+        findings: above_the_floor(&saved.findings),
+    }
+}
+
+/// The findings of Critical and High severity. The rest are below the floor,
+/// and the "For you" note is not a finding.
+pub fn above_the_floor(findings: &[crate::findings::ExternalAnnotation]) -> Vec<crate::findings::ExternalAnnotation> {
+    findings
+        .iter()
+        .filter(|finding| {
+            finding
+                .severity
+                .as_deref()
+                .is_some_and(|severity| crate::findings::severity_rank(severity) >= 4)
+        })
+        .cloned()
+        .collect()
+}
+
+fn blast_radius_rank(level: &str) -> u8 {
+    match level {
+        "critical" => 5,
+        "high" => 4,
+        "medium" => 3,
+        _ => 2,
+    }
+}
+
 /// The PR of the worktree, for its heading in the sidebar.
 pub fn worktree_pr(state: &PanelState) -> Option<WorktreePr> {
     let pr = state.pr.as_ref()?;
@@ -753,6 +857,89 @@ mod tests {
             })
         );
         assert_eq!(worktree_pr(&PanelState::default()), None);
+    }
+
+    fn fact_texts(overview: &FindingsOverview) -> Vec<(&str, String)> {
+        overview
+            .facts
+            .iter()
+            .map(|fact| (fact.label, fact.value.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn the_findings_tab_of_pr_47233_shows_the_summary_and_four_facts() {
+        let Some(review) = fixture("pr-47233") else {
+            return;
+        };
+        let github = review.github();
+        let overview = findings_overview(&review.panel_state(&github)).expect("the agent review of PR 47233");
+        assert!(
+            overview
+                .summary
+                .as_deref()
+                .is_some_and(|summary| summary.starts_with("The harness saves real setup work")),
+            "{:?}",
+            overview.summary
+        );
+        assert_eq!(
+            fact_texts(&overview),
+            vec![
+                ("Blast radius", "high · the High finding br-01 only".to_string()),
+                ("Requirements", "10 met · 4 partial".to_string()),
+                ("Below the floor", "4 Medium · 1 Low".to_string()),
+                ("For you", "guided review needed".to_string()),
+            ]
+        );
+        assert_eq!(overview.facts[0].tone, FactTone::Level(4));
+        assert_eq!(overview.facts[3].tone, FactTone::Accent);
+        assert!(
+            overview.facts[3]
+                .detail
+                .as_deref()
+                .is_some_and(|detail| detail.ends_with("A guided review adds little here.")),
+        );
+    }
+
+    #[test]
+    fn the_findings_above_the_floor_are_high_or_critical_only() {
+        let Some(review) = fixture("pr-47233") else {
+            return;
+        };
+        let github = review.github();
+        let overview = findings_overview(&review.panel_state(&github)).expect("the agent review of PR 47233");
+        let findings: Vec<(&str, Option<&str>)> = overview
+            .findings
+            .iter()
+            .map(|finding| (finding.id.as_str(), finding.severity.as_deref()))
+            .collect();
+        assert_eq!(
+            findings,
+            vec![("br-01", Some("High")), ("gr-01", Some("High")), ("gr-02", Some("High"))]
+        );
+    }
+
+    #[test]
+    fn a_review_with_no_ticket_and_no_high_finding_says_so() {
+        let Some(review) = fixture("pr-47461") else {
+            return;
+        };
+        let github = review.github();
+        let overview = findings_overview(&review.panel_state(&github)).expect("the agent review of PR 47461");
+        assert!(overview.findings.is_empty());
+        let facts = fact_texts(&overview);
+        assert_eq!(facts[0].0, "Blast radius");
+        assert!(facts[0].1.starts_with("high · Removes the exported SKILL_SYNC_FLAG"), "{}", facts[0].1);
+        assert_eq!(&facts[1..], &[
+            ("Requirements", "No ticket".to_string()),
+            ("Below the floor", "1 Medium · 1 Low".to_string()),
+            ("For you", "guided review needed".to_string()),
+        ]);
+    }
+
+    #[test]
+    fn a_worktree_with_no_agent_review_has_no_findings_overview() {
+        assert_eq!(findings_overview(&PanelState::default()), None);
     }
 
     #[test]

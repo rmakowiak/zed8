@@ -7,6 +7,7 @@ use crate::{
     controls,
     review_round::{self, Item as DraftItem},
     findings::{self, ExternalAnnotation},
+    review_state::{FactTone, FindingsFact},
     panel::ReviewPanel,
     guide::{GuideDiff, GuideNote},
     session::Session,
@@ -40,7 +41,7 @@ use std::{
     process::Command,
     sync::Arc,
 };
-use ui::{Color, Icon, IconName, Tooltip, prelude::*};
+use ui::{Checkbox, Color, Icon, IconName, ToggleState, Tooltip, prelude::*};
 use util::{ResultExt as _, paths::PathStyle, rel_path::RelPath};
 use workspace::{
     Item, ItemHandle as _, ItemNavHistory, ToolbarItemLocation, Workspace,
@@ -48,14 +49,6 @@ use workspace::{
     searchable::SearchableItemHandle,
 };
 
-/// The status of the findings tab: the result of the agent review, or that
-/// Ask Claude sent your edits to an agent review that still runs.
-fn findings_status<'a>(sent: Option<bool>, severities: impl Iterator<Item = &'a str>) -> (String, Color) {
-    match sent {
-        Some(false) => ("Sent to the agent review".to_string(), Color::Accent),
-        _ => (findings::result_line(severities), Color::Success),
-    }
-}
 
 /// Jumps to an agent review finding by its number in the index.
 #[derive(Clone, PartialEq, Debug, Deserialize, JsonSchema, Action)]
@@ -131,21 +124,21 @@ pub enum DraftChange {
 
 /// The findings tab of the agent review: the whole PR with its findings. A
 /// session is there only for a review by an older `agent-review`, which
-/// still opens gate 2 and waits for it.
+/// still opens gate 2.
 struct FindingsMode {
     /// `None` for the findings that a finished agent review saved.
     session: Option<Session>,
     http: Arc<dyn HttpClient>,
-    worktree: String,
+    /// The review summary of `review.md`.
+    summary: Option<Entity<Markdown>>,
+    /// The short facts beside the summary.
+    facts: Vec<FindingsFact>,
     /// The review body and the findings that are not on a diff line.
     general: Vec<Entity<NoteThread>>,
-    /// `Some(approved)` after Approve or Send feedback.
-    sent: Option<bool>,
 }
 
 pub struct ChapterDiffView {
     editor: Entity<SplittableEditor>,
-    workspace: WeakEntity<Workspace>,
     findings: Option<FindingsMode>,
     key: ChapterKey,
     title: SharedString,
@@ -278,7 +271,6 @@ impl ChapterDiffView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let workspace_handle = workspace.downgrade();
         let editor = cx.new(|cx| {
             let editor = SplittableEditor::new(
                 EditorSettings::get_global(cx).diff_view_style,
@@ -316,7 +308,6 @@ impl ChapterDiffView {
         });
         Self {
             editor,
-            workspace: workspace_handle,
             findings: None,
             key,
             title,
@@ -429,7 +420,8 @@ impl ChapterDiffView {
         &mut self,
         session: Option<Session>,
         http: Arc<dyn HttpClient>,
-        worktree: String,
+        summary: Option<String>,
+        facts: Vec<FindingsFact>,
         general: Vec<ExternalAnnotation>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -445,12 +437,13 @@ impl ChapterDiffView {
         for thread in &threads {
             self.subscribe_thread(thread, cx);
         }
+        let summary = summary.map(|summary| cx.new(|cx| Markdown::new(summary.into(), None, None, cx)));
         self.findings = Some(FindingsMode {
             session,
             http,
-            worktree,
+            summary,
+            facts,
             general: threads,
-            sent: None,
         });
         cx.notify();
     }
@@ -477,58 +470,6 @@ impl ChapterDiffView {
             crate::client::send_json(&http, Method::PATCH, &url, &serde_json::json!({ "text": text })).await
         })
         .detach_and_log_err(cx);
-    }
-
-    /// Approve or Send feedback: the findings as you left them, plus your own
-    /// inline comments, as one message to the Plannotator session.
-    pub(crate) fn send_findings(&mut self, approved: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(findings) = &self.findings else {
-            return;
-        };
-        let mut inline: Vec<ExportedReviewComment> = self
-            .note_threads
-            .iter()
-            .filter_map(|thread| thread.read(cx).finding_export())
-            .collect();
-        inline.extend(self.rhs_editor(cx).update(cx, |editor, cx| editor.take_review_comments_for_export(cx)));
-        let general: Vec<String> = findings
-            .general
-            .iter()
-            .filter_map(|thread| thread.read(cx).finding_export())
-            .map(|comment| comment.text)
-            .collect();
-        let count = inline.len() + general.len();
-        let message = findings::message(&inline, &general, &findings.worktree);
-        // The review draft posts now, so the skill stops after gate 2.
-        let message = if approved { findings::approval(&message) } else { message };
-        let http = findings.http.clone();
-        let Some(session) = findings.session.clone() else {
-            return;
-        };
-        let url = format!("{}/api/feedback", session.url);
-        let workspace = self.workspace.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            let body = serde_json::json!({ "approved": approved, "feedback": message, "annotations": [] });
-            let result = crate::client::send_json(&http, Method::POST, &url, &body).await;
-            let toast = match &result {
-                Ok(()) if approved => "Gate 2 done. The agent review saves its findings and posts nothing.".to_string(),
-                Ok(()) => format!("Sent {count} comments to the agent review."),
-                Err(error) => format!("Send failed: {error}"),
-            };
-            if result.is_ok() {
-                this.update(cx, |this, cx| {
-                    if let Some(findings) = this.findings.as_mut() {
-                        findings.sent = Some(approved);
-                    }
-                    cx.notify();
-                })
-                .log_err();
-            }
-            workspace
-                .update(cx, |workspace, cx| crate::show_toast(workspace, toast, cx))
-                .log_err();
-        })
-        .detach();
     }
 
     /// The inline findings in index order, with where each one sits.
@@ -576,55 +517,141 @@ impl ChapterDiffView {
         self.go_to_finding(next, window, cx);
     }
 
-    /// One numbered chip for each inline finding. A click jumps to it.
+    /// One row for each inline finding, with its tick. A click on the row
+    /// jumps to the finding.
     fn render_findings_index(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let findings = self.indexed_findings(cx);
         if findings.is_empty() {
             return None;
         }
         let colors = cx.theme().colors();
-        let (selected_bg, hover_bg, border) =
-            (colors.ghost_element_selected, colors.ghost_element_hover, colors.border_variant);
-        let chips = findings.iter().enumerate().map(|(ix, (thread, _))| {
+        let (selected_bg, hover_bg) = (colors.ghost_element_selected, colors.ghost_element_hover);
+        let rows = findings.iter().enumerate().map(|(ix, (thread, _))| {
             let index = ix + 1;
             let thread = thread.read(cx);
             let deleted = thread.finding().is_some_and(|finding| finding.deleted);
             let file = thread.file().rsplit('/').next().unwrap_or(thread.file()).to_string();
-            let shortcut = if index <= 9 { format!("  ⌥{index}") } else { String::new() };
-            let tooltip = format!("{}:{}\n{}{shortcut}", thread.file(), thread.line_start(), thread.first_line());
+            let location = format!("{file}:{}", thread.line_start());
+            let tooltip = format!("{}:{}\n{}", thread.file(), thread.line_start(), thread.first_line());
+            let tick = if thread.in_draft() { ToggleState::Selected } else { ToggleState::Unselected };
             h_flex()
                 .id(("finding-index", ix))
-                .gap_1()
-                .px_1p5()
-                .py_0p5()
+                .w_full()
+                .h(px(24.5))
+                .px_2()
+                .gap_2()
                 .rounded_sm()
-                .border_1()
-                .border_color(border)
                 .cursor_pointer()
-                .when(self.current_finding == Some(index), |chip| chip.bg(selected_bg))
+                .when(self.current_finding == Some(index), |row| row.bg(selected_bg))
                 .hover(move |style| style.bg(hover_bg))
                 .tooltip(Tooltip::text(tooltip))
-                .child(Label::new(index.to_string()).size(LabelSize::XSmall).weight(FontWeight::SEMIBOLD).color(Color::Accent))
+                .on_click(cx.listener(move |this, _, window, cx| this.go_to_finding(index, window, cx)))
+                .child(
+                    Checkbox::new(("finding-index-tick", ix), tick)
+                        .disabled(deleted)
+                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_finding_in_draft(index, cx))),
+                )
+                .child(
+                    div()
+                        .w(px(10.))
+                        .flex_none()
+                        .child(Label::new(index.to_string()).size(LabelSize::Small).color(Color::Muted)),
+                )
                 .children(thread.severity().map(|severity| controls::severity_chip(severity, cx)))
                 .child(
-                    Label::new(format!("{file}:{}", thread.line_start()))
-                        .size(LabelSize::XSmall)
-                        .color(Color::Muted)
-                        .when(deleted, |label| label.strikethrough()),
+                    div().flex_1().min_w_0().child(
+                        // The index is plain text: Markdown code marks would show as backticks.
+                        Label::new(thread.first_line().replace('`', ""))
+                            .truncate()
+                            .when(deleted, |label| label.strikethrough().color(Color::Muted)),
+                    ),
                 )
-                .on_click(cx.listener(move |this, _, window, cx| this.go_to_finding(index, window, cx)))
+                .child(Label::new(location).size(LabelSize::Small).buffer_font(cx).color(Color::Muted))
+                .when(index <= 9, |row| {
+                    row.child(
+                        div().w(px(28.)).flex_none().flex().justify_end().child(
+                            Label::new(format!("⌥{index}")).size(LabelSize::Small).color(Color::Muted),
+                        ),
+                    )
+                })
+        });
+        Some(v_flex().w_full().children(rows))
+    }
+
+    /// Ticks or unticks finding `index` (from 1) for the review draft.
+    pub(crate) fn toggle_finding_in_draft(&mut self, index: usize, cx: &mut Context<Self>) {
+        let findings = self.indexed_findings(cx);
+        if let Some((thread, _)) = index.checked_sub(1).and_then(|ix| findings.get(ix)) {
+            thread.update(cx, |thread, cx| thread.toggle_in_draft(cx));
+        }
+    }
+
+    /// The facts beside the review summary, and whether the summary shows.
+    pub(crate) fn findings_overview(&self) -> Option<(bool, &[FindingsFact])> {
+        let findings = self.findings.as_ref()?;
+        Some((findings.summary.is_some(), &findings.facts))
+    }
+
+    /// The review summary and the facts beside it.
+    fn render_overview(&self, findings: &FindingsMode, window: &Window, cx: &App) -> Option<AnyElement> {
+        if findings.summary.is_none() && findings.facts.is_empty() {
+            return None;
+        }
+        let mut style = MarkdownStyle::themed(MarkdownFont::Agent, window, cx);
+        style.container_style.text.color = Some(cx.theme().colors().text);
+        let facts = findings.facts.iter().enumerate().map(|(ix, fact)| {
+            let value_color = match fact.tone {
+                FactTone::Plain => Color::Muted,
+                FactTone::Level(rank) => controls::severity_color(rank),
+                FactTone::Accent => Color::Accent,
+            };
+            let (head, tail) = match fact.tone {
+                FactTone::Level(_) => match fact.value.split_once(" · ") {
+                    Some((level, reason)) => (level.to_string(), Some(reason.to_string())),
+                    None => (fact.value.clone(), None),
+                },
+                _ => (fact.value.clone(), None),
+            };
+            let label = match fact.tone {
+                FactTone::Accent => format!("{}:", fact.label),
+                _ => fact.label.to_string(),
+            };
+            let label_color = match fact.tone {
+                FactTone::Accent => Color::Accent,
+                _ => Color::Muted,
+            };
+            h_flex()
+                .id(("findings-fact", ix))
+                .w_full()
+                .gap_1()
+                .overflow_hidden()
+                .when_some(fact.detail.clone(), |row, detail| row.tooltip(Tooltip::text(detail)))
+                .child(Label::new(label).size(LabelSize::Small).color(label_color).single_line())
+                .child(Label::new(head).size(LabelSize::Small).color(value_color).single_line())
+                .when_some(tail, |row, tail| {
+                    row.child(Label::new("·").size(LabelSize::Small).color(Color::Muted))
+                        .child(div().min_w_0().child(Label::new(tail).size(LabelSize::Small).color(Color::Muted).truncate()))
+                })
         });
         Some(
-            v_flex()
-                .px_3()
-                .pb_2()
-                .gap_1()
+            // In a narrow pane the facts wrap under the summary.
+            h_flex()
+                .w_full()
+                .flex_wrap()
+                .items_start()
+                .gap_3p5()
                 .child(
-                    Label::new("INDEX · ⌥1–⌥9 JUMP · ⌥] NEXT · ⌥[ PREVIOUS")
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
+                    div().flex_1().min_w(px(320.)).children(
+                        findings
+                            .summary
+                            .clone()
+                            .map(|summary| MarkdownElement::new(summary, style)),
+                    ),
                 )
-                .child(h_flex().flex_wrap().gap_1().children(chips)),
+                .when(!findings.facts.is_empty(), |row| {
+                    row.child(v_flex().flex_none().w(px(210.)).gap_1().children(facts))
+                })
+                .into_any_element(),
         )
     }
 
@@ -655,21 +682,6 @@ impl ChapterDiffView {
         Some((threads.len(), ticked))
     }
 
-    /// Ticks every finding of Medium or higher that is not ticked yet.
-    fn tick_medium_and_up(&mut self, cx: &mut Context<Self>) {
-        let items: Vec<DraftItem> = self
-            .finding_threads()
-            .filter(|thread| {
-                let thread = thread.read(cx);
-                !thread.in_draft() && thread.severity().is_some_and(|severity| findings::severity_rank(severity) >= 3)
-            })
-            .filter_map(|thread| thread.read(cx).draft_item())
-            .collect();
-        if !items.is_empty() {
-            cx.emit(ChapterNavEvent::Draft(DraftChange::Add(items)));
-        }
-    }
-
     /// Moves your inline comments of this tab into the review draft.
     fn add_comments_to_draft(&mut self, cx: &mut Context<Self>) {
         let comments = self.rhs_editor(cx).update(cx, |editor, cx| editor.take_review_comments_for_export(cx));
@@ -691,27 +703,22 @@ impl ChapterDiffView {
         }
     }
 
-    /// The bar of the tab: what is in the review draft, and Ask Claude and
-    /// Done for the Claude session behind the tab. Nothing here posts. The
-    /// findings tab has no Done: the agent review ends when it writes its
-    /// findings, so it has no gate to end.
+    /// The bar of the tab: what is in the review draft. Nothing here posts.
+    /// A guide chapter also has Ask Claude and Done for the Claude session
+    /// behind it. The findings tab has neither: the agent review ends when it
+    /// writes its findings, and you talk to Claude in the agent terminal.
     fn render_draft_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let colors = cx.theme().colors().clone();
         let your_comments = self.editor_comment_count;
-        let (status, color, summary, ask, done, medium) = match &self.findings {
-            Some(findings) => {
+        let (status, color, summary, ask, done) = match &self.findings {
+            Some(_) => {
                 let (total, ticked) = self.findings_counts(cx).unwrap_or_default();
                 let severities: Vec<String> = self
                     .finding_threads()
                     .filter_map(|thread| thread.read(cx).severity().map(str::to_string))
                     .collect();
-                let (status, color) = findings_status(findings.sent, severities.iter().map(String::as_str));
-                let untick_medium = self.finding_threads().any(|thread| {
-                    let thread = thread.read(cx);
-                    !thread.in_draft() && thread.severity().is_some_and(|severity| findings::severity_rank(severity) >= 3)
-                });
-                let ask = findings.sent.is_none() && findings.session.is_some();
-                (status, color, format!("{ticked} of {total} in draft"), ask, false, untick_medium)
+                let status = findings::result_line(severities.iter().map(String::as_str));
+                (status, Color::Success, format!("{ticked} of {total} in draft"), false, false)
             }
             None => {
                 let panel = self.panel.as_ref()?.0.upgrade()?;
@@ -721,7 +728,7 @@ impl ChapterDiffView {
                     0 => "Tick comments into the draft, or ask Claude".to_string(),
                     count => format!("{count} of your comments in draft"),
                 };
-                (status.text, status.color, summary, status.has_session && count > 0, status.has_session, false)
+                (status.text, status.color, summary, status.has_session && count > 0, status.has_session)
             }
         };
         let this = cx.weak_entity();
@@ -735,7 +742,13 @@ impl ChapterDiffView {
                 .gap_2()
                 .border_b_1()
                 .border_color(colors.border_variant)
-                .bg(colors.title_bar_background)
+                .map(|bar| {
+                    if findings_mode {
+                        bar.min_h(px(32.)).py_1().bg(colors.editor_background)
+                    } else {
+                        bar.bg(colors.title_bar_background)
+                    }
+                })
                 .child(
                     h_flex()
                         .flex_none()
@@ -749,14 +762,6 @@ impl ChapterDiffView {
                         .min_w(px(120.))
                         .child(Label::new(summary).size(LabelSize::Small).color(Color::Accent).truncate()),
                 )
-                .when(medium, |bar| {
-                    bar.child(
-                        Button::new("tick-medium", "Tick Medium and up")
-                            .style(ButtonStyle::Subtle)
-                            .label_size(LabelSize::Small)
-                            .on_click(cx.listener(|this, _, _, cx| this.tick_medium_and_up(cx))),
-                    )
-                })
                 .when(your_comments > 0, |bar| {
                     bar.child(
                         Button::new("add-comments-to-draft", format!("Add {your_comments} to draft"))
@@ -767,42 +772,35 @@ impl ChapterDiffView {
                             .on_click(cx.listener(|this, _, _, cx| this.add_comments_to_draft(cx))),
                     )
                 })
-                .child(
-                    Button::new("ask-claude", "Ask Claude")
-                        .style(ButtonStyle::Outlined)
-                        .label_size(LabelSize::Small)
-                        .start_icon(Icon::new(IconName::Send).size(IconSize::XSmall))
-                        .disabled(!ask)
-                        .tooltip(Tooltip::text(if findings_mode {
-                            "Sends your edits and comments to the agent review. It revises the findings."
-                        } else {
-                            "Sends your comments and replies to Claude in the review session. Claude answers there."
-                        }))
-                        .on_click({
-                            let this = this.clone();
-                            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                                this.update(cx, |this, cx| {
-                                    if this.findings.is_some() {
-                                        this.send_findings(false, window, cx)
-                                    } else {
-                                        cx.emit(ChapterNavEvent::SendFeedback)
-                                    }
-                                })
-                                .ok();
-                            }
-                        }),
-                )
-                .when(!findings_mode, |bar| bar.child(
-                    Button::new("review-done", "Done")
-                        .style(ButtonStyle::Filled)
-                        .label_size(LabelSize::Small)
-                        .start_icon(Icon::new(IconName::Check).size(IconSize::XSmall).color(Color::Success))
-                        .disabled(!done)
-                        .tooltip(Tooltip::text("Tells Claude that you finished this review session."))
-                        .on_click(move |_: &ClickEvent, _window: &mut Window, cx: &mut App| {
-                            this.update(cx, |_, cx| cx.emit(ChapterNavEvent::Approve)).ok();
-                        }),
-                ))
+                .when(!findings_mode, |bar| {
+                    bar.child(
+                        Button::new("ask-claude", "Ask Claude")
+                            .style(ButtonStyle::Outlined)
+                            .label_size(LabelSize::Small)
+                            .start_icon(Icon::new(IconName::Send).size(IconSize::XSmall))
+                            .disabled(!ask)
+                            .tooltip(Tooltip::text(
+                                "Sends your comments and replies to Claude in the review session. Claude answers there.",
+                            ))
+                            .on_click({
+                                let this = this.clone();
+                                move |_: &ClickEvent, _window: &mut Window, cx: &mut App| {
+                                    this.update(cx, |_, cx| cx.emit(ChapterNavEvent::SendFeedback)).ok();
+                                }
+                            }),
+                    )
+                    .child(
+                        Button::new("review-done", "Done")
+                            .style(ButtonStyle::Filled)
+                            .label_size(LabelSize::Small)
+                            .start_icon(Icon::new(IconName::Check).size(IconSize::XSmall).color(Color::Success))
+                            .disabled(!done)
+                            .tooltip(Tooltip::text("Tells Claude that you finished this review session."))
+                            .on_click(move |_: &ClickEvent, _window: &mut Window, cx: &mut App| {
+                                this.update(cx, |_, cx| cx.emit(ChapterNavEvent::Approve)).ok();
+                            }),
+                    )
+                })
                 .into_any_element(),
         )
     }
@@ -814,17 +812,31 @@ impl ChapterDiffView {
         cx.notify();
     }
 
-    fn render_findings_header(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    fn render_findings_header(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let findings = self.findings.as_ref()?;
         let colors = cx.theme().colors();
+        let border = colors.border_variant;
+        let overview = self.render_overview(findings, window, cx);
+        let index = self.render_findings_index(cx).map(IntoElement::into_any_element);
+        let has_top = overview.is_some() || index.is_some();
         Some(
             v_flex()
                 .w_full()
                 .border_b_1()
-                .border_color(colors.border_variant)
-                .bg(colors.surface_background)
+                .border_color(border)
                 .children(self.render_draft_bar(cx))
-                .children(self.render_findings_index(cx).map(|index| div().pt_2().child(index)))
+                .when(has_top, |header| {
+                    header.child(
+                        v_flex()
+                            .w_full()
+                            .px_3p5()
+                            .pt_3p5()
+                            .pb_2p5()
+                            .gap_2p5()
+                            .children(overview)
+                            .children(index),
+                    )
+                })
                 .when(!findings.general.is_empty(), |header| {
                     header.child(
                         v_flex()
@@ -1290,7 +1302,7 @@ impl Item for ChapterDiffView {
 impl Render for ChapterDiffView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let background = cx.theme().colors().editor_background;
-        if let Some(header) = self.render_findings_header(cx).map(IntoElement::into_any_element) {
+        if let Some(header) = self.render_findings_header(window, cx).map(IntoElement::into_any_element) {
             return v_flex()
                 .key_context(FINDINGS_CONTEXT)
                 .on_action(cx.listener(|this, action: &GoToFinding, window, cx| {
@@ -1314,28 +1326,5 @@ impl Render for ChapterDiffView {
                 view.child(div().flex_1().min_h_0().child(self.editor.clone()))
             })
             .child(self.render_nav(cx))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_findings_tab_shows_the_result_of_the_agent_review() {
-        let severities = ["Look", "High", "High", "High"];
-        assert_eq!(
-            findings_status(None, severities.into_iter()),
-            ("Done: 3 High findings".to_string(), Color::Success)
-        );
-        // Ask Claude of an older agent review with a findings session.
-        assert_eq!(
-            findings_status(Some(false), severities.into_iter()),
-            ("Sent to the agent review".to_string(), Color::Accent)
-        );
-        assert_eq!(
-            findings_status(Some(true), std::iter::empty()),
-            ("Done: No findings".to_string(), Color::Success)
-        );
     }
 }
