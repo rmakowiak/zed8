@@ -295,7 +295,7 @@ impl IssuePreview {
                     if entry.chip.is_some() { Color::Success } else { Color::Muted },
                 )),
             None => yours.child(
-                Label::new("Start review makes the worktree on the PR branch, then starts the agent review, the manual test and the guided review.")
+                Label::new("Start review makes the worktree on the PR branch, then starts the agent review, the acceptance test and the guided review.")
                     .size(LabelSize::Small)
                     .color(Color::Muted),
             ),

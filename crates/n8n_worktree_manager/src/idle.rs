@@ -77,7 +77,7 @@ fn program_name(row: &ProcessRow) -> &str {
 }
 
 /// The Claude Code processes above `pids`: the sessions that started the
-/// dev servers. A manual test runs in the worktree of the PR author or of
+/// dev servers. An acceptance test runs in the worktree of the PR author or of
 /// the review, and starts the servers of another worktree.
 pub fn claude_owners(rows: &[ProcessRow], pids: &[u32]) -> Vec<u32> {
     let by_pid: HashMap<u32, &ProcessRow> = rows.iter().map(|row| (row.pid, row)).collect();
@@ -377,7 +377,7 @@ mod tests {
             row(100, 1, "S", "/Applications/Zed8.app/Contents/MacOS/zed"),
             row(110, 100, "Ss", "/usr/bin/login -flp me /bin/zsh"),
             row(120, 110, "S", "-zsh"),
-            row(130, 120, "S+", "claude /manual-test --state x.json"),
+            row(130, 120, "S+", "claude /acceptance-test --state x.json"),
             row(140, 130, "S", "/bin/zsh -c source snapshot.sh && pnpm dev:be"),
             row(150, 140, "S", "/bin/sh /bin/pnpm dev:be"),
             row(160, 150, "S", "node /wt/n8n/context-554/n8n/node_modules/.bin/turbo run dev"),

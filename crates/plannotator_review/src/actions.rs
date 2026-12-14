@@ -1,4 +1,4 @@
-//! The review actions of the Review panel: Agent review, Manual test and
+//! The review actions of the Review panel: Agent review, Acceptance test and
 //! Guided review. Each one runs in its own Claude Code terminal thread.
 //!
 //! Zed keeps the thread of each action and the hidden actions in
@@ -34,7 +34,7 @@ impl ReviewAction {
     pub fn key(self) -> &'static str {
         match self {
             Self::AgentReview => "agent-review",
-            Self::ManualTest => "manual-test",
+            Self::ManualTest => "acceptance-test",
             Self::GuidedReview => "guided-review",
             Self::Verify => "verify",
             Self::Fix => "fix",
@@ -45,7 +45,7 @@ impl ReviewAction {
     pub fn title(self) -> &'static str {
         match self {
             Self::AgentReview => "Agent review",
-            Self::ManualTest => "Manual test",
+            Self::ManualTest => "Acceptance test",
             Self::GuidedReview => "Guided review",
             Self::Verify => "Verify",
             Self::Fix => "Fix",
@@ -73,7 +73,7 @@ impl ReviewAction {
         }
     }
 
-    /// Agent review and Guided review read the GitHub PR. Manual test runs
+    /// Agent review and Guided review read the GitHub PR. Acceptance test runs
     /// on the local branch.
     pub fn needs_pr(self) -> bool {
         !matches!(self, Self::ManualTest)
@@ -82,11 +82,11 @@ impl ReviewAction {
     /// The first prompt of the thread.
     pub fn command(self, state_file: &Path) -> String {
         let skill = match self {
-            Self::AgentReview => "/pr-review",
-            Self::ManualTest => "/manual-test",
-            Self::GuidedReview => "/zed-guided-review",
-            Self::Verify => "/review-verify",
-            Self::Fix => "/review-fix",
+            Self::AgentReview => "/sdlc:agent-review",
+            Self::ManualTest => "/sdlc:acceptance-test",
+            Self::GuidedReview => "/sdlc:guided-review",
+            Self::Verify => "/sdlc:review-verify",
+            Self::Fix => "/sdlc:review-fix",
         };
         format!("{skill} --state {}", state_file.display())
     }
@@ -101,7 +101,7 @@ pub struct ActionStore {
     /// Hidden action keys, by PR number. Hiding is per PR.
     #[serde(default)]
     pub hidden: BTreeMap<String, BTreeSet<String>>,
-    /// The `endedAt` of the manual test results that you opened, by target.
+    /// The `endedAt` of the acceptance test results that you opened, by target.
     /// Newer results go back into Needs you.
     #[serde(default)]
     pub seen_results: BTreeMap<String, String>,
@@ -335,6 +335,6 @@ mod tests {
     #[test]
     fn the_command_passes_the_progress_file() {
         let command = ReviewAction::AgentReview.command(Path::new("/tmp/a.json"));
-        assert_eq!(command, "/pr-review --state /tmp/a.json");
+        assert_eq!(command, "/sdlc:agent-review --state /tmp/a.json");
     }
 }

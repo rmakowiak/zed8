@@ -26,7 +26,7 @@ pub struct DraftView {
 
 struct ItemEdit {
     key: String,
-    /// Only a manual test case has a title that you can change.
+    /// Only an acceptance test case has a title that you can change.
     title: Option<Entity<Editor>>,
     body: Entity<Editor>,
 }
@@ -156,7 +156,7 @@ impl DraftView {
         let key = item.key.clone();
         let source = match item.source {
             Source::Agent => "agent",
-            Source::Manual => "manual test",
+            Source::Manual => "acceptance test",
             Source::You => "you",
         };
         let place = match (&item.path, item.line) {
@@ -356,7 +356,7 @@ impl Render for DraftView {
         let body = match &round {
             None => v_flex()
                 .p_6()
-                .child(Label::new("No round yet. Tick findings, flag manual test cases, or add your comments.").color(Color::Muted))
+                .child(Label::new("No round yet. Tick findings, flag acceptance test cases, or add your comments.").color(Color::Muted))
                 .into_any_element(),
             Some(round) => {
                 let items: Vec<AnyElement> = (0..round.items.len()).map(|ix| self.render_item(round, ix, cx)).collect();

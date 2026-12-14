@@ -31,7 +31,7 @@ impl ReviewEntry {
     }
 
     /// What Enter opens in the Review panel. A review with no worktree yet
-    /// starts the agent review, the manual test and the guided review.
+    /// starts the agent review, the acceptance test and the guided review.
     pub fn target(&self) -> OpenReview {
         if self.row.worktree.is_none() {
             return OpenReview::RunAll;

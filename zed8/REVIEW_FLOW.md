@@ -1,6 +1,6 @@
 # Review flow: draft, send, verify
 
-One review draft per PR collects items from the agent review, the manual test and the guided review. The draft is the only part that sends. Each send starts a round. When the fixes come back, Verify finds out which items they answer. Until then, it waits in standby.
+One review draft per PR collects items from the agent review, the acceptance test and the guided review. The draft is the only part that sends. Each send starts a round. When the fixes come back, Verify finds out which items they answer. Until then, it waits in standby.
 
 Mockups: https://claude.ai/artifact/9NQc11fQDEL3gL12vnghES
 
@@ -17,7 +17,7 @@ Mockups: https://claude.ai/artifact/9NQc11fQDEL3gL12vnghES
 All state is in `~/workspace/n8n-reviews/pr-<n>/`, so it survives a restart, a closed worktree and `prune --merged`.
 
 - `rounds/round-<n>.json`: the items, the summary, the decision and the destination. It also holds the commit that the sources ran at, the state, and the send result (review ID, comment IDs, URL, or thread ID).
-- `rounds/round-<n>/`: copies of the screenshots that the round attaches. A new manual test run cannot delete them.
+- `rounds/round-<n>/`: copies of the screenshots that the round attaches. A new acceptance test run cannot delete them.
 - `rounds/round-<n>.answers.json`: the fix thread's answer to each item (own PR only).
 - `rounds/round-<n>.verify.json`: the Verify result for each item, with evidence.
 - `review.lock`: one Zed8 window at a time writes the review.
@@ -43,7 +43,7 @@ All state is in `~/workspace/n8n-reviews/pr-<n>/`, so it survives a restart, a c
 | Ready | New commits exist, but nobody said the fixes are ready. "Verify now" shows. Nothing runs. |
 | Running | Read and Check run. They only read. |
 | Done | Each item has a result. The open items are in the next draft. |
-| Rerun pending | Done, and the manual test cases wait for your Start. |
+| Rerun pending | Done, and the acceptance test cases wait for your Start. |
 | Stale | New commits arrived after Verify. The results stay, and "Run again" shows. |
 | Interrupted | Zed8 quit during Running. Retry shows. Nothing restarts by itself. |
 | Failed | The run failed. The error and Retry show. |
@@ -57,7 +57,7 @@ These rules stop Verify from showing up without a reason, and stop double posts.
 2. A plain Approve does not arm Verify. New commits after an Approve show "N commits since your approval" with "Review the new commits".
 3. Verify starts by itself only on a clear signal: the author asks you to review again, or the fix thread writes its answers file. New commits alone only make the card Ready.
 4. One Verify runs per round. A second trigger during Running does nothing.
-5. Verify never starts the manual test rerun by itself, because it needs a build, a running n8n and the browser.
+5. Verify never starts the acceptance test rerun by itself, because it needs a build, a running n8n and the browser.
 6. Before a retry, Zed8 reconciles. If GitHub already has a review with the round's marker, Zed8 does not post again.
 7. Rounds are never deleted. A Sent round stays readable in the Draft tab.
 8. The draft keeps its own copy of each item. A rerun of a source never changes or deletes a ticked item.
@@ -66,7 +66,7 @@ These rules stop Verify from showing up without a reason, and stop double posts.
 
 ### S1. Someone else's PR, happy path
 
-1. You tick 6 agent findings, 2 manual test cases and 1 guided note. The composer shows 9 items.
+1. You tick 6 agent findings, 2 acceptance test cases and 1 guided note. The composer shows 9 items.
 2. You choose Request changes and press Submit. The round goes Draft, Sending, Sent. The Verify card shows Waiting.
 3. Arvin pushes 3 commits. The card shows Ready, and nothing runs.
 4. Arvin asks you to review again. Verify runs Read and Check, then shows Rerun pending for MT4 and MT10.
@@ -104,14 +104,14 @@ Each case names the seam that tests it. See "Seams under test".
 | C2 | A ticked finding | You untick it before the send | The item leaves the draft | draft |
 | C3 | A ticked finding | The agent review runs again and the finding comes back with the same file, line and text | The tab shows it as ticked. The draft has one item, not two. | draft (fingerprint) |
 | C4 | A ticked finding | The agent review runs again and the finding is gone | The item stays in the draft with "source no longer has it" | draft |
-| C5 | A ticked manual test case with a screenshot | The manual test runs again and replaces `evidence/` | The draft still shows the screenshot from `rounds/round-1/` | draft |
+| C5 | A ticked acceptance test case with a screenshot | The acceptance test runs again and replaces `evidence/` | The draft still shows the screenshot from `rounds/round-1/` | draft |
 | C6 | A guided note you wrote | Nothing | It is ticked by default. Claude's replies to it are not ticked. | draft |
 | C7 | A guided note on a line that is not in the PR diff | You send | The item goes in the review body as "file:line", not as an inline comment | send plan |
-| C8 | Agent review ran at a3ede3e, manual test at an older commit | You open the composer | It warns "sources ran on 2 commits" and names them | draft |
+| C8 | Agent review ran at a3ede3e, acceptance test at an older commit | You open the composer | It warns "sources ran on 2 commits" and names them | draft |
 | C9 | A ticked item | You edit its text in the Draft tab | The draft keeps your text. The source tab shows "edited in draft". | draft |
 | C10 | Zed8 restarts | You open the review | The draft has the same items, summary and decision | files |
 | C11 | A Sent round 1 | You tick a new finding | It goes into the round 2 draft, not into round 1 | draft |
-| C12 | A Sent round 1 with a flagged manual test case | Nothing, or you change its result or its comment | Unchanged, the case is handled: no round 2 draft starts for it, and the Manual test card and tab do not count it. Changed, it goes into the round 2 draft. Zed8 reads this from the sent rounds, not from `results.json`. | draft |
+| C12 | A Sent round 1 with a flagged acceptance test case | Nothing, or you change its result or its comment | Unchanged, the case is handled: no round 2 draft starts for it, and the Acceptance test card and tab do not count it. Changed, it goes into the round 2 draft. Zed8 reads this from the sent rounds, not from `results.json`. | draft |
 
 ### Decide
 
@@ -137,7 +137,7 @@ Each case names the seam that tests it. See "Seams under test".
 | G5 | You send at the drafted commit, and it still exists | GitHub accepts | Inline comments sit on the drafted commit and show as outdated where the code changed | send plan |
 | G6 | A force-push removed the drafted commit | You press Submit | Items whose lines are gone move to the body as "file:line". The preview shows which. | send plan |
 | G7 | GitHub rejects one inline comment (422, line not in the diff) | The review call fails | Failed, nothing posted (a review call is all or nothing). The item is marked, and Retry offers "move to body". | round state |
-| G8 | The manual test cases post as their own comment before the review | The comment posts and the review fails | Partial. Retry sends only the review and links the comment. | round state |
+| G8 | The acceptance test cases post as their own comment before the review | The comment posts and the review fails | Partial. Retry sends only the review and links the comment. | round state |
 | G9 | Sending | You press Submit again | Nothing happens. The button is off during Sending. | round state |
 | G10 | Zed8 quits during Sending | Zed8 starts again | Unknown, then reconcile by marker: Sent or Failed | reconcile |
 | G11 | Failed, but the review did reach GitHub (a timeout after the post) | You press Retry | Reconcile finds the marker. The round becomes Sent. Nothing posts twice. | reconcile |
@@ -189,7 +189,7 @@ Each case names the seam that tests it. See "Seams under test".
 | K7 | The item's file was deleted or renamed | Check runs | The item follows the rename. A deleted file gives "file removed", for you to judge. | verify check |
 | K8 | Files changed that no item covers | Check is done | The card offers "Review the N files" (one agent lens on them) | verify check |
 | K9 | The Claude run fails or hits a limit | Check runs | Failed, with the error and Retry. The round files are unchanged. | verify trigger |
-| K10 | A manual test case reran | The case fails again | Partly or not addressed, with both screenshots side by side | verify check |
+| K10 | An acceptance test case reran | The case fails again | Partly or not addressed, with both screenshots side by side | verify check |
 | K11 | Local n8n runs an older commit | You press Start on the rerun | Zed8 restarts it on the new commit first, or asks | verify check |
 
 ### Next round
@@ -228,13 +228,13 @@ These are pure functions over data, so the tests need no GitHub and no Zed windo
 
 ## Open questions
 
-- O1. Does `gh pr review` take `--attach` in gh 2.99 or newer? If yes, the manual test screenshots go in the review body, and G8 cannot happen. If no, the cases post as their own comment first (G8).
+- O1. Does `gh pr review` take `--attach` in gh 2.99 or newer? If yes, the acceptance test screenshots go in the review body, and G8 cannot happen. If no, the cases post as their own comment first (G8).
 - O2. Re-request: GitHub shows it as a `review_requested` event after your review. Zed8 needs to poll the PR timeline for it, or read it from `gh pr view --json reviewRequests`.
 - O3. Resolving threads needs the GraphQL `resolveReviewThread` call. `gh api graphql` can do it.
 
 ## Build 1 (2026-11-16)
 
-Code: `crates/plannotator_review/src/review_round.rs` (the rules, with tests), `review_send.rs` (files and GitHub calls), `panel/draft.rs` (composer, Verify card, header tools), `draft_view.rs` (the Draft tab), and `crates/work_panel/src/reviews.rs` (the Reviews tab). The skills are `review-verify` and `review-fix`. `pr-review` stops after gate 2 when Done says `ZED8-DRAFT:`.
+Code: `crates/plannotator_review/src/review_round.rs` (the rules, with tests), `review_send.rs` (files and GitHub calls), `panel/draft.rs` (composer, Verify card, header tools), `draft_view.rs` (the Draft tab), and `crates/work_panel/src/reviews.rs` (the Reviews tab). The skills are `review-verify` and `review-fix`. `agent-review` stops after gate 2 when Done says `ZED8-DRAFT:`.
 
 These parts of the spec are not built yet:
 
@@ -244,5 +244,5 @@ These parts of the spec are not built yet:
 - G4: Zed8 does not ask. The composer warns that the PR moved and sends at the drafted commit.
 - The fix thread is always a new thread (A7 and the thread picker are not built).
 - N3: fixed threads are not resolved.
-- K10 and K11: Verify does not rerun manual test cases. It marks them "needs a rerun".
+- K10 and K11: Verify does not rerun acceptance test cases. It marks them "needs a rerun".
 - The Draft tab shows the items but cannot edit their text, and has no GitHub preview.

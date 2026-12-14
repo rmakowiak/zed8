@@ -1,22 +1,22 @@
-# Manual test: your own cases, marked screenshots, and Draft edits
+# Acceptance test: your own cases, marked screenshots, and Draft edits
 
 Status: decided on 2026-11-17. See Decisions.
 
 This adds three things to the review flow:
 
-1. You report a manual test case yourself, with text and steps.
+1. You report an acceptance test case yourself, with text and steps.
 2. You report a screenshot with your own text and no steps, for example a UX issue.
 3. You change the text of any item in the Draft tab before you send the round.
 
 ## Today
 
-- The `manual-test` skill writes `results.json`. The Manual test tab shows its cases. If you turn on "Add to review draft", the case goes into the draft. You can add a comment and pick screenshots.
+- The `acceptance-test` skill writes `results.json`. The Acceptance test tab shows its cases. If you turn on "Add to review draft", the case goes into the draft. You can add a comment and pick screenshots.
 - You cannot add a case yourself. A screenshot is only a file that the skill took.
 - The Draft tab can only tick and untick items. `Item.edited` exists in the round file, but nothing sets it. REVIEW_FLOW.md C9 says what an edit must do. It is not built.
 
 ## 1. Report a case
 
-- The Manual test tab toolbar gets a "New case" button. The Review panel Manual test card gets "Report a case". If no `results.json` exists yet, the tab opens empty with "New case".
+- The Acceptance test tab toolbar gets a "New case" button. The Review panel Acceptance test card gets "Report a case". If no `results.json` exists yet, the tab opens empty with "New case".
 - "New case" asks for the kind first:
   - Steps: Title, Steps (one per line), Expected, Observed, Result (Fail, Blocked or Pass), Screenshots.
   - Screenshot: Title, your text, Screenshots. It has no steps and no result. Use it for a UX issue or a question about what you see.
@@ -34,7 +34,7 @@ A case gets a screenshot in four ways:
 3. Add a file from disk.
 4. Pick a screenshot that the skill already took.
 
-Zed8 copies each file into `manual-test/you/`. You can remove a screenshot from your case. Zed8 does not draw on the image.
+Zed8 copies each file into `acceptance-test/you/`. You can remove a screenshot from your case. Zed8 does not draw on the image.
 
 ## 3. Edit in the Draft tab
 

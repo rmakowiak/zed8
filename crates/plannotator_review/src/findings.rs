@@ -1,15 +1,15 @@
-//! Gate 2 of the agent review in Zed: the findings that `pr-review` posts
+//! Gate 2 of the agent review in Zed: the findings that `agent-review` posts
 //! into its Plannotator code review session as external annotations
 //! (`GET /api/external-annotations`), and the message that Approve and Send
 //! feedback send back. The message has the shape of Plannotator's own
-//! export, which step 4 of `pr-review` reads.
+//! export, which step 4 of `agent-review` reads.
 
 use crate::guide::{GuideDiff, GuideNote};
 use editor::ExportedReviewComment;
 use serde::Deserialize;
 use std::{collections::BTreeMap, path::Path};
 
-/// The first line of Done at gate 2. `pr-review` reads it and posts nothing,
+/// The first line of Done at gate 2. `agent-review` reads it and posts nothing,
 /// because the Zed8 review draft posts.
 pub const ZED8_DRAFT_NOTE: &str = "ZED8-DRAFT: Gate 2 is done. The Zed8 review draft posts to GitHub, so do not post anything. Save the findings as step 4 says, mark the run done, and stop.";
 
@@ -145,7 +145,7 @@ pub fn message(inline: &[ExportedReviewComment], general: &[String], worktree: &
 }
 
 /// The message of Done at gate 2: `message` behind the note that stops
-/// `pr-review` from posting.
+/// `agent-review` from posting.
 pub fn approval(message: &str) -> String {
     format!("{ZED8_DRAFT_NOTE}\n\n{message}")
 }
@@ -169,7 +169,7 @@ pub fn untouched_message(annotations: &[ExternalAnnotation], changed_files: &[St
     message(&inline, &general, worktree)
 }
 
-/// The findings that `pr-review` saved in `findings-merged.json`, as the
+/// The findings that `agent-review` saved in `findings-merged.json`, as the
 /// annotations of a gate 2 session, so the card shows them after the session.
 pub fn saved_findings(json: &str) -> anyhow::Result<Vec<ExternalAnnotation>> {
     // Lines are numbers or strings, depending on the run that wrote the file.
@@ -226,7 +226,7 @@ pub fn saved_findings(json: &str) -> anyhow::Result<Vec<ExternalAnnotation>> {
             }
             ExternalAnnotation {
                 id: first_text(finding, &["id"]),
-                source: Some("pr-review".to_string()),
+                source: Some("agent-review".to_string()),
                 scope: Some(match (&file, line_start) {
                     (Some(_), Some(_)) => "line",
                     (Some(_), None) => "file",
@@ -246,7 +246,7 @@ pub fn saved_findings(json: &str) -> anyhow::Result<Vec<ExternalAnnotation>> {
         .collect())
 }
 
-/// The folder where `pr-review` keeps the agent review of PR `pr`. A review
+/// The folder where `agent-review` keeps the agent review of PR `pr`. A review
 /// of an existing worktree uses the worktree name as its folder, not
 /// `pr-<n>`, so the folder of the worktree counts when its `pr.json` names
 /// the same PR.
@@ -315,7 +315,7 @@ mod tests {
         std::fs::create_dir_all(&by_worktree).unwrap();
         std::fs::write(by_worktree.join("review.md"), "## Summary\n\nOk.").unwrap();
         std::fs::write(by_worktree.join("pr.json"), r#"{"number":44017}"#).unwrap();
-        // The pr-<n> folder holds only the rounds and the manual test.
+        // The pr-<n> folder holds only the rounds and the acceptance test.
         std::fs::create_dir_all(reviews.path().join("pr-44017").join("rounds")).unwrap();
         assert_eq!(agent_review_dir(reviews.path(), 44017, root), Some(by_worktree));
         // A worktree folder of an older PR is not this review.

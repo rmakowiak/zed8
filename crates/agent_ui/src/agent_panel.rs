@@ -2009,7 +2009,7 @@ impl AgentPanel {
     }
 
     /// Zed8: a new terminal thread with a name that runs `command`, such as
-    /// `claude "/pr-review"`. The Review panel starts its actions with it.
+    /// `claude "/sdlc:agent-review"`. The Review panel starts its actions with it.
     pub fn new_named_terminal(
         &mut self,
         title: SharedString,

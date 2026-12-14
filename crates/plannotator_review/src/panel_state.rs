@@ -43,7 +43,7 @@ pub struct PanelState {
     pub actions: ActionStore,
     /// The progress that each started action reports.
     pub progress: BTreeMap<ReviewAction, ActionProgress>,
-    /// The `results.json` of the manual test of this branch, and its path.
+    /// The `results.json` of the acceptance test of this branch, and its path.
     pub manual_results: Option<(PathBuf, ManualTestResults)>,
     /// The labels and the preview of the PR. Refreshed with the PR.
     pub tools: Option<PrTools>,
@@ -183,7 +183,7 @@ pub fn load_state(roots: Vec<PathBuf>, previous: PanelState) -> PanelState {
         None => Default::default(),
     };
     let manual_results = actions::review_target(pr.as_ref().map(|pr| pr.number), branch.as_deref())
-        .map(|target| crate::paths::reviews_dir().join(target).join("manual-test").join("results.json"))
+        .map(|target| crate::paths::acceptance_results(&target))
         .and_then(|path| Some((path.clone(), manual_test_view::load_results(&path)?)));
     let me = root.as_deref().filter(|_| pr.is_some()).map(review_send::me).unwrap_or_default();
     let review_dir = pr.as_ref().map(|pr| review_send::review_dir(pr.number));

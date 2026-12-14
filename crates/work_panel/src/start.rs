@@ -210,9 +210,28 @@ fn confirm_start(
 /// Opens the worktree as a group of this window and focuses it. It never
 /// opens a new window. With `provision`, the setup runs in a terminal there,
 /// and with `claude_after_setup`, Claude Code starts when the setup succeeds.
-/// With `then`, the Review panel of the worktree opens on that target.
+/// With `then`, the Review panel of the worktree opens on that target. A
+/// target that starts review threads waits for the setup to succeed.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn open_worktree(
+    workspace: WeakEntity<Workspace>,
+    manager: Arc<Manager>,
+    name: String,
+    provision: bool,
+    claude_after_setup: bool,
+    then: Option<OpenReview>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    // Up next calls this while it updates its panel. Activating the worktree
+    // reads every panel of that workspace, Up next too, which would panic.
+    window.defer(cx, move |window, cx| {
+        open_worktree_now(workspace, manager, name, provision, claude_after_setup, then, window, cx)
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_worktree_now(
     workspace: WeakEntity<Workspace>,
     manager: Arc<Manager>,
     name: String,
@@ -241,14 +260,17 @@ pub(crate) fn open_worktree(
     window
         .spawn(cx, async move |cx| {
             let opened = opened.await?;
-            if let Some(target) = then {
-                cx.update(|window, cx| {
-                    opened.update(cx, |workspace, cx| plannotator_review::open_review(workspace, target, window, cx))
-                })?;
+            // The review threads run on the built worktree: the acceptance
+            // test starts the instance. So they wait for the setup.
+            let after_setup = then.filter(|target| provision && target.starts_threads());
+            if after_setup.is_some() {
+                open_review_when_loaded(&opened, OpenReview::Panel, cx).await?;
+            }
+            if let Some(target) = then.filter(|_| after_setup.is_none()) {
+                open_review_when_loaded(&opened, target, cx).await?;
                 // A review gets a Claude thread, so the worktree shows in the
-                // thread dock. Run agent review, Run manual test and a new
-                // review start their own threads.
-                let starts_own_thread = matches!(target, OpenReview::RunAgentReview | OpenReview::RunManualTest | OpenReview::RunAll);
+                // thread dock.
+                let starts_own_thread = target.starts_threads();
                 let has_thread = cx.update(|_, cx| {
                     agent_ui::terminal_thread_metadata_store::TerminalThreadMetadataStore::try_global(cx)
                         .is_some_and(|store| {
@@ -269,11 +291,7 @@ pub(crate) fn open_worktree(
                     let title = format!("Review {}", name.to_uppercase());
                     cx.update(|window, cx| spawn_claude(&opened, title, Some(checkout.clone()), None, window, cx))?;
                     // The Review panel stays in front: it is where the review starts.
-                    cx.update(|window, cx| {
-                        opened.update(cx, |workspace, cx| {
-                            plannotator_review::open_review(workspace, OpenReview::Panel, window, cx)
-                        })
-                    })?;
+                    open_review_when_loaded(&opened, OpenReview::Panel, cx).await?;
                 }
             }
             if !provision {
@@ -298,7 +316,7 @@ pub(crate) fn open_worktree(
                 panel.update(cx, |panel, cx| panel.spawn_task(&task, window, cx))
             })?;
             let terminal = spawn.await?;
-            if !claude_after_setup {
+            if !claude_after_setup && after_setup.is_none() {
                 return Ok(());
             }
             let Some(terminal) = terminal.upgrade() else {
@@ -306,12 +324,45 @@ pub(crate) fn open_worktree(
             };
             let finished = cx.update(|_, cx| terminal.read(cx).wait_for_completed_task(cx))?;
             let status = finished.await;
-            if status.is_some_and(|status| status.success()) {
+            if !status.is_some_and(|status| status.success()) {
+                if after_setup.is_some() {
+                    cx.update(|_, cx| {
+                        toast(
+                            &opened.downgrade(),
+                            format!("The setup of {name} failed, so the reviews did not start. Fix the setup, then start them in the Review panel."),
+                            cx,
+                        )
+                    })?;
+                }
+                return Ok(());
+            }
+            if let Some(target) = after_setup {
+                open_review_when_loaded(&opened, target, cx).await?;
+            } else {
                 cx.update(|window, cx| spawn_claude(&opened, name.to_uppercase(), Some(checkout), None, window, cx))?;
             }
             Ok(())
         })
         .detach_and_log_err(cx);
+}
+
+/// Opens `target` in the Review panel of `workspace`, once the panel is
+/// loaded: a new workspace loads its panels after it opens.
+async fn open_review_when_loaded(
+    workspace: &Entity<Workspace>,
+    target: OpenReview,
+    cx: &mut gpui::AsyncWindowContext,
+) -> anyhow::Result<()> {
+    for _ in 0..50 {
+        let opened = cx.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| plannotator_review::open_review(workspace, target, window, cx))
+        })?;
+        if opened {
+            return Ok(());
+        }
+        cx.background_executor().timer(Duration::from_millis(100)).await;
+    }
+    anyhow::bail!("The Review panel did not load, so {target:?} did not open")
 }
 
 fn provision_task(manager: &Manager, name: &str) -> SpawnInTerminal {

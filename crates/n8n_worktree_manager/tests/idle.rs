@@ -139,15 +139,15 @@ fn a_busy_claude_session_in_another_worktree_keeps_the_dev_servers_it_started() 
     let fixture = fixture();
     let meta = add_worktree(&fixture, "pr-1", 0, |_| {});
     let elsewhere = fixture.wt_home.join("n8n").join("author").join("n8n");
-    session_transcript(&fixture, &elsewhere, "manual-test", minutes_ago(2));
+    session_transcript(&fixture, &elsewhere, "acceptance-test", minutes_ago(2));
     std::fs::write(
         fixture.claude_dir.join("sessions").join("130.json"),
-        r#"{"pid":130,"sessionId":"manual-test"}"#,
+        r#"{"pid":130,"sessionId":"acceptance-test"}"#,
     )
     .expect("session file");
     fixture.system.respond(
         "ps -axo",
-        Output::ok("130 1 S claude /manual-test\n140 130 Ss /bin/zsh -c pnpm dev:be\n150 140 S node ./bin/n8n\n"),
+        Output::ok("130 1 S claude /acceptance-test\n140 130 Ss /bin/zsh -c pnpm dev:be\n150 140 S node ./bin/n8n\n"),
     );
     fixture
         .system
@@ -155,7 +155,7 @@ fn a_busy_claude_session_in_another_worktree_keeps_the_dev_servers_it_started() 
 
     assert!(names(&fixture, &HashMap::new()).is_empty());
 
-    session_transcript(&fixture, &elsewhere, "manual-test", minutes_ago(40));
+    session_transcript(&fixture, &elsewhere, "acceptance-test", minutes_ago(40));
     assert_eq!(names(&fixture, &HashMap::new()), ["pr-1"]);
 }
 

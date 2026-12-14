@@ -63,7 +63,7 @@ pub(crate) fn init(cx: &mut App) {
 async fn tick(manager: &Arc<Manager>, state: &mut AutoStop, cx: &mut AsyncApp) -> anyhow::Result<()> {
     let now = SystemTime::now();
     let envs = manager.settings().envs_dir();
-    // With Zed in the background, for example during a manual test in the
+    // With Zed in the background, for example during an acceptance test in the
     // browser, the worktree you looked at last stays active.
     if let Some(shown) = cx.update(|cx| shown_worktrees(&envs, cx)) {
         state.last_shown = shown;

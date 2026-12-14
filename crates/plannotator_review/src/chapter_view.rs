@@ -878,12 +878,21 @@ impl ChapterDiffView {
         }
     }
 
+    /// An open overview takes the whole tab, so a long one with diagrams
+    /// reads as a page. A click on the chapter header closes it and shows the
+    /// diff.
+    fn shows_full_overview(&self) -> bool {
+        self.overview_open && self.overview.is_some()
+    }
+
     fn render_intro(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors();
         let mut style = MarkdownStyle::themed(MarkdownFont::Agent, window, cx);
         style.container_style.text.color = Some(colors.text_muted);
         let open = self.overview_open;
+        let full_page = self.shows_full_overview();
         v_flex()
+            .when(full_page, |card| card.flex_1().min_h_0())
             .mx_3()
             .mt_2()
             .mb_1()
@@ -943,7 +952,8 @@ impl ChapterDiffView {
                 card.child(
                     div()
                         .id("chapter-overview")
-                        .max_h(px(260.))
+                        .flex_1()
+                        .min_h_0()
                         .overflow_y_scroll()
                         .child(MarkdownElement::new(overview, style)),
                 )
@@ -1002,10 +1012,15 @@ impl ChapterDiffView {
         self.editor.read(cx).rhs_editor().clone()
     }
 
-    pub fn scroll_to_file(&self, file: &str, window: &mut Window, cx: &mut App) {
+    /// Shows the diff of `file`, so it closes a full-page overview.
+    pub fn scroll_to_file(&mut self, file: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some((_, path_key)) = self.path_keys.iter().find(|(path, _)| path == file) else {
             return;
         };
+        if self.overview_open {
+            self.overview_open = false;
+            cx.notify();
+        }
         let rhs_editor = self.rhs_editor(cx);
         let multibuffer = rhs_editor.read(cx).buffer().clone();
         let Some(position) = multibuffer.read(cx).location_for_path(path_key, cx) else {
@@ -1285,7 +1300,9 @@ impl Render for ChapterDiffView {
             .bg(cx.theme().colors().editor_background)
             .children(self.render_draft_bar(cx))
             .child(self.render_intro(window, cx))
-            .child(div().flex_1().min_h_0().child(self.editor.clone()))
+            .when(!self.shows_full_overview(), |view| {
+                view.child(div().flex_1().min_h_0().child(self.editor.clone()))
+            })
             .child(self.render_nav(cx))
     }
 }

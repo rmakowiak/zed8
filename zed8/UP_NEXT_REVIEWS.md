@@ -60,10 +60,10 @@ CI red, conflicts and cubic findings are the author's job on a review. They show
 
 ## Actions
 
-- Enter: Start review. With no worktree, this makes the worktree on the PR head branch, as Start work does now. Then it opens the Review panel on the tab that the review state names. The button on hover says "Start review" or "Open review".
+- Enter: Start review. With no worktree, this makes the worktree on the PR head branch, as Start work does now, and opens the Review panel. When the setup succeeds, the agent review, the acceptance test and the guided review start, each in its own thread. If the setup fails, no review starts and a toast says so. With a worktree, Enter opens the Review panel on the tab that the review state names. The button on hover says "Start review" or "Open review".
 - Space: the preview tab, with a Pull request card and a "Your review in Zed8" card.
 - ⌘.: the actions menu. ⌘K starts the chords of Zed (⌘K ⌘S and others), so it waited one second before it opened the menu.
-  - Open review, Open preview, Run agent review, Run manual test.
+  - Open review, Open preview, Run agent review, Run acceptance test.
   - Files changed on GitHub, Open in Linear, Ask Claude about it.
   - Copy branch, Copy PR link, Hide until re-requested.
 - The filter matches the key, the title, the author and the PR number.

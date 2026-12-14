@@ -1,9 +1,9 @@
 # Progress file of a review action
 
-The Review panel of Zed8 starts each review action (Agent review, Manual test, Guided review) in its own Claude thread. The first prompt names the skill and a progress file:
+The Review panel of Zed8 starts each review action (Agent review, Acceptance test, Guided review) in its own Claude thread. The first prompt names the skill and a progress file:
 
 ```
-/pr-review --state ~/.plannotator/zed-actions/<worktree>/agent-review.json
+/sdlc:agent-review --state ~/.plannotator/zed-actions/<worktree>/agent-review.json
 ```
 
 The skill writes that file each time its step changes. Zed reads it every 2 seconds and shows it on the card of the action. Without `--state`, the skill writes no progress file.
@@ -34,9 +34,9 @@ One JSON object. Every field is optional. Write the whole object each time, with
 
 | Action | Skill | Steps |
 |---|---|---|
-| Agent review | `pr-review` | Plan, Lenses, Findings, Post |
-| Manual test | `manual-test` | Charter, Instance, Run, Results |
-| Guided review | `zed-guided-review` | Guide, Chapters, Feedback |
+| Agent review | `agent-review` | Plan, Lenses, Findings, Post |
+| Acceptance test | `acceptance-test` | Charter, Instance, Run, Results |
+| Guided review | `guided-review` | Guide, Chapters, Feedback |
 | Verify | `review-verify` | Read, Check, Rerun, Result |
 | Fix | `review-fix` | Read, Fix, Push, Answers |
 

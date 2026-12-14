@@ -1,7 +1,7 @@
 //! "Review PR": asks Claude Code, running in a Zed terminal of this worktree,
 //! to write a guided review and start a Plannotator session. Also finds the
 //! Claude terminals, and the one behind each session. The skill
-//! `zed-guided-review` in `~/.claude/skills/` holds the steps for Claude.
+//! `sdlc:guided-review` of the sdlc plugin holds the steps for Claude.
 
 use crate::{panel::ReviewPanel, session::Session};
 use agent_ui::TerminalId;
@@ -25,7 +25,7 @@ actions!(
 );
 
 /// What Claude Code receives in the terminal.
-const REVIEW_COMMAND: &str = "/zed-guided-review";
+const REVIEW_COMMAND: &str = "/sdlc:guided-review";
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]

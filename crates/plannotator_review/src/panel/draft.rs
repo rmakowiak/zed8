@@ -999,7 +999,7 @@ impl ReviewPanel {
                 )
                 .child(
                     Label::new(if empty_note {
-                        "Nothing in the draft yet. Tick findings, flag manual test cases, or add your comments."
+                        "Nothing in the draft yet. Tick findings, flag acceptance test cases, or add your comments."
                             .to_string()
                     } else {
                         chips.join(" · ")
@@ -1068,7 +1068,7 @@ impl ReviewPanel {
                 .child(
                     Label::new(match destination {
                         Destination::GitHub if own_pr => "Your own PR: GitHub allows only a comment. The menu sends to a coding agent instead.",
-                        Destination::GitHub => "One GitHub review: inline comments, the summary, and the manual test cases.",
+                        Destination::GitHub => "One GitHub review: inline comments, the summary, and the acceptance test cases.",
                         Destination::Agent => "A new Claude thread fixes the items and answers each one.",
                     })
                     .size(LabelSize::Small)

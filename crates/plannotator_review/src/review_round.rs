@@ -1,5 +1,5 @@
 //! The review draft and its rounds (`zed8/REVIEW_FLOW.md`). One draft per PR
-//! collects items from the agent review, the manual test and your own
+//! collects items from the agent review, the acceptance test and your own
 //! comments. Only the draft sends, and each send is a round. Everything here
 //! is plain data, so the rules are tested without GitHub or a window.
 
@@ -106,14 +106,14 @@ pub struct Item {
     pub line_end: Option<u32>,
     #[serde(default)]
     pub severity: Option<String>,
-    /// A manual test case: "MT4 · Blocked update cannot be ticked".
+    /// An acceptance test case: "MT4 · Blocked update cannot be ticked".
     #[serde(default)]
     pub title: Option<String>,
     pub body: String,
-    /// Copies in the round folder, so a new manual test run cannot remove them.
+    /// Copies in the round folder, so a new acceptance test run cannot remove them.
     #[serde(default)]
     pub attachments: Vec<PathBuf>,
-    /// The result of a manual test case when it joined the round: `pass`,
+    /// The result of an acceptance test case when it joined the round: `pass`,
     /// `fail` or `blocked`. The body does not say it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub case_status: Option<String>,
@@ -157,7 +157,7 @@ pub struct SentInfo {
     pub review_id: Option<u64>,
     #[serde(default)]
     pub review_url: String,
-    /// The manual test cases, posted as their own comment before the review.
+    /// The acceptance test cases, posted as their own comment before the review.
     #[serde(default)]
     pub manual_comment_url: String,
     /// GitHub review comment of each inline item, by item key.
@@ -223,7 +223,7 @@ pub struct Round {
     pub verify: Option<VerifyRecord>,
 }
 
-/// The hidden line in every review body and manual test comment of a round,
+/// The hidden line in every review body and acceptance test comment of a round,
 /// so Zed8 finds its own posts after a crash or a timeout.
 pub fn marker(pr: u64, round: u32) -> String {
     format!("<!-- zed8 pr-{pr} round-{round} -->")
@@ -299,7 +299,7 @@ impl Round {
     }
 }
 
-/// When the newest sent round with manual test cases left Zed8, to GitHub or
+/// When the newest sent round with acceptance test cases left Zed8, to GitHub or
 /// to the fix thread.
 pub fn manual_cases_sent_at(rounds: &[Round]) -> Option<std::time::SystemTime> {
     rounds
@@ -332,7 +332,7 @@ pub fn manual_case_sent(rounds: &[Round], case: &ManualCase) -> bool {
         })
 }
 
-/// A manual test case as the draft sees it.
+/// An acceptance test case as the draft sees it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ManualCase {
     pub id: String,
@@ -607,8 +607,8 @@ pub fn plan(round: &Round, context: &PlanContext) -> Plan {
     body_parts.push(marker(round.pr, round.number));
     let manual = manual_alone.then(|| {
         let mut parts = vec![match manual.len() {
-            1 => "Manual test: 1 case to look at.".to_string(),
-            count => format!("Manual test: {count} cases to look at."),
+            1 => "Acceptance test: 1 case to look at.".to_string(),
+            count => format!("Acceptance test: {count} cases to look at."),
         }];
         let mut attachments = Vec::new();
         for item in &manual {

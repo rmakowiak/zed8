@@ -37,10 +37,19 @@ pub fn claude_terminal_sessions_file() -> PathBuf {
     plannotator_dir().join("zed-claude-terminal-sessions.json")
 }
 
-/// The review folders of the `pr-review` and `manual-test` skills, one for
+/// The review folders of the `agent-review` and `acceptance-test` skills, one for
 /// each target such as `pr-43508`.
 pub fn reviews_dir() -> PathBuf {
     util::paths::home_dir().join("workspace").join("n8n-reviews")
+}
+
+/// The `results.json` of the acceptance test of `target`. A review from
+/// before the skill was renamed keeps its results in `manual-test`.
+pub fn acceptance_results(target: &str) -> PathBuf {
+    let review = reviews_dir().join(target);
+    let current = review.join("acceptance-test").join("results.json");
+    let old = review.join("manual-test").join("results.json");
+    if !current.exists() && old.exists() { old } else { current }
 }
 
 /// The review actions of each worktree: their threads and their progress.

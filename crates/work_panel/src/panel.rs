@@ -59,7 +59,7 @@ actions!(
         CopyUrl,
         /// Starts the agent review of the selected review row in its worktree.
         RunAgentReview,
-        /// Starts the manual test of the selected review row in its worktree.
+        /// Starts the acceptance test of the selected review row in its worktree.
         RunManualTest,
         /// Opens the "Files changed" tab of the selected review PR on GitHub.
         OpenFilesChanged,
@@ -553,7 +553,7 @@ impl WorkPanel {
                     .action(entry.start_label(), Box::new(StartWork))
                     .action("Open preview", Box::new(OpenPreview))
                     .action("Run agent review", Box::new(RunAgentReview))
-                    .action("Run manual test", Box::new(RunManualTest))
+                    .action("Run acceptance test", Box::new(RunManualTest))
                     .separator()
                     .action("Files changed on GitHub", Box::new(OpenFilesChanged))
                     .when(entry.review.issue.is_some(), |menu| menu.action("Open in Linear", Box::new(OpenInLinear)))

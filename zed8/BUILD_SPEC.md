@@ -62,8 +62,8 @@ All five steps work, tested by hand on 2026-11-11 against PR #43508 and a test s
 4. Review panel and chapters. Done:
    - The dock panel shows the guide, its chapters with reviewed ticks, the session, and the Claude thread.
    - A chapter opens a diff tab with only its files. Claude's notes are inline threads that you can reply to.
-   - "Review PR" (panel button or command palette) and "Start session" type `/zed-guided-review` into the Claude Code terminal thread of the Agent panel, or into a terminal that runs `claude`. If none runs, Zed starts `claude` in a new terminal with the command.
-   - The skill `~/.claude/skills/zed-guided-review` writes the guide, imports it, and starts the session with `--gate`.
+   - "Review PR" (panel button or command palette) and "Start session" type `/sdlc:guided-review` into the Claude Code terminal thread of the Agent panel, or into a terminal that runs `claude`. If none runs, Zed starts `claude` in a new terminal with the command.
+   - The skill `sdlc:guided-review` writes the guide, imports it, and starts the session with `--gate`.
    - The panel warns when the local HEAD is not the PR head.
    - The panel opens without focus when a new guide or session appears.
 5. Spec review. Done:
@@ -75,7 +75,7 @@ All five steps work, tested by hand on 2026-11-11 against PR #43508 and a test s
 
 Mockups: https://claude.ai/artifact/3xT22RtkpWWSdee7jQ6CSZ. The decisions come from a question round on 2026-11-13.
 
-The Review panel shows three review actions as cards: Agent review (`/pr-review`), Manual test (`/manual-test`) and Guided review (`/zed-guided-review`). Each one runs in its own Claude terminal thread with the name of the action. They can run at the same time.
+The Review panel shows three review actions as cards: Agent review (`/sdlc:agent-review`), Acceptance test (`/sdlc:acceptance-test`) and Guided review (`/sdlc:guided-review`). Each one runs in its own Claude terminal thread with the name of the action. They can run at the same time.
 
 Decisions:
 
@@ -83,15 +83,15 @@ Decisions:
 - Each skill writes its progress to `~/.plannotator/zed-actions/<worktree>/<action>.json`, in the format of `zed8/progress-format.md`. Zed passes the path with `--state`. The question round chose the review folder, but Zed picks the path so that the panel also works outside n8n.
 - Needs you lists only real gates: plans, charters, gate 2 findings, test results, and the Create PR confirm. Each row names its action or its thread, and shows how long it waited.
 - A hidden action stays hidden for this PR only.
-- Start runs each skill in the worktree of the window. `pr-review` does not create a second worktree then, so its sessions stay in this window.
-- A failed manual test case goes into the review body by default, never inline.
+- Start runs each skill in the worktree of the window. `agent-review` does not create a second worktree then, so its sessions stay in this window.
+- A failed acceptance test case goes into the review body by default, never inline.
 - Create PR adds the flags picked before the PR as `flag:` labels.
 - Plan mode sessions of Claude Code (mode `plan`) count as specs.
 
 Build order:
 
 1. Panel overview: Needs you, the three cards with Start, step bars and hiding. Done on 2026-11-13, not tested by hand yet.
-2. The Manual test results tab, from `manual-test/results.json`. Done on 2026-11-13: `manual_test_view.rs`. Every case with its proof: an image, a GIF with its frames, or a transcript. The Include box writes back into `results.json`.
+2. The Acceptance test results tab, from `acceptance-test/results.json`. Done on 2026-11-13: `manual_test_view.rs`. Every case with its proof: an image, a GIF with its frames, or a transcript. The Include box writes back into `results.json`.
 3. Gate 2 findings in Zed, from the Plannotator external annotations. Done on 2026-11-13: `findings.rs` and the findings mode of `chapter_view.rs`. The tab shows every changed file with each finding as a thread. Edit sends a PATCH to the session. Delete stays in Zed until you send. Approve and Send feedback post the message to `/api/feedback`.
 4. Feature flags and the preview environment, as in the Raycast My Work extension. Done on 2026-11-13: `tools.rs` and the Tools section. `gh` reads the labels and the n8n-assistant preview comment every 60 seconds. The picker lists PostHog Staging flags when `POSTHOG_PERSONAL_API_KEY` is set, and the `flag:` labels of the repo. Apply asks first, then changes labels with `gh`. Local n8n reads its port from `../meta.json`.
 5. The screen for a branch without a PR, with Create PR. Done on 2026-11-13. Flags picked without a PR wait in the action store, and the Create PR thread gets them in its prompt.

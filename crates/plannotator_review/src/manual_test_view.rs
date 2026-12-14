@@ -1,5 +1,5 @@
-//! The Manual test results tab: every test case of the `manual-test` skill
-//! with its proof. The skill writes `results.json` into the `manual-test`
+//! The Acceptance test results tab: every test case of the `acceptance-test` skill
+//! with its proof. The skill writes `results.json` into the `acceptance-test`
 //! folder of the review. The tab reads it, shows the evidence files, and
 //! writes back the "Include in the PR review" box of each case.
 
@@ -54,10 +54,10 @@ pub struct TestCase {
     pub status: String,
     #[serde(default)]
     pub error: String,
-    /// Paths relative to the `manual-test` folder.
+    /// Paths relative to the `acceptance-test` folder.
     #[serde(default)]
     pub evidence: Vec<String>,
-    /// Flagged for the PR: Post to PR sends it, and `pr-review` puts it in
+    /// Flagged for the PR: Post to PR sends it, and `agent-review` puts it in
     /// its review body until it is posted.
     #[serde(default)]
     pub include: bool,
@@ -68,7 +68,7 @@ pub struct TestCase {
     /// image or GIF of the case.
     #[serde(default)]
     pub attach: Option<Vec<String>>,
-    /// When the Manual test thread posted the case on the PR.
+    /// When the Acceptance test thread posted the case on the PR.
     #[serde(default)]
     pub posted_at: String,
     /// `you` for a case that you reported in the tab. The skill keeps
@@ -261,7 +261,7 @@ pub fn pr_comment(results: &ManualTestResults, folder: &Path) -> PrComment {
         1 => "1 case to look at".to_string(),
         count => format!("{count} cases to look at"),
     };
-    let mut parts = vec![format!("Manual test on {place}. {count}.")];
+    let mut parts = vec![format!("Acceptance test on {place}. {count}.")];
     let mut attachments = Vec::new();
     for case in &cases {
         parts.push(format!("### {} · {}", case.id, case.title));
@@ -967,7 +967,7 @@ impl ManualTestView {
                 .gap_1()
                 .child(Label::new("No test cases yet.").color(Color::Muted))
                 .child(
-                    Label::new("Run Manual test in the Review panel, or report a case with New case.")
+                    Label::new("Run Acceptance test in the Review panel, or report a case with New case.")
                         .size(LabelSize::Small)
                         .color(Color::Muted),
                 )
@@ -1336,7 +1336,7 @@ impl ManualTestView {
                 let (view, skill_images) = (view.clone(), skill_images.clone());
                 Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
                     if skill_images.is_empty() {
-                        return menu.header("The manual test has no screenshots yet");
+                        return menu.header("The acceptance test has no screenshots yet");
                     }
                     for (id, file) in skill_images {
                         let name = Path::new(&file).file_name().and_then(|name| name.to_str()).unwrap_or("").to_string();
@@ -1644,7 +1644,7 @@ impl Item for ManualTestView {
     }
 
     fn tab_content_text(&self, _detail: usize, _cx: &App) -> SharedString {
-        format!("Manual test · {}", self.results.target).into()
+        format!("Acceptance test · {}", self.results.target).into()
     }
 
     fn tab_tooltip_text(&self, _cx: &App) -> Option<SharedString> {
@@ -1733,16 +1733,16 @@ mod tests {
             ]}"#,
         )
         .unwrap();
-        let comment = pr_comment(&results, Path::new("/r/manual-test"));
+        let comment = pr_comment(&results, Path::new("/r/acceptance-test"));
         assert_eq!(comment.case_ids, ["MT1", "MT4"]);
-        assert_eq!(comment.attachments, [PathBuf::from("/r/manual-test/evidence/MT1.gif")]);
+        assert_eq!(comment.attachments, [PathBuf::from("/r/acceptance-test/evidence/MT1.gif")]);
         assert_eq!(
             comment.body,
-            "Manual test on a local build of `abc1234`. 2 cases to look at.\n\n\
+            "Acceptance test on a local build of `abc1234`. 2 cases to look at.\n\n\
              ### MT1 · Rename\n\nRename loses the text.\n\n\
              <details><summary>Steps</summary>\n\n1. Open a skill.\n2. Rename it.\n\n\
              Expected: New name<br>Observed: Old name\n\n</details>\n\n\
-             ![MT1](</r/manual-test/evidence/MT1.gif>)\n\n\
+             ![MT1](</r/acceptance-test/evidence/MT1.gif>)\n\n\
              ### MT4 · Empty\n\nExpected: A hint<br>Observed: Blank\n"
         );
     }
@@ -1750,7 +1750,7 @@ mod tests {
     #[test]
     fn your_case_is_saved_next_to_the_skill_cases() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("manual-test").join("results.json");
+        let path = dir.path().join("acceptance-test").join("results.json");
         ensure_results_file(&path, "pr-1", "abc").unwrap();
         std::fs::write(
             &path,
@@ -1783,7 +1783,7 @@ mod tests {
     #[test]
     fn a_new_results_file_has_the_target_and_no_cases() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("manual-test").join("results.json");
+        let path = dir.path().join("acceptance-test").join("results.json");
         ensure_results_file(&path, "pr-7", "abc1234").unwrap();
         let results = load_results(&path).unwrap();
         assert_eq!((results.target.as_str(), results.sha.as_str()), ("pr-7", "abc1234"));
@@ -1802,7 +1802,7 @@ mod tests {
         let case = &results.cases[0];
         assert!(!case.to_post());
         assert!(!case.failed());
-        assert!(pr_comment(&results, Path::new("/r/manual-test")).case_ids.is_empty());
+        assert!(pr_comment(&results, Path::new("/r/acceptance-test")).case_ids.is_empty());
         let dir = tempfile::tempdir().unwrap();
         let cases = crate::review_send::manual_cases(&results, dir.path(), &dir.path().join("copies"));
         assert!(cases[0].include && !cases[0].posted);

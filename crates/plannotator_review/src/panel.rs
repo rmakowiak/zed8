@@ -20,7 +20,6 @@ use gpui::{
     Render, Subscription, Task, WeakEntity, Window, actions, px,
 };
 use http_client::{HttpClient, Method};
-use markdown::{Markdown, MarkdownElement, MarkdownFont, MarkdownStyle};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -186,10 +185,8 @@ pub struct ReviewPanel {
     known_gates: HashSet<String>,
     handled_first_gates: bool,
     _spec_subscriptions: Vec<Subscription>,
-    /// Rendered chapter overviews, by guide id and chapter.
-    overviews: HashMap<(String, usize), Entity<Markdown>>,
     _chapter_subscriptions: Vec<Subscription>,
-    /// Post to PR of the open Manual test results tab.
+    /// Post to PR of the open Acceptance test results tab.
     _results_subscription: Option<Subscription>,
     /// The files of the agent review's gate 2 session, with its findings.
     agent_files: Option<AgentFiles>,
@@ -211,7 +208,7 @@ struct AgentFiles {
     loaded_at: Instant,
 }
 
-/// `pr-review` posts the findings a few seconds after its session starts,
+/// `agent-review` posts the findings a few seconds after its session starts,
 /// so the card reads them again while gate 2 waits.
 const AGENT_FILES_RELOAD: Duration = Duration::from_secs(10);
 
@@ -306,7 +303,6 @@ impl ReviewPanel {
             expanded: HashSet::default(),
             collapsed_cards: HashSet::default(),
             comment_count: 0,
-            overviews: HashMap::default(),
             gate_results: Vec::new(),
             code_sent: None,
             chosen_session: None,
@@ -804,7 +800,7 @@ impl ReviewPanel {
                     .hover(move |style| style.bg(hover))
                     .on_click(cx.listener(|this, _, window, cx| this.open_results(window, cx)))
                     .child(Icon::new(IconName::PlayFilled).size(IconSize::Small).color(Color::Accent))
-                    .child(div().flex_1().min_w_0().child(Label::new("Manual test results").size(LabelSize::Small).truncate()))
+                    .child(div().flex_1().min_w_0().child(Label::new("Acceptance test results").size(LabelSize::Small).truncate()))
                     .child(
                         Label::new(if failed > 0 {
                             format!("{failed} of {total} failed")
@@ -1130,7 +1126,7 @@ impl ReviewPanel {
             gates.push(Gate {
                 key: format!("results:{}:{}", results.target, results.ended_at),
                 owner: self.action_terminal(ReviewAction::ManualTest, &terminals).and_then(|terminal| terminal.thread_id),
-                message: format!("Manual test is done: {failed} of {total} failed"),
+                message: format!("Acceptance test is done: {failed} of {total} failed"),
                 kind: GateKind::Results,
             });
         }
@@ -1208,7 +1204,7 @@ impl ReviewPanel {
             .read(cx)
             .items_of_type::<ChapterDiffView>(cx)
             .find(|view| view.read(cx).findings_session_pid() == Some(session.pid));
-        // A tab opened before `pr-review` posted the findings stays empty:
+        // A tab opened before `agent-review` posted the findings stays empty:
         // it opens again with them.
         let stale = existing.as_ref().is_some_and(|view| {
             view.read(cx).findings_counts(cx).is_some_and(|(count, _)| count == 0)
@@ -1687,7 +1683,7 @@ impl ReviewPanel {
         }
     }
 
-    /// Opens the Manual test tab to report your own case. Before the first
+    /// Opens the Acceptance test tab to report your own case. Before the first
     /// test run, it makes an empty `results.json`.
     fn report_case(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(target) = actions::review_target(self.state.pr.as_ref().map(|pr| pr.number), self.state.branch.as_deref())
@@ -1695,7 +1691,7 @@ impl ReviewPanel {
             self.toast("Report a case needs a branch or a PR.", cx);
             return;
         };
-        let path = crate::paths::reviews_dir().join(&target).join("manual-test").join("results.json");
+        let path = crate::paths::acceptance_results(&target);
         let sha = self
             .state
             .pr
@@ -1724,7 +1720,7 @@ impl ReviewPanel {
         cx.notify();
     }
 
-    fn render_actions(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let terminals = self.claude_terminals(cx);
         let pr = self.state.pr.as_ref().map(|pr| pr.number);
         let mut cards = Vec::new();
@@ -1734,7 +1730,7 @@ impl ReviewPanel {
                 hidden.push(action);
                 continue;
             }
-            cards.push(self.render_action_card(action, &terminals, window, cx));
+            cards.push(self.render_action_card(action, &terminals, cx));
         }
         let hidden_rows = hidden.into_iter().map(|action| {
             h_flex()
@@ -1772,7 +1768,6 @@ impl ReviewPanel {
         &self,
         action: ReviewAction,
         terminals: &[start::ClaudeTerminal],
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let colors = cx.theme().colors().clone();
@@ -2035,7 +2030,7 @@ impl ReviewPanel {
             v_flex()
                 .w_full()
                 .gap_1p5()
-                .children(guide.as_ref().map(|guide| self.render_chapters(guide, window, cx)))
+                .children(guide.as_ref().map(|guide| self.render_chapters(guide, cx)))
                 .child(self.render_guided_footer(cx))
         });
 
@@ -2275,7 +2270,7 @@ impl ReviewPanel {
                 .child(Icon::new(IconName::GitBranch).size(IconSize::Medium).color(Color::Muted))
                 .child(Label::new("No pull request for this branch").weight(FontWeight::SEMIBOLD))
                 .child(
-                    Label::new("Agent review and Guided review need a PR on GitHub. Manual test runs on the local branch.")
+                    Label::new("Agent review and Guided review need a PR on GitHub. Acceptance test runs on the local branch.")
                         .size(LabelSize::Small)
                         .color(Color::Muted),
                 )
@@ -2961,14 +2956,12 @@ impl ReviewPanel {
     fn render_chapters(
         &self,
         guide: &LoadedGuide,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let sections = &guide.envelope.guide.sections;
         let mut rows = Vec::with_capacity(sections.len());
         for (ix, section) in sections.iter().enumerate() {
-            let overview = self.overviews.get(&(guide.id.clone(), ix)).cloned();
-            rows.push(self.render_chapter(ix, section, overview, guide.is_reviewed(ix), window, cx));
+            rows.push(self.render_chapter(ix, section, guide.is_reviewed(ix), cx));
         }
         v_flex().w_full().gap_0p5().children(rows)
     }
@@ -2977,16 +2970,13 @@ impl ReviewPanel {
         &self,
         ix: usize,
         section: &guide::GuideSection,
-        overview: Option<Entity<Markdown>>,
         reviewed: bool,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let overview_style = small_muted_markdown(window, cx);
+        let summary = overview_summary(&section.overview);
         let selected = self.selected == Some(ix);
         let expanded = self.expanded.contains(&ix);
         let colors = cx.theme().colors();
-        let text_muted = colors.text_muted;
         let this = cx.weak_entity();
         let notes: usize = section.diffs.iter().map(|diff| diff.notes.len()).sum();
         let (added, removed) = section.diffs.iter().fold((0, 0), |(added, removed), diff| {
@@ -3067,12 +3057,13 @@ impl ReviewPanel {
                 .pt_0p5()
                 .pb_2()
                 .gap_1()
-                .when_some(overview, |el, overview| {
+                // The panel is too narrow for the diagrams and code of the
+                // overview: the chapter tab shows all of it.
+                .when_some(summary, |el, summary| {
                     el.child(
-                        div()
-                            .pb_1()
-                            .text_color(text_muted)
-                            .child(MarkdownElement::new(overview, overview_style)),
+                        div().pb_1().child(
+                            Label::new(summary).size(LabelSize::Small).color(Color::Muted).line_clamp(3),
+                        ),
                     )
                 })
                 .children(section.diffs.iter().enumerate().map(|(file_ix, diff)| {
@@ -3184,17 +3175,23 @@ impl ReviewPanel {
     }
 }
 
-/// Markdown in the panel's muted text, at the overview size.
-fn small_muted_markdown(window: &Window, cx: &App) -> MarkdownStyle {
-    let mut style = MarkdownStyle::themed(MarkdownFont::Agent, window, cx).with_muted_text(cx);
-    // The size of `text_sm`, which the overview had as plain text.
-    let size: gpui::AbsoluteLength = gpui::rems(0.875).into();
-    style.base_text_style.font_size = size;
-    style.base_text_style.line_height = gpui::relative(1.45);
-    style.container_style.text.font_size = Some(size);
-    style.container_style.text.color = Some(cx.theme().colors().text_muted);
-    style.paragraph_line_height = gpui::relative(1.45);
-    style
+/// The first paragraph of a chapter overview as plain text, for the chapter
+/// list. It stops at a code block or a heading.
+fn overview_summary(overview: &str) -> Option<String> {
+    let mut words = Vec::new();
+    for line in overview.lines().map(str::trim) {
+        if line.starts_with("```") || line.starts_with('#') {
+            break;
+        }
+        if line.is_empty() {
+            if words.is_empty() {
+                continue;
+            }
+            break;
+        }
+        words.push(line.replace(['`', '*'], ""));
+    }
+    (!words.is_empty()).then(|| words.join(" "))
 }
 
 /// How long a session has waited, such as `12 min`, from its RFC 3339 start.
@@ -3231,17 +3228,6 @@ fn relative_time(saved_at_ms: u64) -> String {
 
 impl Render for ReviewPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(guide) = &self.state.guide {
-            for (ix, section) in guide.envelope.guide.sections.iter().enumerate() {
-                if section.overview.is_empty() {
-                    continue;
-                }
-                self.overviews.entry((guide.id.clone(), ix)).or_insert_with(|| {
-                    let source = crate::rich_text::render_mermaid(&section.overview);
-                    cx.new(|cx| Markdown::new(source.into(), None, None, cx))
-                });
-            }
-        }
         let composer = self.render_composer(window, cx);
         v_flex()
             .key_context("PlannotatorReviewPanel")
@@ -3257,7 +3243,7 @@ impl Render for ReviewPanel {
                     .overflow_y_scroll()
                     .children(self.render_specs(cx))
                     .children(self.render_no_pr(cx))
-                    .child(self.render_actions(window, cx))
+                    .child(self.render_actions(cx))
                     .into_any_element(),
                 draft::DockTab::Tools => v_flex()
                     .id("plannotator-tools-body")
@@ -3332,5 +3318,21 @@ fn apply_findings_then(view: &mut ChapterDiffView, then: FindingsThen, window: &
     match then {
         FindingsThen::Show => {}
         FindingsThen::ScrollTo(file) => view.scroll_to_file(&file, window, cx),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::overview_summary;
+
+    #[test]
+    fn the_summary_is_the_first_paragraph_without_code() {
+        let overview = "\nStart here. The map shows `CollectionPort`\nand the **routes**.\n\n```\n[Client] --> [Server]\n```\n\nMore text.";
+        assert_eq!(
+            overview_summary(overview).as_deref(),
+            Some("Start here. The map shows CollectionPort and the routes.")
+        );
+        assert_eq!(overview_summary("```\n[Client]\n```\nText"), None);
+        assert_eq!(overview_summary(""), None);
     }
 }

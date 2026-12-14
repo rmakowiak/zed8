@@ -54,7 +54,7 @@ pub enum OpenReview {
     Draft,
     RunAgentReview,
     RunManualTest,
-    /// A new review: the agent review, the manual test and the guided
+    /// A new review: the agent review, the acceptance test and the guided
     /// review start together.
     RunAll,
 }
@@ -68,14 +68,27 @@ impl OpenReview {
             _ => Self::Panel,
         }
     }
+
+    /// The targets that start review threads of their own.
+    pub fn starts_threads(self) -> bool {
+        matches!(self, Self::RunAgentReview | Self::RunManualTest | Self::RunAll)
+    }
 }
 
 /// Focuses the Review panel of the workspace, then opens `target` there.
-pub fn open_review(workspace: &mut Workspace, target: OpenReview, window: &mut Window, cx: &mut Context<Workspace>) {
+/// Returns false when the workspace has no Review panel yet: a new workspace
+/// loads its panels after it opens.
+pub fn open_review(workspace: &mut Workspace, target: OpenReview, window: &mut Window, cx: &mut Context<Workspace>) -> bool {
+    let Some(panel) = workspace.panel::<panel::ReviewPanel>(cx) else {
+        return false;
+    };
     workspace.focus_panel::<panel::ReviewPanel>(window, cx);
-    if let Some(panel) = workspace.panel::<panel::ReviewPanel>(cx) {
+    // The target starts threads and opens tabs, which update the workspace:
+    // inside this update of it, that would panic.
+    window.defer(cx, move |window, cx| {
         panel.update(cx, |panel, cx| panel.request_open(target, window, cx));
-    }
+    });
+    true
 }
 
 /// What Up next shows about your review of a PR: see
@@ -110,7 +123,7 @@ pub fn up_next_chip(
     review_round::up_next_chip(&rounds, &now, agent.as_ref(), findings)
 }
 
-/// The worktree name of a review folder whose `pr.json` names the PR: pr-review
+/// The worktree name of a review folder whose `pr.json` names the PR: agent-review
 /// names the folder of an existing worktree after the worktree.
 pub fn review_folder_of(worktree: &str, pr: u64) -> bool {
     let dir = paths::reviews_dir().join(worktree);

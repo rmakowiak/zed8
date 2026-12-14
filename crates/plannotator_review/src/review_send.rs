@@ -14,7 +14,7 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
-/// The review folder of a PR, shared with the `pr-review` and `manual-test` skills.
+/// The review folder of a PR, shared with the `agent-review` and `acceptance-test` skills.
 pub fn review_dir(pr: u64) -> PathBuf {
     crate::paths::reviews_dir().join(format!("pr-{pr}"))
 }
@@ -57,7 +57,7 @@ pub fn round_files(review_dir: &Path, number: u32) -> PathBuf {
     review_dir.join("rounds").join(format!("round-{number}"))
 }
 
-/// The flagged cases of the manual test, with their screenshots copied into
+/// The flagged cases of the acceptance test, with their screenshots copied into
 /// the round folder.
 pub fn manual_cases(results: &ManualTestResults, results_dir: &Path, copies: &Path) -> Vec<ManualCase> {
     results
@@ -290,7 +290,7 @@ pub fn reconcile(root: &Path, mut round: Round) -> Round {
     round
 }
 
-/// Sends the round to GitHub: the manual test comment, then the review, then
+/// Sends the round to GitHub: the acceptance test comment, then the review, then
 /// the replies on carried threads. Calls `save` after each step.
 pub fn send_to_github(
     root: &Path,
@@ -348,7 +348,7 @@ pub fn send_to_github(
                 .and_then(|()| crate::tools::post_pr_comment(root, round.pr, &body_file, &manual.attachments));
             match posted {
                 Ok(url) => round.sent.manual_comment_url = url,
-                Err(error) => return fail(round, error.context("post the manual test cases"), false),
+                Err(error) => return fail(round, error.context("post the acceptance test cases"), false),
             }
         }
         save(&round);
@@ -359,7 +359,7 @@ pub fn send_to_github(
         let mut review = plan.review.clone();
         if posted_before {
             review.body = format!(
-                "Manual test cases with screenshots: {}\n\n{}",
+                "Acceptance test cases with screenshots: {}\n\n{}",
                 round.sent.manual_comment_url, review.body
             );
         }
