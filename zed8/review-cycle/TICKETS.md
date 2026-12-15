@@ -600,16 +600,28 @@ From "Amendment 1" in `SPEC.md`. Two skill tickets are in the n8n-sdlc-skills re
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Expected and Observed sit one under the other, full width.
-- [ ] A case with more than five steps shows five and "Show N more steps".
-- [ ] Precondition and Covers are one small line under the steps.
-- [ ] The evidence files are one collapsed "Evidence" row. The transcript does not show on the page. A click on a file opens it in its own tab.
-- [ ] The edit tab has the text boxes (title, why it fails, Expected, Observed, Steps) on the left, and the screenshots, evidence files, failing lines, Precondition and Covers on the right.
-- [ ] Case text is in the UI font. Only the failing lines and file names use the code font.
-- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [x] Expected and Observed sit one under the other, full width.
+- [x] A case with more than five steps shows five and "Show N more steps".
+- [x] Precondition and Covers are one small line under the steps.
+- [x] The evidence files are one collapsed "Evidence" row. The transcript does not show on the page. A click on a file opens it in its own tab.
+- [x] The edit tab has the text boxes (title, why it fails, Expected, Observed, Steps) on the left, and the screenshots, evidence files, failing lines, Precondition and Covers on the right.
+- [x] Case text is in the UI font. Only the failing lines and file names use the code font.
+- [x] The visual baselines changed only for the views this ticket changes, on purpose.
 - [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+Notes (rc/a1-case):
+
+- Seam 1: `review_state::case_detail` drops the evidence tabs. It gives `evidence` (the text files with a note from the file name and `runs`: "run 1 · FAIL", "run 2 · FAIL", "isolation"), `evidence_summary` ("3 transcripts"), `more_steps` (the steps after `FIRST_STEPS` = 5, with "Show N more steps") and `covers_line`. `failing_lines(text)` takes each FAIL line, the first TOTAL line and the first `exit:` line; nothing when no line failed. `read_failing_lines` reads them from the first evidence file. `case_tab` adds `meta`, `evidence` (with the path on disk), `failing_lines`, `precondition` and `covers`. Tests: `a_failed_case_shows_its_reason_and_its_evidence_files_in_one_row`, `a_long_case_shows_five_steps_and_the_rest_on_request`, `the_failing_lines_are_the_fail_lines_the_total_and_the_exit_code`, `the_case_tab_keeps_the_proof_of_at3_in_view`.
+- Read view (`manual_test_view.rs`): header (id, result, meta, Copy repro steps), the title on its own line, then one scrolling column: the red band, Expected, Observed, Steps (five and "Show N more steps", which shows the rest in place), the small Precondition and Covers line, Screenshots (the large one and the strip, 320 px high, or "No screenshots: this case ran on the CLI."), and the Evidence row (Disclosure, closed). Open, it shows the failing lines in the code font and "From AT3.txt. The full transcript opens in a tab." The A7 split of transcripts into UI and code font (`evidence_blocks`, `is_code_line`) and the evidence tabs are removed: the transcript no longer shows on the page.
+- A click on an evidence file name emits `ManualTestEvent::OpenFile`; the panel opens it with `workspace.open_abs_path` (`ReviewPanel::open_evidence_file`). Nothing opened evidence files in Zed before (charter.md opens with the system app); the finding tab's `open_abs_path` was the model. The case tab uses the same panel method.
+- Edit tab (`case_view.rs`): header (id, result, meta, Your case / Edited, Reset or Delete), the title box, then two columns: left Why it fails, Expected, Observed, Steps (text boxes, one under the other, the "Edited" tag on a field with your text); right 230 px: Screenshots (stacked, 96 px high, with ticks and captions, and the drop zone), Evidence (name in the code font, note, open icon; a click opens the file in a tab), Failing lines, Precondition, Covers. The footer has the draft tick ("In the review draft", through `tick_case`) and "Saves as you type. A new run of the test keeps your text." The draft store behavior is unchanged.
+- Seam 2 (`panel/case_tab.rs`): `the_case_tab_shows_the_proof_and_a_file_opens_in_its_own_tab`, `the_footer_tick_takes_the_case_out_of_the_draft`, `the_acceptance_case_reads_in_one_column_with_one_evidence_row` (Show more steps, the Evidence row opens, a file opens in an editor tab). `the_screenshots_of_at2_...` in `draft_sections.rs` now checks the Evidence row instead of the evidence tabs.
+- Visual: new case `review_cycle_case_tab_proof` (AT3 of PR 47233 in its tab, the board's right half). Baselines updated on purpose: `review_cycle_acceptance_test`, `review_cycle_acceptance_screens`, `review_cycle_case_tab`, `review_cycle_open_acceptance_test`, `review_cycle_case_tab_proof` (new). `review_cycle_tab_acceptance_passed` and `_running` pass unchanged. Screenshots: `fixtures/built/a1-25-acceptance-test.png`, `a1-25-acceptance-screens.png`, `a1-25-case-tab.png`, `a1-25-case-tab-proof.png`, `a1-25-open-acceptance-test.png`.
+- Differences from the board left: no per-field "Reset" link next to the Edited tag (Reset to the test's text resets all fields, as before); the Steps box in the edit tab is a text box with all steps, no "Show N more steps"; the evidence file names use the code font (story 129), the board draws them in the UI font; at 1280 x 800 the Evidence row of AT3 is below the fold in the read view (the column scrolls); the draft card keeps its comment hint and Edit, as in ticket 13.
+- Not done: the "Built" board on the claude.ai canvas (this run has no write access to the canvas).
+
 
 ### 26: Chapter tab in one reading column
 
