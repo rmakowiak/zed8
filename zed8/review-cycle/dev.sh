@@ -4,10 +4,11 @@
 # - Plain `cargo build`: nothing goes into /Applications.
 # - Own user data folder: ~/workspace/zed-dev-data, as zed8/run.sh.
 # - ZED8_REVIEW_DATA points the review folders and the Plannotator guides at
-#   zed8/review-cycle/fixtures. Zed's own Plannotator files go to
-#   fixtures/plannotator, and GitHub posts go to
-#   fixtures/plannotator/zed-dev-github.jsonl. Nothing is written under
-#   ~/workspace/n8n-reviews or ~/.plannotator.
+#   ~/workspace/zed-dev-data/review-data, a copy of zed8/review-cycle/fixtures
+#   made on the first start. The dev build writes there, so the fixtures the
+#   tests read stay as they are. Delete review-data to start over from the
+#   fixtures. GitHub posts go to review-data/plannotator/zed-dev-github.jsonl.
+#   Nothing is written under ~/workspace/n8n-reviews or ~/.plannotator.
 #
 # Usage: zed8/review-cycle/dev.sh [path]
 # Without a path, it opens a worktree of PR 47233 that it makes from the
@@ -22,6 +23,12 @@ if [ -z "$fixtures" ] || [ ! -d "$fixtures/n8n-reviews" ]; then
 fi
 
 data_dir="$HOME/workspace/zed-dev-data"
+review_data="$data_dir/review-data"
+if [ ! -d "$review_data" ]; then
+    mkdir -p "$review_data" &&
+    cp -R "$fixtures/n8n-reviews" "$fixtures/plannotator" "$fixtures/plannotator-guides" "$review_data/" ||
+    { echo "Cannot copy the fixtures to $review_data" >&2; exit 1; }
+fi
 worktree="$data_dir/review-worktrees/pr-47233/n8n"
 if [ -z "$1" ] && [ ! -d "$worktree/.git" ]; then
     mkdir -p "$worktree" || exit 1
@@ -45,7 +52,7 @@ cargo build -p zed --features gpui_platform/runtime_shaders || exit 1
 # start puts the rows back with fresh times and states.
 if [ -z "$1" ]; then
     db="$data_dir/db/0-dev/db.sqlite"
-    actions="$fixtures/plannotator/zed-actions"
+    actions="$review_data/plannotator/zed-actions"
     key="$(printf '%s' "$worktree" | tr -c '[:alnum:]' '-' | sed 's/^-*//; s/-*$//')"
     mkdir -p "$(dirname "$db")" "$actions/$key" || exit 1
     sqlite3 "$db" "CREATE TABLE IF NOT EXISTS sidebar_terminal_threads(
@@ -85,5 +92,5 @@ EOF
 EOF
 fi
 
-export ZED8_REVIEW_DATA="$fixtures"
+export ZED8_REVIEW_DATA="$review_data"
 exec "${CARGO_TARGET_DIR:-target}/debug/zed" --user-data-dir "$data_dir" "${1:-$worktree}"
