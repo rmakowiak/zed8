@@ -491,15 +491,25 @@ Notes (rc/t20):
 
 **Blocked by:** 15, 20
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Chapter 2 of PR 47233 shows where it sits on the small visual.
-- [ ] The note field adds an item to Your comments.
-- [ ] "Mark as read" ticks the chapter step in the sidebar and opens the next chapter.
-- [ ] The diff shows three picks by default, and a switch shows the whole file.
-- [ ] Ticking a finding card in the diff ticks it in the dock.
-- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [x] Chapter 2 of PR 47233 shows where it sits on the small visual.
+- [x] The note field adds an item to Your comments.
+- [x] "Mark as read" ticks the chapter step in the sidebar and opens the next chapter.
+- [x] The diff shows three picks by default, and a switch shows the whole file.
+- [x] Ticking a finding card in the diff ticks it in the dock.
+- [x] The visual baselines changed only for the views this ticket changes, on purpose.
 - [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+Notes (rc/t21):
+
+- Seam 1 (`chapter_state.rs`): `chapter_tab(state, chapter)` gives the tab: "Chapter 2 of 3", the chapters before and after, the visual with the chapter's parts lit (`lit_parts`), the paragraphs (the one that names routes that are not a public contract is orange), the diagram, the concepts (the "**Concepts**" list), the files with "3 High findings: lines 97, 99, 161" and "Failed cases: AT5, AT8, AT9, X1", your notes on the chapter, "0 of 3 read" and the main button ("Mark as read, go to chapter 3", "Mark as read, back to the guide" on the last chapter). The guide's mermaid block becomes lanes and arrows: a sequence diagram keeps its participants, a flowchart gets one lane per node. A step is orange when every part of an internal route after `/rest` is a word of it ("POST owner setup" for `/rest/owner/setup`). The line before the block ("The instance lifecycle:") is its title.
+- `chapter_diff(state, chapter, path, file, show, opened)` gives the diff rows: the guide's picks (`picks` of a guide section, new in `guide.rs`) and the lines of the findings above the floor, the rest folded; "1 · How n8n starts" headings; red bars and a card under the last line of each finding (your lines from the draft win); orange bars and an "internal route" tag on lines that call an internal route of the diagram. A card names the failed case it explains: of the acceptance findings (`findings/acceptance-test.json`, now also loaded with their lines as `PanelState::acceptance_finding_lines`) on the same lines with a failed case, the one whose text shares the most words with the finding (gr-02 line 97 is AT5, gr-01 line 99 is AT9, br-01 161 to 164 is X1). `guide_diff` has the new `Heading` and `Card` rows and `on_card_toggle`; a tag now comes from any mark that ends on the line, so an internal route inside a finding keeps its tag.
+- The tab is `guide_chapter::GuideChapterView`, one tab that shows the chapter you open (the Guide tab stays beside it). It replaces `ChapterDiffView` for chapters; `ChapterDiffView` stays for the findings tab only, without its chapter navigation, Ask Claude and Done (story 96), and the panel's guided session status and Approve went with them.
+- Seam 2 (`guide_chapter.rs` tests): a note typed in the field and "Add to the review draft" adds a ticked "Chapter 2 · The harness" item to Your comments; "Mark as read, go to chapter 3" ticks step 2 of the guided review row in `thread_board` at once and shows chapter 3 in the same tab; "Open the diff" shows the picks with folds, a tick on the card of gr-02 changes its tick in the dock, and "Whole file" shows the file with no fold.
+- Visual: `review_cycle_guide_chapter` now renders chapter 2 (the board's chapter) with the new tab, baseline updated on purpose; new case `review_cycle_guide_diff` (chapter 2, harness.mjs, Guide's picks). The other review cases match, except `review_cycle_dock`: its baseline was updated at 00:52 by a parallel wave 8 ticket (the dock band), and this branch does not have that change. Screenshots: `fixtures/built/t21-guide-chapter.png`, `t21-guide-diff.png`.
+- Differences from GuideChapter.dc.html and GuideDiff.dc.html left: the small visual is drawn natively at its own scale (labels shortened with "…"), not a scaled copy of the Guide visual; the chapter text is the guide's full text (the board shortens the orange paragraph); the case shows "0 of 3 read" (marking chapter 1 read would change the guided review row in the other cases); the fold rows give only the line range ("Lines 1 to 93"), because the guide does not write what the folded lines hold; the diff footer says "Tick a finding to put it in the review draft." without "Select lines to add your own note" (no line selection in this diff); the note field needs "Add to the review draft" to add the note; the internal route color is the theme's warning color, as in ticket 20; the window is 1280 px wide, not 1000.
+- Not done: the "Built" board on the claude.ai canvas (this run has no write access to the canvas).
 
 ### 22: Empty states
 

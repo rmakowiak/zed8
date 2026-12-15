@@ -155,6 +155,7 @@ impl ReviewPanel {
         self.refresh_results_tab(cx);
         self.refresh_case_tabs(cx);
         self.refresh_finding_tabs(cx);
+        self.refresh_guide_tab(cx);
     }
 
     /// Follows the draft events of every chapter and findings tab.
@@ -173,7 +174,6 @@ impl ReviewPanel {
             new_tab = true;
             let subscription = cx.subscribe_in(&view, window, |this, _, event: &ChapterNavEvent, _, cx| match event {
                 ChapterNavEvent::Draft(change) => this.apply_draft_change(change, cx),
-                _ => {}
             });
             self.draft.tab_subscriptions.insert(view.entity_id(), subscription);
         }

@@ -68,6 +68,8 @@ pub struct PanelState {
     /// The acceptance test cases that each file failed, by path, from the
     /// acceptance test's findings in the review folder.
     pub acceptance_findings: BTreeMap<String, BTreeSet<String>>,
+    /// The same findings with their lines, for the cards of the chapter diff.
+    pub acceptance_finding_lines: Vec<crate::findings::AcceptanceFinding>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -275,14 +277,20 @@ pub fn load_state(github: &dyn crate::github::GitHub, roots: Vec<PathBuf>, previ
             review_send::save_round(dir, round).log_err();
         }
     }
-    let acceptance_findings = review_dir
+    let acceptance_json = review_dir
         .as_deref()
-        .and_then(|dir| std::fs::read_to_string(dir.join("findings").join("acceptance-test.json")).ok())
+        .and_then(|dir| std::fs::read_to_string(dir.join("findings").join("acceptance-test.json")).ok());
+    let acceptance_findings = acceptance_json
+        .as_deref()
         .and_then(|json| {
-            crate::findings::failed_cases_by_file(&json)
+            crate::findings::failed_cases_by_file(json)
                 .map_err(|error| log::warn!("plannotator: cannot read findings/acceptance-test.json: {error:#}"))
                 .ok()
         })
+        .unwrap_or_default();
+    let acceptance_finding_lines = acceptance_json
+        .as_deref()
+        .and_then(|json| crate::findings::acceptance_findings(json).log_err())
         .unwrap_or_default();
     let review_rows = ReviewAction::ALL
         .into_iter()
@@ -313,6 +321,7 @@ pub fn load_state(github: &dyn crate::github::GitHub, roots: Vec<PathBuf>, previ
         .collect();
     PanelState {
         acceptance_findings,
+        acceptance_finding_lines,
         review_rows,
         agent_saved,
         review_dir,

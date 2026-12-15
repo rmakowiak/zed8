@@ -520,8 +520,10 @@ pub enum ReviewView {
     AcceptanceTest,
     /// The Guide tab of the guided review, with a chapter (from 1) pointed at.
     Guide(Option<usize>),
-    /// A chapter of the guided review.
+    /// A chapter of the guided review, from 0.
     GuideChapter(usize),
+    /// The diff of the first file of a chapter, from 0, with the guide's picks.
+    GuideChapterDiff(usize),
     /// The review draft tab, where the items are edited today.
     Draft,
     /// An acceptance test case of the draft in its own tab, by case id.
@@ -547,6 +549,10 @@ pub fn open_review_view(
         ReviewView::Guide(_) => panel.request_open(crate::OpenReview::Guide, window, cx),
         ReviewView::GuideChapter(chapter) => {
             panel.request_open(crate::OpenReview::GuideChapter(chapter), window, cx)
+        }
+        ReviewView::GuideChapterDiff(chapter) => {
+            panel.request_open(crate::OpenReview::GuideChapter(chapter), window, cx);
+            panel.open_chapter_diff(chapter, 0, cx);
         }
         ReviewView::Draft => panel.open_draft_tab(window, cx),
         ReviewView::AcceptanceCase(case_id) => panel.open_case_tab(case_id, window, cx),

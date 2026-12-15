@@ -467,7 +467,7 @@ pub fn case_tab(state: &PanelState, case_id: &str) -> Option<CaseTab> {
 }
 
 /// The first sentence of `text` on one line, without Markdown code marks.
-fn first_sentence(text: &str) -> String {
+pub(crate) fn first_sentence(text: &str) -> String {
     let line = text
         .lines()
         .map(str::trim)
@@ -482,7 +482,7 @@ fn first_sentence(text: &str) -> String {
     line[..end].trim_end_matches('.').trim().to_string()
 }
 
-fn file_name(path: &str) -> String {
+pub(crate) fn file_name(path: &str) -> String {
     Path::new(path)
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -1278,7 +1278,7 @@ pub struct GuideOverview {
     pub next: (usize, String),
 }
 
-fn plural(count: usize, one: &str, many: &str) -> String {
+pub(crate) fn plural(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
@@ -1425,7 +1425,7 @@ fn visual_columns(part_count: usize, links: &[GuideLink]) -> Vec<Vec<usize>> {
     columns
 }
 
-fn guide_visual(state: &PanelState, diagram: &crate::guide::Diagram) -> GuideVisual {
+pub(crate) fn guide_visual(state: &PanelState, diagram: &crate::guide::Diagram) -> GuideVisual {
     let parts: Vec<GuidePart> = diagram
         .parts
         .iter()

@@ -8,7 +8,6 @@ use crate::{
     review_round::{self, Item as DraftItem},
     findings::{self, ExternalAnnotation},
     review_state::{FactTone, FindingsFact},
-    panel::ReviewPanel,
     guide::{GuideDiff, GuideNote},
     session::Session,
     note_thread::{self, NoteThread, NoteThreadEvent, ThreadDraft},
@@ -24,8 +23,8 @@ use editor::{
 };
 use git_ui_core::file_diff_view::build_buffer_diff;
 use gpui::{
-    Action, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, Font, FontWeight,
-    IntoElement, KeyBinding, Render, SharedString, Subscription, Task, WeakEntity, Window, actions, px,
+    Action, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Font, FontWeight,
+    IntoElement, KeyBinding, Render, SharedString, Subscription, Task, Window, actions, px,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -108,10 +107,6 @@ pub struct ChapterIntro {
 
 /// What the buttons under the diff ask the Review panel to do.
 pub enum ChapterNavEvent {
-    Show(usize),
-    ToggleReviewed(usize),
-    SendFeedback,
-    Approve,
     Draft(DraftChange),
 }
 
@@ -145,7 +140,6 @@ pub struct ChapterDiffView {
     intro: ChapterIntro,
     overview: Option<Entity<Markdown>>,
     overview_open: bool,
-    path_keys: Vec<(String, PathKey)>,
     /// Inline comments in the editor, without the replies to notes.
     editor_comment_count: usize,
     note_threads: Vec<Entity<NoteThread>>,
@@ -153,9 +147,6 @@ pub struct ChapterDiffView {
     note_anchors: Vec<Option<Anchor>>,
     /// The last finding you jumped to, by its number.
     current_finding: Option<usize>,
-    /// The Review panel that owns the guided review session. Its state sets
-    /// the Send feedback and Approve bar of a guide chapter.
-    panel: Option<(WeakEntity<ReviewPanel>, Subscription)>,
     /// The keys of the items in the review draft.
     draft_keys: std::collections::BTreeSet<String>,
     _subscriptions: Vec<Subscription>,
@@ -210,7 +201,6 @@ impl ChapterDiffView {
                     multibuffer.set_all_diff_hunks_expanded(cx);
                     multibuffer
                 });
-                let mut path_keys = Vec::with_capacity(entries.len());
                 for (ix, (guide_diff, new_buffer, _, diff)) in entries.iter().enumerate() {
                     let path_key = path_key_for(ix, &guide_diff.file);
                     register_file(
@@ -222,7 +212,6 @@ impl ChapterDiffView {
                         context_lines,
                         cx,
                     );
-                    path_keys.push((guide_diff.file.clone(), path_key));
                 }
                 let note_placements = note_placements(&multibuffer, &entries, cx);
 
@@ -234,7 +223,6 @@ impl ChapterDiffView {
                         intro,
                         multibuffer,
                         project.clone(),
-                        path_keys,
                         workspace_handle,
                         window,
                         cx,
@@ -266,7 +254,6 @@ impl ChapterDiffView {
         intro: ChapterIntro,
         multibuffer: Entity<MultiBuffer>,
         project: Entity<Project>,
-        path_keys: Vec<(String, PathKey)>,
         workspace: Entity<Workspace>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -314,12 +301,10 @@ impl ChapterDiffView {
             intro,
             overview,
             overview_open: true,
-            path_keys,
             editor_comment_count: 0,
             note_threads: Vec::new(),
             note_anchors: Vec::new(),
             current_finding: None,
-            panel: None,
             draft_keys: Default::default(),
             _subscriptions: subscriptions,
         }
@@ -710,7 +695,7 @@ impl ChapterDiffView {
     fn render_draft_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let colors = cx.theme().colors().clone();
         let your_comments = self.editor_comment_count;
-        let (status, color, summary, ask, done) = match &self.findings {
+        let (status, color, summary) = match &self.findings {
             Some(_) => {
                 let (total, ticked) = self.findings_counts(cx).unwrap_or_default();
                 let severities: Vec<String> = self
@@ -718,20 +703,10 @@ impl ChapterDiffView {
                     .filter_map(|thread| thread.read(cx).severity().map(str::to_string))
                     .collect();
                 let status = findings::result_line(severities.iter().map(String::as_str));
-                (status, Color::Success, format!("{ticked} of {total} in draft"), false, false)
+                (status, Color::Success, format!("{ticked} of {total} in draft"))
             }
-            None => {
-                let panel = self.panel.as_ref()?.0.upgrade()?;
-                let status = panel.read(cx).guided_status(cx);
-                let count = self.review_comment_count(cx);
-                let summary = match self.draft_keys.iter().filter(|key| key.starts_with("you:")).count() {
-                    0 => "Tick comments into the draft, or ask Claude".to_string(),
-                    count => format!("{count} of your comments in draft"),
-                };
-                (status.text, status.color, summary, status.has_session && count > 0, status.has_session)
-            }
+            None => return None,
         };
-        let this = cx.weak_entity();
         let findings_mode = self.findings.is_some();
         Some(
             h_flex()
@@ -772,44 +747,8 @@ impl ChapterDiffView {
                             .on_click(cx.listener(|this, _, _, cx| this.add_comments_to_draft(cx))),
                     )
                 })
-                .when(!findings_mode, |bar| {
-                    bar.child(
-                        Button::new("ask-claude", "Ask Claude")
-                            .style(ButtonStyle::Outlined)
-                            .label_size(LabelSize::Small)
-                            .start_icon(Icon::new(IconName::Send).size(IconSize::XSmall))
-                            .disabled(!ask)
-                            .tooltip(Tooltip::text(
-                                "Sends your comments and replies to Claude in the review session. Claude answers there.",
-                            ))
-                            .on_click({
-                                let this = this.clone();
-                                move |_: &ClickEvent, _window: &mut Window, cx: &mut App| {
-                                    this.update(cx, |_, cx| cx.emit(ChapterNavEvent::SendFeedback)).ok();
-                                }
-                            }),
-                    )
-                    .child(
-                        Button::new("review-done", "Done")
-                            .style(ButtonStyle::Filled)
-                            .label_size(LabelSize::Small)
-                            .start_icon(Icon::new(IconName::Check).size(IconSize::XSmall).color(Color::Success))
-                            .disabled(!done)
-                            .tooltip(Tooltip::text("Tells Claude that you finished this review session."))
-                            .on_click(move |_: &ClickEvent, _window: &mut Window, cx: &mut App| {
-                                this.update(cx, |_, cx| cx.emit(ChapterNavEvent::Approve)).ok();
-                            }),
-                    )
-                })
                 .into_any_element(),
         )
-    }
-
-    /// Follows the Review panel, for the guided review bar of this chapter.
-    pub(crate) fn follow_panel(&mut self, panel: &Entity<ReviewPanel>, cx: &mut Context<Self>) {
-        let subscription = cx.observe(panel, |_, _, cx| cx.notify());
-        self.panel = Some((panel.downgrade(), subscription));
-        cx.notify();
     }
 
     fn render_findings_header(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
@@ -891,13 +830,6 @@ impl ChapterDiffView {
             .collect();
         self.emit_comment_count(cx);
         replies
-    }
-
-    pub fn set_reviewed(&mut self, reviewed: bool, cx: &mut Context<Self>) {
-        if self.intro.reviewed != reviewed {
-            self.intro.reviewed = reviewed;
-            cx.notify();
-        }
     }
 
     /// An open overview takes the whole tab, so a long one with diagrams
@@ -982,49 +914,6 @@ impl ChapterDiffView {
             })
     }
 
-    fn render_nav(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let ix = self.intro.index;
-        let last = ix + 1 >= self.intro.count;
-        h_flex()
-            .w_full()
-            .px_3()
-            .py_1p5()
-            .gap_2()
-            .justify_between()
-            .border_t_1()
-            .border_color(cx.theme().colors().border_variant)
-            .child(
-                Button::new("chapter-previous", "Previous chapter")
-                    .style(ButtonStyle::Outlined)
-                    .label_size(LabelSize::Small)
-                    .start_icon(Icon::new(IconName::ArrowLeft).size(IconSize::XSmall))
-                    .disabled(ix == 0)
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(ChapterNavEvent::Show(ix - 1)))),
-            )
-            .child(
-                Button::new(
-                    "chapter-reviewed",
-                    if self.intro.reviewed { "Reviewed" } else { "Mark chapter reviewed" },
-                )
-                .style(if self.intro.reviewed {
-                    ButtonStyle::Tinted(ui::TintColor::Success)
-                } else {
-                    ButtonStyle::Filled
-                })
-                .label_size(LabelSize::Small)
-                .start_icon(Icon::new(IconName::Check).size(IconSize::XSmall))
-                .on_click(cx.listener(move |_, _, _, cx| cx.emit(ChapterNavEvent::ToggleReviewed(ix)))),
-            )
-            .child(
-                Button::new("chapter-next", "Next chapter")
-                    .style(ButtonStyle::Outlined)
-                    .label_size(LabelSize::Small)
-                    .end_icon(Icon::new(IconName::ArrowRight).size(IconSize::XSmall))
-                    .disabled(last)
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(ChapterNavEvent::Show(ix + 1)))),
-            )
-    }
-
     pub fn key(&self) -> &ChapterKey {
         &self.key
     }
@@ -1034,30 +923,6 @@ impl ChapterDiffView {
         self.editor.read(cx).rhs_editor().clone()
     }
 
-    /// Shows the diff of `file`, so it closes a full-page overview.
-    pub fn scroll_to_file(&mut self, file: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((_, path_key)) = self.path_keys.iter().find(|(path, _)| path == file) else {
-            return;
-        };
-        if self.overview_open {
-            self.overview_open = false;
-            cx.notify();
-        }
-        let rhs_editor = self.rhs_editor(cx);
-        let multibuffer = rhs_editor.read(cx).buffer().clone();
-        let Some(position) = multibuffer.read(cx).location_for_path(path_key, cx) else {
-            return;
-        };
-        rhs_editor.update(cx, |editor, cx| {
-            editor.change_selections(
-                SelectionEffects::scroll(Autoscroll::top_relative(0.)),
-                window,
-                cx,
-                |selections| selections.select_ranges([position..position]),
-            );
-        });
-        window.focus(&rhs_editor.focus_handle(cx), cx);
-    }
 }
 
 fn path_key_for(ix: usize, file: &str) -> PathKey {
@@ -1325,6 +1190,5 @@ impl Render for ChapterDiffView {
             .when(!self.shows_full_overview(), |view| {
                 view.child(div().flex_1().min_h_0().child(self.editor.clone()))
             })
-            .child(self.render_nav(cx))
     }
 }

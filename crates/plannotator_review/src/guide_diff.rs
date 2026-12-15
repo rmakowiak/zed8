@@ -2,7 +2,8 @@
 //! lines that matter shown and the rest folded into one row per gap. A
 //! gutter bar marks the lines of a finding (red) or a call to a route that is
 //! not a public contract (orange). The finding tab uses it, and the chapter
-//! tab of the guided review can use it for the guide's picks.
+//! tab of the guided review shows the guide's picks with it: each pick under
+//! its heading, and each finding as a card under its lines.
 
 use gpui::{
     AnyElement, App, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, SharedString,
@@ -14,7 +15,7 @@ use std::{
     path::Path,
     rc::Rc,
 };
-use ui::prelude::*;
+use ui::{Checkbox, ToggleState, prelude::*};
 
 /// The new side of one changed file.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -161,6 +162,79 @@ pub enum DiffRow {
         mark: Option<LineMark>,
         tag: Option<SharedString>,
     },
+    /// A pick of the guide: "1 · How n8n starts" and why to look there.
+    Heading {
+        title: SharedString,
+        why: SharedString,
+    },
+    /// A finding under its lines, with a tick that puts it in the draft.
+    Card(FindingCard),
+}
+
+/// A finding of the agent review as a card in the diff.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FindingCard {
+    /// The key of the finding in the review draft, such as `agent:br-01`.
+    pub key: SharedString,
+    pub severity: Option<SharedString>,
+    /// "AT5 failed": the failed acceptance case that the finding explains.
+    pub case: Option<SharedString>,
+    /// "line 97" or "lines 161 to 164".
+    pub lines: SharedString,
+    pub text: SharedString,
+    pub ticked: bool,
+}
+
+impl FindingCard {
+    pub fn lines_label(first: u32, last: u32) -> String {
+        if first == last {
+            format!("line {first}")
+        } else {
+            format!("lines {first} to {last}")
+        }
+    }
+}
+
+/// Puts each heading above its first line and each card under its last
+/// line, when that line shows.
+pub fn with_headings_and_cards(
+    rows: Vec<DiffRow>,
+    headings: Vec<(u32, DiffRow)>,
+    cards: Vec<(u32, DiffRow)>,
+) -> Vec<DiffRow> {
+    let mut headings: BTreeMap<u32, Vec<DiffRow>> = headings.into_iter().fold(
+        BTreeMap::new(),
+        |mut by_line, (line, row)| {
+            by_line.entry(line).or_insert_with(Vec::new).push(row);
+            by_line
+        },
+    );
+    let mut cards: BTreeMap<u32, Vec<DiffRow>> =
+        cards
+            .into_iter()
+            .fold(BTreeMap::new(), |mut by_line, (line, row)| {
+                by_line.entry(line).or_insert_with(Vec::new).push(row);
+                by_line
+            });
+    let mut result = Vec::with_capacity(rows.len());
+    for row in rows {
+        let number = match &row {
+            DiffRow::Code { number, .. } => Some(*number),
+            _ => None,
+        };
+        if let Some(number) = number
+            && let Some(above) = headings.remove(&number)
+        {
+            result.extend(above);
+        }
+        result.push(row);
+        if let Some(number) = number
+            && let Some(below) = cards.remove(&number)
+        {
+            result.extend(below);
+        }
+    }
+    result
 }
 
 impl DiffRow {
@@ -199,6 +273,12 @@ pub fn diff_rows(file: &DiffFile, shown: &[RangeInclusive<u32>], marks: &[Mark])
             });
         }
         let mark = marks.iter().find(|mark| mark.lines.contains(&number));
+        // A mark that ends on this line gives its tag, also under the bar of
+        // another mark, such as an internal route inside a finding.
+        let tag = marks
+            .iter()
+            .filter(|mark| *mark.lines.end() == number)
+            .find_map(|mark| mark.tag.clone());
         let text = file
             .lines
             .get(number as usize - 1)
@@ -209,9 +289,7 @@ pub fn diff_rows(file: &DiffFile, shown: &[RangeInclusive<u32>], marks: &[Mark])
             text: text.replace('\t', "    ").into(),
             added: file.added.contains(&number),
             mark: mark.map(|mark| mark.kind),
-            tag: mark
-                .filter(|mark| *mark.lines.end() == number)
-                .and_then(|mark| mark.tag.clone()),
+            tag,
         });
     }
     if let Some(start) = gap_start {
@@ -235,6 +313,7 @@ pub struct GuideDiff {
     on_gutter_down: Option<LineHandler>,
     on_line_hover: Option<LineHandler>,
     on_fold_click: Option<Rc<dyn Fn(u32, u32, &mut Window, &mut App)>>,
+    on_card_toggle: Option<Rc<dyn Fn(&SharedString, bool, &mut Window, &mut App)>>,
 }
 
 impl GuideDiff {
@@ -245,6 +324,7 @@ impl GuideDiff {
             on_gutter_down: None,
             on_line_hover: None,
             on_fold_click: None,
+            on_card_toggle: None,
         }
     }
 
@@ -270,6 +350,25 @@ impl GuideDiff {
         self.on_fold_click = Some(Rc::new(handler));
         self
     }
+
+    /// The tick of a finding card: its key and the new state.
+    pub fn on_card_toggle(
+        mut self,
+        handler: impl Fn(&SharedString, bool, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_card_toggle = Some(Rc::new(handler));
+        self
+    }
+}
+
+fn chip(text: SharedString, color: Color, cx: &App) -> impl IntoElement {
+    div()
+        .flex_none()
+        .px_1()
+        .rounded_sm()
+        .border_1()
+        .border_color(color.color(cx).opacity(0.33))
+        .child(Label::new(text).size(LabelSize::Small).color(color))
 }
 
 pub const DIFF_LINE_HEIGHT: f32 = 18.;
@@ -285,6 +384,66 @@ impl RenderOnce for GuideDiff {
             .enumerate()
             .map(|(ix, row)| -> AnyElement {
                 match row {
+                    DiffRow::Heading { title, why } => h_flex()
+                        .id(SharedString::from(format!("{id}-heading-{ix}")))
+                        .w_full()
+                        .h(px(26.))
+                        .mt_1p5()
+                        .px(px(10.5))
+                        .gap_1p5()
+                        .bg(colors.status_bar_background)
+                        .border_y_1()
+                        .border_color(colors.border_variant)
+                        .child(Label::new(title).weight(gpui::FontWeight::SEMIBOLD))
+                        .child(Label::new(why).color(Color::Muted).truncate())
+                        .into_any_element(),
+                    DiffRow::Card(card) => {
+                        let on_toggle = self.on_card_toggle.clone();
+                        let key = card.key.clone();
+                        let ticked = card.ticked;
+                        let selector = format!("{id}-card-{key}");
+                        v_flex()
+                            .id(SharedString::from(format!("{id}-card-{ix}")))
+                            .debug_selector(move || selector.clone())
+                            .mt_1()
+                            .mb_1p5()
+                            .ml(px(55.))
+                            .mr_3p5()
+                            .px(px(10.5))
+                            .py(px(7.))
+                            .gap_1()
+                            .rounded(px(5.25))
+                            .border_1()
+                            .border_color(colors.border_variant)
+                            .bg(colors.surface_background)
+                            .child(
+                                h_flex()
+                                    .gap_1p5()
+                                    .child(div().debug_selector({
+                                        let selector = format!("{id}-tick-{key}");
+                                        move || selector.clone()
+                                    }).child(
+                                        Checkbox::new(
+                                            SharedString::from(format!("{id}-tick-{key}")),
+                                            if ticked { ToggleState::Selected } else { ToggleState::Unselected },
+                                        )
+                                        .when_some(on_toggle, |checkbox, on_toggle| {
+                                            checkbox.on_click(move |state, window, cx| {
+                                                on_toggle(&key, *state == ToggleState::Selected, window, cx)
+                                            })
+                                        }),
+                                    ))
+                                    .child(Label::new("Agent review").color(Color::Accent))
+                                    .when_some(card.severity, |row, severity| {
+                                        row.child(chip(severity, Color::Error, cx))
+                                    })
+                                    .when_some(card.case, |row, case| row.child(chip(case, Color::Error, cx)))
+                                    .child(div().flex_1())
+                                    .child(Label::new(card.lines).size(LabelSize::Small).color(Color::Muted)),
+                            )
+                            .child(Label::new(card.text))
+                            .into_any_element()
+                    }
                     DiffRow::Fold { start, end, what } => {
                         let label = DiffRow::fold_label(start, end, what.as_deref());
                         let on_click = self.on_fold_click.clone();
@@ -394,16 +553,7 @@ impl RenderOnce for GuideDiff {
                                 } else {
                                     Color::Error
                                 };
-                                row.child(
-                                    div()
-                                        .flex_none()
-                                        .mr_3p5()
-                                        .px_1()
-                                        .rounded_sm()
-                                        .border_1()
-                                        .border_color(color.color(cx).opacity(0.33))
-                                        .child(Label::new(tag).size(LabelSize::Small).color(color)),
-                                )
+                                row.child(div().mr_3p5().child(chip(tag, color, cx)))
                             })
                             .into_any_element()
                     }
@@ -421,6 +571,34 @@ impl RenderOnce for GuideDiff {
     }
 }
 
+/// Each row in a few words, for tests: "97 red [AT5 failed]", "# 1 · How n8n starts".
+#[cfg(test)]
+pub(crate) fn row_summary(rows: &[DiffRow]) -> Vec<String> {
+    rows.iter()
+        .map(|row| match row {
+            DiffRow::Fold { start, end, what } => {
+                DiffRow::fold_label(*start, *end, what.as_deref())
+            }
+            DiffRow::Code {
+                number, mark, tag, ..
+            } => {
+                let bar = match mark {
+                    Some(LineMark::Finding) => " red",
+                    Some(LineMark::InternalRoute) => " orange",
+                    None => "",
+                };
+                let tag = tag
+                    .as_ref()
+                    .map(|tag| format!(" [{tag}]"))
+                    .unwrap_or_default();
+                format!("{number}{bar}{tag}")
+            }
+            DiffRow::Heading { title, .. } => format!("# {title}"),
+            DiffRow::Card(card) => format!("card {}", card.key),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -432,29 +610,7 @@ mod tests {
 
     const HARNESS: &str = ".agents/skills/context-mcp-qa/scripts/harness.mjs";
 
-    fn summary(rows: &[DiffRow]) -> Vec<String> {
-        rows.iter()
-            .map(|row| match row {
-                DiffRow::Fold { start, end, what } => {
-                    DiffRow::fold_label(*start, *end, what.as_deref())
-                }
-                DiffRow::Code {
-                    number, mark, tag, ..
-                } => {
-                    let bar = match mark {
-                        Some(LineMark::Finding) => " red",
-                        Some(LineMark::InternalRoute) => " orange",
-                        None => "",
-                    };
-                    let tag = tag
-                        .as_ref()
-                        .map(|tag| format!(" [{tag}]"))
-                        .unwrap_or_default();
-                    format!("{number}{bar}{tag}")
-                }
-            })
-            .collect()
-    }
+    use super::row_summary as summary;
 
     #[test]
     fn the_new_file_of_a_patch_is_its_added_lines() {
