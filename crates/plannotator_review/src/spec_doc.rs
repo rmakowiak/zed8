@@ -16,6 +16,17 @@ pub struct SpecBlock {
     pub question: Option<Question>,
 }
 
+impl SpecBlock {
+    /// The level of a Markdown heading block (`## Goal` is 2), or `None`.
+    pub fn heading_level(&self) -> Option<usize> {
+        let text = self.text.trim_start();
+        let level = text.chars().take_while(|character| *character == '#').count();
+        let is_heading = (1..=6).contains(&level)
+            && text[level..].starts_with(|character: char| character == ' ' || character == '\t');
+        is_heading.then_some(level)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QuestionKind {
     Single,
@@ -502,6 +513,15 @@ mod tests {
         let text = blocks[4].question.as_ref().unwrap();
         assert_eq!(text.kind, QuestionKind::Text);
         assert!(blocks[0].question.is_none());
+    }
+
+    #[test]
+    fn a_heading_block_knows_its_level() {
+        let levels: Vec<_> = parse("# Title\n\n## Goal\n\nText.\n\n#hashtag\n\n- item\n")
+            .iter()
+            .map(SpecBlock::heading_level)
+            .collect();
+        assert_eq!(levels, [Some(1), Some(2), None, None, None]);
     }
 
     #[test]

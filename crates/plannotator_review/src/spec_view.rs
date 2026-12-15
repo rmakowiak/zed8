@@ -700,10 +700,20 @@ impl SpecReviewView {
             .into_any_element(),
         };
 
+        // Each block is its own Markdown element, so the space between
+        // blocks comes from here: more above a heading than above text.
+        let space_above = match block.heading_level() {
+            _ if ix == 0 => px(0.),
+            Some(1 | 2) => px(26.),
+            Some(_) => px(18.),
+            None => px(8.),
+        };
+
         h_flex()
             .id(("spec-block", ix))
             .group("spec-block")
             .w_full()
+            .mt(space_above)
             .items_start()
             .child(
                 h_flex()
