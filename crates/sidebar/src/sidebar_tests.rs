@@ -16704,6 +16704,46 @@ mod status_filters {
     }
 
     #[gpui::test]
+    async fn a_review_thread_shows_the_name_of_its_action_not_the_terminal_title(
+        cx: &mut TestAppContext,
+    ) {
+        let rows = [
+            Row {
+                title: "✳ Claude Code",
+                worktree: "/worktrees/pr-47233",
+                hour: 10,
+                state: None,
+            },
+            Row {
+                title: "✳ Claude Code",
+                worktree: "/worktrees/pr-47233",
+                hour: 9,
+                state: None,
+            },
+        ];
+        let (sidebar, source, cx) = sidebar_with_rows(&rows, cx).await;
+        assert_eq!(
+            rows_in_order(&sidebar, cx),
+            ["✳ Claude Code", "✳ Claude Code"]
+        );
+
+        let source_id = source.entity_id();
+        cx.update(|_, cx| {
+            thread_board::set_review_titles(
+                source_id,
+                vec![(terminal_id(1), "Agent review".into())],
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            rows_in_order(&sidebar, cx),
+            ["✳ Agent review", "✳ Claude Code"],
+            "the review thread takes its action's name, the plain terminal keeps its title"
+        );
+    }
+
+    #[gpui::test]
     async fn each_filter_shows_its_count(cx: &mut TestAppContext) {
         let (sidebar, _source, cx) = sidebar_with_rows(&review_rows(), cx).await;
         let counts = sidebar.read_with(cx, |sidebar, cx| sidebar.status_filter_counts(cx));

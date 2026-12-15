@@ -9,6 +9,7 @@ use crate::{
     review_round::CaseField,
 };
 use agent_ui::TerminalId;
+use gpui::SharedString;
 use std::path::{Path, PathBuf};
 pub use thread_board::EmptyTone;
 use thread_board::{ReviewRow, ReviewStep, StepState, ThreadKind, ThreadState, WorktreePr};
@@ -23,6 +24,19 @@ pub fn review_rows(state: &PanelState) -> Vec<(TerminalId, ReviewRow)> {
             let thread = state.actions.thread(*action)?;
             let thread = TerminalId::from_key_string(thread).log_err()?;
             Some((thread, row.clone()))
+        })
+        .collect()
+}
+
+/// The name of each thread that runs a review action, Fix included, so the
+/// sidebar shows "Agent review" and not the title that Claude Code sets.
+pub fn review_thread_titles(state: &PanelState) -> Vec<(TerminalId, SharedString)> {
+    ReviewAction::TRACKED
+        .iter()
+        .filter_map(|action| {
+            let thread = state.actions.thread(*action)?;
+            let thread = TerminalId::from_key_string(thread).log_err()?;
+            Some((thread, SharedString::from(action.title())))
         })
         .collect()
 }
@@ -2899,6 +2913,35 @@ mod tests {
         assert_eq!(
             result_target(&state, "6f1c1f0e-0000-4000-8000-000000000004"),
             None
+        );
+    }
+
+    #[test]
+    fn each_linked_thread_is_named_after_its_action_and_fix_too() {
+        let mut state = PanelState::default();
+        let threads = [
+            (ReviewAction::AgentReview, "6f1c1f0e-0000-4000-8000-000000000001"),
+            (ReviewAction::GuidedReview, "6f1c1f0e-0000-4000-8000-000000000003"),
+            (ReviewAction::Fix, "6f1c1f0e-0000-4000-8000-000000000004"),
+        ];
+        for (action, thread) in threads {
+            state.actions.threads.insert(action.key().to_string(), thread.to_string());
+        }
+        state
+            .actions
+            .threads
+            .insert(crate::actions::CREATE_PR_KEY.to_string(), "6f1c1f0e-0000-4000-8000-000000000009".to_string());
+        let titles: Vec<(String, String)> = review_thread_titles(&state)
+            .into_iter()
+            .map(|(thread, title)| (thread.to_key_string(), title.to_string()))
+            .collect();
+        assert_eq!(
+            titles,
+            vec![
+                ("6f1c1f0e-0000-4000-8000-000000000001".to_string(), "Agent review".to_string()),
+                ("6f1c1f0e-0000-4000-8000-000000000003".to_string(), "Guided review".to_string()),
+                ("6f1c1f0e-0000-4000-8000-000000000004".to_string(), "Fix".to_string()),
+            ]
         );
     }
 

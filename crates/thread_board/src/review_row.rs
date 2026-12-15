@@ -112,6 +112,10 @@ impl ReviewRow {
 #[derive(Default)]
 pub struct ReviewRows {
     by_source: HashMap<EntityId, HashMap<TerminalId, ReviewRow>>,
+    /// The name of each thread that runs a review action, by panel. The
+    /// sidebar shows it in place of the terminal title, which Claude Code
+    /// sets to its own name.
+    titles: HashMap<EntityId, HashMap<TerminalId, SharedString>>,
     /// The worktree folders of each Review panel and their PR.
     prs: HashMap<EntityId, (Vec<PathBuf>, WorktreePr)>,
 }
@@ -192,12 +196,28 @@ pub fn review_row(terminal_id: TerminalId, cx: &App) -> Option<ReviewRow> {
     rows.row(terminal_id).cloned()
 }
 
-/// Opens the result tab of the review row of `terminal_id`: the Review panel
-/// of `workspace` opens it. Does nothing for a thread that is not a review.
+/// The names of the threads that run a review action, by thread.
+pub fn review_thread_titles(cx: &App) -> HashMap<TerminalId, SharedString> {
+    let Some(rows) = cx.try_global::<GlobalReviewRows>() else {
+        return HashMap::default();
+    };
+    rows.0
+        .read(cx)
+        .titles
+        .values()
+        .flat_map(|titles| titles.iter().map(|(id, title)| (*id, title.clone())))
+        .collect()
+}
+
+/// Opens the result tab of the review row of `terminal_id`, or what its
+/// Plannotator gate waits on, such as a spec: the Review panel of
+/// `workspace` opens it. Does nothing for a thread that is neither.
 // An event, not an action: the workspace that the sidebar just activated is
 // not drawn yet, so an action would not reach its handlers.
 pub fn open_review_result(workspace: WeakEntity<Workspace>, terminal_id: TerminalId, cx: &mut App) {
-    if review_row(terminal_id, cx).is_none() {
+    let has_gate = crate::ThreadBoard::global(cx)
+        .is_some_and(|board| board.read(cx).gate(terminal_id).is_some());
+    if review_row(terminal_id, cx).is_none() && !has_gate {
         return;
     }
     let store = ReviewRows::global(cx);
@@ -214,8 +234,9 @@ pub fn forget_source(source: EntityId, cx: &mut App) {
     let store = ReviewRows::global(cx);
     store.update(cx, |store, cx| {
         let had_rows = store.by_source.remove(&source).is_some();
+        let had_titles = store.titles.remove(&source).is_some();
         let had_pr = store.prs.remove(&source).is_some();
-        if had_rows || had_pr {
+        if had_rows || had_titles || had_pr {
             cx.notify();
         }
     });
@@ -230,6 +251,20 @@ pub fn set_review_rows(source: EntityId, rows: Vec<(TerminalId, ReviewRow)>, cx:
             return;
         }
         store.by_source.insert(source, rows);
+        cx.notify();
+    });
+}
+
+/// The Review panel `source` reports the name of each thread that runs a
+/// review action.
+pub fn set_review_titles(source: EntityId, titles: Vec<(TerminalId, SharedString)>, cx: &mut App) {
+    let store = ReviewRows::global(cx);
+    store.update(cx, |store, cx| {
+        let titles: HashMap<_, _> = titles.into_iter().collect();
+        if store.titles.get(&source) == Some(&titles) {
+            return;
+        }
+        store.titles.insert(source, titles);
         cx.notify();
     });
 }
@@ -417,6 +452,46 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(*asked.borrow(), vec![review]);
+    }
+
+    #[gpui::test]
+    fn a_thread_that_waits_on_a_spec_asks_to_open_it(cx: &mut gpui::TestAppContext) {
+        let waiting = TerminalId::from_key_string("6f1c1f0e-0000-4000-8000-000000000005")
+            .expect("a terminal id");
+        let source = cx.update(|cx| cx.new(|_| ())).entity_id();
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _subscription = cx.update(|cx| {
+            crate::init(cx);
+            let store = ReviewRows::global(cx);
+            let asked = asked.clone();
+            cx.subscribe(&store, move |_, event: &OpenReviewResult, _| {
+                asked.borrow_mut().push(event.terminal_id)
+            })
+        });
+        cx.update(|cx| {
+            open_review_result(WeakEntity::new_invalid(), waiting, cx);
+            crate::set_gates(source, vec![(waiting, "Spec".into())], cx);
+            open_review_result(WeakEntity::new_invalid(), waiting, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(*asked.borrow(), vec![waiting]);
+    }
+
+    #[gpui::test]
+    fn the_sidebar_reads_the_name_of_each_review_thread(cx: &mut gpui::TestAppContext) {
+        let review = TerminalId::from_key_string("6f1c1f0e-0000-4000-8000-000000000001")
+            .expect("a terminal id");
+        let source = cx.update(|cx| cx.new(|_| ())).entity_id();
+        cx.update(|cx| {
+            assert!(review_thread_titles(cx).is_empty());
+            set_review_titles(source, vec![(review, "Agent review".into())], cx);
+            assert_eq!(
+                review_thread_titles(cx),
+                HashMap::from_iter([(review, SharedString::from("Agent review"))])
+            );
+            forget_source(source, cx);
+            assert!(review_thread_titles(cx).is_empty());
+        });
     }
 
     #[gpui::test]
