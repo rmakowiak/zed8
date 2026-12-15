@@ -165,6 +165,18 @@ impl FilterCounts {
     pub fn is_enabled(&self, filter: StatusFilter) -> bool {
         self.get(filter) > 0
     }
+
+    /// The filters the bar shows: All, the selected one, and each one with a
+    /// row. With all five the bar wraps in a narrow sidebar, and a filter
+    /// with no row cannot be picked anyway.
+    pub fn shown(&self, selected: StatusFilter) -> Vec<StatusFilter> {
+        StatusFilter::ALL_FILTERS
+            .into_iter()
+            .filter(|filter| {
+                *filter == StatusFilter::All || *filter == selected || self.is_enabled(*filter)
+            })
+            .collect()
+    }
 }
 
 /// The empty state of a filter with no match.
@@ -190,6 +202,19 @@ mod tests {
             .map(|filter| filter.label())
             .collect();
         assert_eq!(labels, ["All", "Done", "Waits", "Running", "Stuck"]);
+    }
+
+    #[test]
+    fn the_bar_shows_all_the_selected_filter_and_each_filter_with_a_row() {
+        let counts = counts(&[Some(Done), Some(Done), Some(Done), None, None]);
+        assert_eq!(
+            counts.shown(StatusFilter::All),
+            [StatusFilter::All, StatusFilter::Done]
+        );
+        assert_eq!(
+            counts.shown(StatusFilter::Stuck),
+            [StatusFilter::All, StatusFilter::Done, StatusFilter::Stuck]
+        );
     }
 
     #[test]
