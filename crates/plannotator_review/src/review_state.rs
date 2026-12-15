@@ -1660,37 +1660,156 @@ fn chapter_label(number: usize, title: &str) -> String {
     format!("{number} {first}{}", characters.as_str())
 }
 
-/// How a part of the guide visual looks: what the PR does to it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A row of the fixed n8n layer map. Zed8 owns the rows, their order and
+/// their path rules; the guide does not define rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Layer {
+    RepoTooling,
+    EditorUi,
+    Api,
+    Services,
+    Engine,
+    Database,
+}
+
+impl Layer {
+    /// The rows from top to bottom.
+    pub const ALL: [Layer; 6] = [
+        Layer::RepoTooling,
+        Layer::EditorUi,
+        Layer::Api,
+        Layer::Services,
+        Layer::Engine,
+        Layer::Database,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Layer::RepoTooling => "Repo tooling",
+            Layer::EditorUi => "Editor UI",
+            Layer::Api => "API and controllers",
+            Layer::Services => "Services",
+            Layer::Engine => "Workflow engine and nodes",
+            Layer::Database => "Database",
+        }
+    }
+
+    /// The paths that the row header shows.
+    pub fn paths(self) -> &'static str {
+        match self {
+            Layer::RepoTooling => ".agents/ .claude/ scripts/ outside packages/",
+            Layer::EditorUi => "packages/frontend/editor-ui · @n8n/design-system",
+            Layer::Api => "packages/cli controllers · modules/*/*.controller.ts",
+            Layer::Services => "packages/cli services · modules/*/*.service.ts",
+            Layer::Engine => "packages/core · workflow · nodes-base · @n8n/task-runner",
+            Layer::Database => "@n8n/db: entities, repositories, migrations",
+        }
+    }
+
+    fn parse(layer: &str) -> Option<Self> {
+        match layer {
+            "repo-tooling" => Some(Layer::RepoTooling),
+            "editor-ui" => Some(Layer::EditorUi),
+            "api" => Some(Layer::Api),
+            "services" => Some(Layer::Services),
+            "engine" => Some(Layer::Engine),
+            "database" => Some(Layer::Database),
+            _ => None,
+        }
+    }
+
+    /// The row of a file of the n8n repo. The rules apply in this order and
+    /// the first match wins, as in `sdlc:guided-review`: repo tooling,
+    /// database, API, editor UI, engine, then services.
+    pub fn of_path(path: &str) -> Self {
+        let path = path.trim_start_matches("./");
+        let Some(in_packages) = path.strip_prefix("packages/") else {
+            return Layer::RepoTooling;
+        };
+        let folders: Vec<&str> = path.split('/').collect();
+        let file = folders.last().copied().unwrap_or_default();
+        let has_folder = |name: &str| {
+            folders
+                .split_last()
+                .is_some_and(|(_, folders)| folders.contains(&name))
+        };
+        if in_packages.starts_with("@n8n/db/")
+            || in_packages.starts_with("cli/src/databases/")
+            || has_folder("migrations")
+        {
+            return Layer::Database;
+        }
+        if file.ends_with(".controller.ts")
+            || has_folder("controllers")
+            || has_folder("public-api")
+            || in_packages.starts_with("@n8n/api-types/")
+            || file.ends_with(".dto.ts")
+            || has_folder("dto")
+            || path.contains("/modules/mcp/tools/")
+        {
+            return Layer::Api;
+        }
+        if in_packages.starts_with("frontend/") {
+            return Layer::EditorUi;
+        }
+        if ["core/", "workflow/", "nodes-base/", "@n8n/nodes-langchain/", "@n8n/task-runner/"]
+            .iter()
+            .any(|prefix| in_packages.starts_with(prefix))
+        {
+            return Layer::Engine;
+        }
+        Layer::Services
+    }
+}
+
+/// What the PR does to an area of the map.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PartKind {
     /// The PR adds it.
     New,
-    /// It exists and the PR changes it.
+    /// The PR changes it.
     Changed,
-    /// It exists and the PR does not change it.
-    Existing,
-    /// Something writes it later, such as the script an agent writes per run.
-    Later,
+    /// The PR removes it: the box stays, struck through.
+    Removed,
+    /// Not changed, but its behavior can change.
+    Affected,
+    /// Called, not changed.
+    Used,
 }
 
 impl PartKind {
     fn parse(kind: &str) -> Self {
         match kind {
-            "new" => Self::New,
+            "new" | "later" => Self::New,
             "changed" => Self::Changed,
-            "later" => Self::Later,
-            _ => Self::Existing,
+            "removed" => Self::Removed,
+            "affected" => Self::Affected,
+            _ => Self::Used,
+        }
+    }
+
+    /// The tag on the box.
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::New => "New",
+            Self::Changed => "Changed",
+            Self::Removed => "Removed",
+            Self::Affected => "Affected",
+            Self::Used => "Used",
         }
     }
 }
 
-/// One part of the guide visual, with what the other reviews found on it.
+/// One area of the map, with what the other reviews found on it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GuidePart {
     pub id: String,
     pub label: String,
     pub detail: Option<String>,
     pub kind: PartKind,
+    pub layer: Layer,
+    /// The short path that the box shows.
+    pub path: String,
     /// The chapter that explains the part, from 1.
     pub chapter: Option<usize>,
     /// The lines that the PR adds to the files of the part.
@@ -1699,23 +1818,70 @@ pub struct GuidePart {
     pub problems: Vec<String>,
 }
 
-/// A link of the guide visual, by the index of its parts.
+/// How a link is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LinkKind {
+    /// Solid: the change flows into the other area.
+    Flow,
+    /// Dashed yellow: it can change the behavior of the other area.
+    Affects,
+    /// Dashed orange: a call to a route that is not a public contract.
+    InternalRoute,
+}
+
+/// A link of the map, by the index of its parts.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GuideLink {
     pub from: usize,
     pub to: usize,
     pub label: Option<String>,
-    /// Routes that are not a public contract: the link is orange.
+    pub kind: LinkKind,
+    /// Routes that are not a public contract.
     pub internal_routes: Vec<String>,
 }
 
-/// The visual of the whole PR: its parts, its links, and the parts of each
-/// column from left to right, in the order of the calls.
+/// A row of the map. A row with no part folds to one line.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayerRow {
+    pub layer: Layer,
+    /// The parts in the order of the guide.
+    pub parts: Vec<usize>,
+}
+
+/// A line of the legend under the map.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LegendEntry {
+    Mark(PartKind),
+    Link(LinkKind),
+}
+
+impl LegendEntry {
+    pub fn text(self) -> &'static str {
+        match self {
+            LegendEntry::Mark(PartKind::New) => "New in this PR",
+            LegendEntry::Mark(PartKind::Changed) => "Changed",
+            LegendEntry::Mark(PartKind::Removed) => "Removed",
+            LegendEntry::Mark(PartKind::Affected) => "Affected: not changed, behavior can change",
+            LegendEntry::Mark(PartKind::Used) => "Used: called, not changed",
+            LegendEntry::Link(LinkKind::Flow) => "Change flows into",
+            LegendEntry::Link(LinkKind::Affects) => "Can change the behavior of",
+            LegendEntry::Link(LinkKind::InternalRoute) => "Calls a route that is not a public contract",
+        }
+    }
+}
+
+/// The change map of the whole PR: its areas on the fixed layer rows and
+/// the links between them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GuideVisual {
+    /// The one sentence above the map.
+    pub summary: Option<String>,
     pub parts: Vec<GuidePart>,
     pub links: Vec<GuideLink>,
-    pub columns: Vec<Vec<usize>>,
+    /// The six rows from top to bottom.
+    pub rows: Vec<LayerRow>,
+    /// The marks and links that the map uses, in the legend's order.
+    pub legend: Vec<LegendEntry>,
 }
 
 impl GuideVisual {
@@ -1734,6 +1900,14 @@ impl GuideVisual {
         [link.from, link.to]
             .iter()
             .any(|ix| self.parts.get(*ix).is_some_and(|part| part.chapter == Some(chapter)))
+    }
+
+    /// No area of the product rows is new, changed or removed.
+    pub fn product_unchanged(&self) -> bool {
+        !self.parts.iter().any(|part| {
+            part.layer != Layer::RepoTooling
+                && matches!(part.kind, PartKind::New | PartKind::Changed | PartKind::Removed)
+        })
     }
 }
 
@@ -1779,6 +1953,15 @@ pub struct GuideOverview {
     pub chapters: Vec<GuideChapterRow>,
     /// The chapter (from 0) that the main button opens, and its label.
     pub next: (usize, String),
+}
+
+/// "A", "A and B", "A, B and C".
+fn and_list(items: &[&str]) -> String {
+    match items {
+        [] => String::new(),
+        [only] => only.to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
 }
 
 pub(crate) fn plural(count: usize, one: &str, many: &str) -> String {
@@ -1881,51 +2064,13 @@ fn problems_on(state: &PanelState, files: &[String]) -> Vec<String> {
     problems
 }
 
-/// Columns from left to right: a part sits one column right of the furthest
-/// part that links to it. Inside a column, parts follow the parts that link
-/// to them, so links cross less.
-fn visual_columns(part_count: usize, links: &[GuideLink]) -> Vec<Vec<usize>> {
-    let mut column = vec![0usize; part_count];
-    // At most one pass per part: a cycle stops growing after that.
-    for _ in 0..part_count {
-        let mut changed = false;
-        for link in links {
-            if link.from != link.to && column[link.to] < column[link.from] + 1 {
-                column[link.to] = column[link.from] + 1;
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
+/// The folder of a file, from the repo root without `packages/`, ending with "/".
+fn short_folder(file: &str) -> String {
+    let file = file.strip_prefix("packages/").unwrap_or(file);
+    match file.rsplit_once('/') {
+        Some((folder, _)) => format!("{folder}/"),
+        None => String::new(),
     }
-    let count = column.iter().max().map_or(0, |last| last + 1);
-    let mut columns: Vec<Vec<usize>> = vec![Vec::new(); count];
-    let mut position = vec![0f32; part_count];
-    for (ix, part_column) in column.iter().enumerate() {
-        columns[*part_column].push(ix);
-    }
-    for parts in columns.iter_mut() {
-        let weight = |part: usize| {
-            let sources: Vec<f32> = links
-                .iter()
-                .filter(|link| link.to == part && link.from != part)
-                .map(|link| position[link.from])
-                .collect();
-            if sources.is_empty() {
-                f32::MAX
-            } else {
-                sources.iter().sum::<f32>() / sources.len() as f32
-            }
-        };
-        let mut weighted: Vec<(f32, usize)> = parts.iter().map(|part| (weight(*part), *part)).collect();
-        weighted.sort_by(|left, right| left.0.total_cmp(&right.0).then(left.1.cmp(&right.1)));
-        *parts = weighted.into_iter().map(|(_, part)| part).collect();
-        for (row, part) in parts.iter().enumerate() {
-            position[*part] = row as f32;
-        }
-    }
-    columns
 }
 
 pub(crate) fn guide_visual(state: &PanelState, diagram: &crate::guide::Diagram) -> GuideVisual {
@@ -1937,6 +2082,17 @@ pub(crate) fn guide_visual(state: &PanelState, diagram: &crate::guide::Diagram) 
             label: part.label.clone(),
             detail: part.detail.clone(),
             kind: PartKind::parse(&part.kind),
+            layer: part
+                .layer
+                .as_deref()
+                .and_then(Layer::parse)
+                .or_else(|| part.files.first().map(|file| Layer::of_path(file)))
+                .unwrap_or(Layer::Services),
+            path: part
+                .path
+                .clone()
+                .or_else(|| part.files.first().map(|file| short_folder(file)))
+                .unwrap_or_default(),
             chapter: part.chapter,
             added: (!part.files.is_empty()).then(|| {
                 part.files
@@ -1957,12 +2113,38 @@ pub(crate) fn guide_visual(state: &PanelState, diagram: &crate::guide::Diagram) 
                 from: index(&link.from)?,
                 to: index(&link.to)?,
                 label: link.label.clone(),
+                kind: if !link.internal_routes.is_empty() {
+                    LinkKind::InternalRoute
+                } else if link.kind.as_deref() == Some("affects") {
+                    LinkKind::Affects
+                } else {
+                    LinkKind::Flow
+                },
                 internal_routes: link.internal_routes.clone(),
             })
         })
         .collect();
-    let columns = visual_columns(parts.len(), &links);
-    GuideVisual { parts, links, columns }
+    let rows = Layer::ALL
+        .iter()
+        .map(|layer| LayerRow {
+            layer: *layer,
+            parts: (0..parts.len()).filter(|ix| parts[*ix].layer == *layer).collect(),
+        })
+        .collect();
+    let mut legend: Vec<LegendEntry> = parts
+        .iter()
+        .map(|part| LegendEntry::Mark(part.kind))
+        .chain(links.iter().map(|link| LegendEntry::Link(link.kind)))
+        .collect();
+    legend.sort();
+    legend.dedup();
+    GuideVisual {
+        summary: diagram.summary.clone().filter(|summary| !summary.trim().is_empty()),
+        parts,
+        links,
+        rows,
+        legend,
+    }
 }
 
 /// "What it adds", "Look closely" and "Not changed", from the intent of the
@@ -1993,23 +2175,41 @@ fn guide_facts(intent: &str, visual: Option<&GuideVisual>) -> Vec<GuideFact> {
     }
     let mut look_closely: Vec<String> = Vec::new();
     if let Some(visual) = visual {
+        // One sentence for each part that calls internal routes, over all its links.
+        let mut callers: Vec<usize> = Vec::new();
         for link in visual.links.iter().filter(|link| !link.internal_routes.is_empty()) {
-            let (Some(from), Some(to)) = (visual.parts.get(link.from), visual.parts.get(link.to)) else {
+            if !callers.contains(&link.from) {
+                callers.push(link.from);
+            }
+        }
+        for caller in callers {
+            let Some(from) = visual.parts.get(caller) else {
                 continue;
             };
+            let calls: Vec<&GuideLink> = visual
+                .links
+                .iter()
+                .filter(|link| link.from == caller && !link.internal_routes.is_empty())
+                .collect();
+            let route_count: usize = calls.iter().map(|link| link.internal_routes.len()).sum();
+            let targets: Vec<&str> = calls
+                .iter()
+                .filter_map(|link| visual.parts.get(link.to))
+                .map(|part| part.label.as_str())
+                .collect();
             look_closely.push(format!(
                 "{} calls {} of {} that {} not a public contract.",
                 from.label,
-                plural(link.internal_routes.len(), "internal route", "internal routes"),
-                to.label,
-                if link.internal_routes.len() == 1 { "is" } else { "are" },
+                plural(route_count, "internal route", "internal routes"),
+                and_list(&targets),
+                if route_count == 1 { "is" } else { "are" },
             ));
         }
         if not_changed.is_empty() {
             let existing: Vec<&str> = visual
                 .parts
                 .iter()
-                .filter(|part| part.kind == PartKind::Existing)
+                .filter(|part| part.kind == PartKind::Used)
                 .map(|part| part.label.as_str())
                 .collect();
             if !existing.is_empty() {
@@ -3909,81 +4109,89 @@ mod tests {
             .unwrap_or_else(|| panic!("no part {id}"))
     }
 
+    fn row_ids(visual: &GuideVisual) -> Vec<(Layer, Vec<&str>)> {
+        visual
+            .rows
+            .iter()
+            .map(|row| (row.layer, row.parts.iter().map(|ix| visual.parts[*ix].id.as_str()).collect()))
+            .collect()
+    }
+
     #[test]
-    fn the_visual_of_pr_47233_shows_its_parts_with_chapters_and_added_lines() {
+    fn the_map_of_pr_47233_puts_the_tooling_above_the_product_routes_it_uses() {
         let Some((_review, overview)) = guide_of("pr-47233") else {
             return;
         };
         let visual = overview.visual.expect("the guide has its diagram as data");
+        assert_eq!(
+            row_ids(&visual),
+            vec![
+                (Layer::RepoTooling, vec!["plugin-link", "skill", "harness", "smoke"]),
+                (Layer::EditorUi, vec![]),
+                (Layer::Api, vec!["owner-setup", "mcp-settings", "oauth-consent", "mcp-endpoint"]),
+                (Layer::Services, vec!["mcp-api-key-service", "cli-deps"]),
+                (Layer::Engine, vec![]),
+                (Layer::Database, vec![]),
+            ]
+        );
         let parts: Vec<(&str, PartKind, Option<usize>, Option<u32>)> = visual
             .parts
             .iter()
             .map(|part| (part.id.as_str(), part.kind, part.chapter, part.added))
             .collect();
         assert_eq!(
-            parts,
-            vec![
-                ("claude-code", PartKind::Existing, None, None),
+            &parts[..5],
+            &[
                 ("plugin-link", PartKind::New, Some(1), Some(1)),
                 ("skill", PartKind::New, Some(1), Some(93)),
-                ("smoke", PartKind::New, Some(3), Some(123)),
-                ("scenario", PartKind::Later, None, None),
                 ("harness", PartKind::New, Some(2), Some(480)),
-                ("n8n", PartKind::Existing, None, None),
-                ("cli-deps", PartKind::Existing, None, None),
+                ("smoke", PartKind::New, Some(3), Some(123)),
+                ("owner-setup", PartKind::Used, None, None),
             ]
         );
-        assert_eq!(part(&visual, "harness").label, "harness.mjs");
-        assert_eq!(part(&visual, "harness").detail.as_deref(), Some("8 exports"));
-    }
-
-    fn column_ids(visual: &GuideVisual) -> Vec<Vec<&str>> {
-        visual
-            .columns
-            .iter()
-            .map(|column| column.iter().map(|ix| visual.parts[*ix].id.as_str()).collect())
-            .collect()
-    }
-
-    #[test]
-    fn the_parts_of_pr_47233_sit_in_columns_in_the_order_of_the_calls() {
-        let Some((_review, overview)) = guide_of("pr-47233") else {
-            return;
-        };
-        let visual = overview.visual.expect("the visual");
+        assert!(visual.summary.as_deref().is_some_and(|summary| summary.starts_with("All new code sits in Repo tooling")));
+        assert!(visual.product_unchanged());
+        assert_eq!(part(&visual, "harness").path, ".agents/skills/context-mcp-qa/scripts/");
         assert_eq!(
-            column_ids(&visual),
+            visual.legend,
             vec![
-                vec!["claude-code"],
-                vec!["plugin-link"],
-                vec!["skill"],
-                vec!["smoke", "scenario"],
-                vec!["harness"],
-                vec!["n8n", "cli-deps"],
+                LegendEntry::Mark(PartKind::New),
+                LegendEntry::Mark(PartKind::Used),
+                LegendEntry::Link(LinkKind::Flow),
+                LegendEntry::Link(LinkKind::InternalRoute),
             ]
         );
     }
 
     #[test]
-    fn only_the_link_to_the_disposable_n8n_depends_on_internal_routes() {
+    fn the_harness_calls_three_route_areas_over_internal_routes() {
         let Some((_review, overview)) = guide_of("pr-47233") else {
             return;
         };
         let visual = overview.visual.expect("the visual");
-        let orange: Vec<(&str, &str, usize)> = visual
+        let links: Vec<(&str, &str, LinkKind, usize)> = visual
             .links
             .iter()
-            .filter(|link| !link.internal_routes.is_empty())
             .map(|link| {
                 (
                     visual.parts[link.from].id.as_str(),
                     visual.parts[link.to].id.as_str(),
+                    link.kind,
                     link.internal_routes.len(),
                 )
             })
             .collect();
-        assert_eq!(orange, vec![("harness", "n8n", 5)]);
-        assert_eq!(visual.links.len(), 8);
+        assert_eq!(
+            links,
+            vec![
+                ("smoke", "harness", LinkKind::Flow, 0),
+                ("harness", "owner-setup", LinkKind::InternalRoute, 1),
+                ("harness", "mcp-settings", LinkKind::InternalRoute, 3),
+                ("harness", "oauth-consent", LinkKind::InternalRoute, 1),
+                ("harness", "mcp-endpoint", LinkKind::Flow, 0),
+                ("mcp-settings", "mcp-api-key-service", LinkKind::Flow, 0),
+            ]
+        );
     }
 
     #[test]
@@ -3996,7 +4204,7 @@ mod tests {
         // AT3 failed on SKILL.md; its finding is Low, so no finding shows.
         assert_eq!(part(&visual, "skill").problems, vec!["1 failed case"]);
         assert!(part(&visual, "smoke").problems.is_empty());
-        assert!(part(&visual, "n8n").problems.is_empty());
+        assert!(part(&visual, "owner-setup").problems.is_empty());
     }
 
     #[test]
@@ -4011,17 +4219,186 @@ mod tests {
             .map(|ix| visual.parts[ix].id.as_str())
             .collect();
         assert_eq!(pointed, vec!["harness"]);
-        let lit: Vec<(&str, &str)> = visual
+        let lit = visual.links.iter().filter(|link| visual.link_is_pointed(link, Some(2))).count();
+        assert_eq!(lit, 5, "every link but the one from the settings to the key service");
+        assert!(!visual.links.iter().any(|link| visual.link_is_pointed(link, None)));
+    }
+
+    #[test]
+    fn each_path_rule_puts_a_file_on_its_row() {
+        let cases = [
+            (".agents/skills/context-mcp-qa/SKILL.md", Layer::RepoTooling),
+            (".claude/plugins/n8n/skills/context-mcp-qa", Layer::RepoTooling),
+            (".github/workflows/ci.yml", Layer::RepoTooling),
+            ("scripts/build.mjs", Layer::RepoTooling),
+            ("package.json", Layer::RepoTooling),
+            ("packages/frontend/editor-ui/src/components/WorkflowCard.vue", Layer::EditorUi),
+            ("packages/frontend/@n8n/design-system/src/components/N8nButton.vue", Layer::EditorUi),
+            ("packages/frontend/editor-ui/src/stores/workflows.store.ts", Layer::EditorUi),
+            ("packages/cli/src/controllers/owner.controller.ts", Layer::Api),
+            ("packages/cli/src/modules/mcp/mcp.controller.ts", Layer::Api),
+            ("packages/cli/src/public-api/v1/handlers/workflows/workflows.handler.ts", Layer::Api),
+            ("packages/@n8n/api-types/src/dto/workflows/update-workflow.dto.ts", Layer::Api),
+            ("packages/cli/src/workflows/dto/create-workflow.dto.ts", Layer::Api),
+            ("packages/cli/src/modules/mcp/tools/search-workflows.tool.ts", Layer::Api),
+            ("packages/cli/src/workflows/workflow.service.ts", Layer::Services),
+            ("packages/cli/src/modules/mcp/mcp-api-key.service.ts", Layer::Services),
+            ("packages/@n8n/config/src/index.ts", Layer::Services),
+            ("packages/core/src/execution-engine/workflow-execute.ts", Layer::Engine),
+            ("packages/workflow/src/workflow.ts", Layer::Engine),
+            ("packages/nodes-base/nodes/Slack/Slack.node.ts", Layer::Engine),
+            ("packages/@n8n/nodes-langchain/nodes/agents/Agent.node.ts", Layer::Engine),
+            ("packages/@n8n/task-runner/src/runner.ts", Layer::Engine),
+            ("packages/@n8n/db/src/entities/workflow-entity.ts", Layer::Database),
+            ("packages/cli/src/databases/repositories/workflow.repository.ts", Layer::Database),
+            ("packages/@n8n/db/src/migrations/common/1700000000000-AddColumn.ts", Layer::Database),
+        ];
+        for (path, layer) in cases {
+            assert_eq!(Layer::of_path(path), layer, "{path}");
+        }
+    }
+
+    #[test]
+    fn where_two_rules_overlap_the_first_in_the_skills_order_wins() {
+        // Database before API: a migrations folder inside a controllers folder.
+        assert_eq!(Layer::of_path("packages/cli/src/databases/migrations/1700-Mcp.ts"), Layer::Database);
+        assert_eq!(Layer::of_path("packages/cli/src/controllers/migrations/run.ts"), Layer::Database);
+        // API before editor UI: a DTO folder in the frontend.
+        assert_eq!(Layer::of_path("packages/frontend/editor-ui/src/dto/workflow.dto.ts"), Layer::Api);
+        // API before services: api-types is under @n8n and is not a service.
+        assert_eq!(Layer::of_path("packages/@n8n/api-types/src/index.ts"), Layer::Api);
+        // API before engine: a controller in packages/core.
+        assert_eq!(Layer::of_path("packages/core/src/binary-data/binary-data.controller.ts"), Layer::Api);
+        // Repo tooling first: a migrations folder outside packages/.
+        assert_eq!(Layer::of_path("scripts/migrations/run.mjs"), Layer::RepoTooling);
+    }
+
+    /// A made-up product PR, as board B4c: "Let MCP search respect availableInMCP".
+    fn example_product_guide() -> crate::guide::Diagram {
+        serde_json::from_value(serde_json::json!({
+            "summary": "The change runs from the workflow settings modal to the database.",
+            "parts": [
+                { "id": "modal", "label": "Workflow settings modal", "kind": "changed",
+                  "files": ["packages/frontend/editor-ui/src/components/WorkflowSettings.vue"] },
+                { "id": "badge", "label": "MCP badge on workflow card", "kind": "new",
+                  "files": ["packages/frontend/editor-ui/src/components/WorkflowCard.vue"], "chapter": 1 },
+                { "id": "tool", "label": "search_workflows tool", "kind": "changed",
+                  "path": "modules/mcp/tools/",
+                  "files": ["packages/cli/src/modules/mcp/tools/search-workflows.tool.ts"], "chapter": 2 },
+                { "id": "dto", "label": "Workflow settings DTO", "kind": "changed",
+                  "files": ["packages/@n8n/api-types/src/dto/workflow-settings.dto.ts"] },
+                { "id": "public-api", "label": "Public API workflows", "kind": "affected", "layer": "api" },
+                { "id": "check", "label": "isWorkflowAvailableInMCP", "kind": "removed",
+                  "files": ["packages/cli/src/modules/mcp/mcp.utils.ts"], "chapter": 2 },
+                { "id": "service", "label": "Workflow service", "kind": "affected",
+                  "files": ["packages/cli/src/workflows/workflow.service.ts"] },
+                { "id": "migration", "label": "Backfill migration", "kind": "new",
+                  "files": ["packages/@n8n/db/src/migrations/common/1797-Backfill.ts"], "chapter": 3 },
+                { "id": "entity", "label": "WorkflowEntity.settings", "kind": "existing", "layer": "database" },
+                { "id": "runner", "label": "Some helper", "kind": "later" },
+                { "id": "loose", "label": "No file, no layer", "kind": "used" }
+            ],
+            "links": [
+                { "from": "modal", "to": "tool" },
+                { "from": "modal", "to": "dto", "kind": "flow" },
+                { "from": "dto", "to": "service", "kind": "affects" },
+                { "from": "public-api", "to": "service", "kind": "affects" },
+                { "from": "service", "to": "entity", "kind": "affects" },
+                { "from": "tool", "to": "public-api", "kind": "affects", "internalRoutes": ["/rest/workflows"] },
+                { "from": "tool", "to": "nowhere" }
+            ]
+        }))
+        .expect("the example guide")
+    }
+
+    #[test]
+    fn a_product_pr_shows_every_mark_on_its_rows_and_only_the_legend_it_uses() {
+        let visual = guide_visual(&PanelState::default(), &example_product_guide());
+        assert_eq!(
+            row_ids(&visual),
+            vec![
+                (Layer::RepoTooling, vec![]),
+                (Layer::EditorUi, vec!["modal", "badge"]),
+                (Layer::Api, vec!["tool", "dto", "public-api"]),
+                (Layer::Services, vec!["check", "service", "runner", "loose"]),
+                (Layer::Engine, vec![]),
+                (Layer::Database, vec!["migration", "entity"]),
+            ],
+            "a part with no file and no layer goes to Services"
+        );
+        let kinds: Vec<PartKind> = visual.parts.iter().map(|part| part.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                PartKind::Changed,
+                PartKind::New,
+                PartKind::Changed,
+                PartKind::Changed,
+                PartKind::Affected,
+                PartKind::Removed,
+                PartKind::Affected,
+                PartKind::New,
+                PartKind::Used,
+                PartKind::New,
+                PartKind::Used,
+            ],
+            "existing reads as used and later as new"
+        );
+        assert_eq!(part(&visual, "modal").path, "frontend/editor-ui/src/components/");
+        assert_eq!(part(&visual, "tool").path, "modules/mcp/tools/");
+        assert_eq!(part(&visual, "public-api").path, "");
+        let folded: Vec<Layer> =
+            visual.rows.iter().filter(|row| row.parts.is_empty()).map(|row| row.layer).collect();
+        assert_eq!(folded, vec![Layer::RepoTooling, Layer::Engine]);
+        assert!(!visual.product_unchanged());
+
+        let links: Vec<(&str, &str, LinkKind)> = visual
             .links
             .iter()
-            .filter(|link| visual.link_is_pointed(link, Some(2)))
-            .map(|link| (visual.parts[link.from].id.as_str(), visual.parts[link.to].id.as_str()))
+            .map(|link| (visual.parts[link.from].id.as_str(), visual.parts[link.to].id.as_str(), link.kind))
             .collect();
         assert_eq!(
-            lit,
-            vec![("smoke", "harness"), ("scenario", "harness"), ("harness", "n8n"), ("harness", "cli-deps")]
+            links,
+            vec![
+                ("modal", "tool", LinkKind::Flow),
+                ("modal", "dto", LinkKind::Flow),
+                ("dto", "service", LinkKind::Affects),
+                ("public-api", "service", LinkKind::Affects),
+                ("service", "entity", LinkKind::Affects),
+                ("tool", "public-api", LinkKind::InternalRoute),
+            ],
+            "a link to a part that does not exist is left out"
         );
-        assert!(!visual.links.iter().any(|link| visual.link_is_pointed(link, None)));
+        assert_eq!(
+            visual.legend,
+            vec![
+                LegendEntry::Mark(PartKind::New),
+                LegendEntry::Mark(PartKind::Changed),
+                LegendEntry::Mark(PartKind::Removed),
+                LegendEntry::Mark(PartKind::Affected),
+                LegendEntry::Mark(PartKind::Used),
+                LegendEntry::Link(LinkKind::Flow),
+                LegendEntry::Link(LinkKind::Affects),
+                LegendEntry::Link(LinkKind::InternalRoute),
+            ]
+        );
+        let lit: Vec<&str> =
+            visual.parts_of_chapter(2).into_iter().map(|ix| visual.parts[ix].id.as_str()).collect();
+        assert_eq!(lit, vec!["tool", "check"]);
+    }
+
+    #[test]
+    fn a_tooling_only_map_folds_the_untouched_product_rows() {
+        let diagram: crate::guide::Diagram = serde_json::from_value(serde_json::json!({
+            "parts": [{ "id": "ci", "label": "CI job", "kind": "changed", "files": [".github/workflows/ci.yml"] }]
+        }))
+        .expect("the diagram");
+        let visual = guide_visual(&PanelState::default(), &diagram);
+        assert_eq!(visual.summary, None);
+        assert!(visual.product_unchanged());
+        assert_eq!(visual.rows.iter().filter(|row| row.parts.is_empty()).count(), 5);
+        assert_eq!(part(&visual, "ci").path, ".github/workflows/");
+        assert_eq!(visual.legend, vec![LegendEntry::Mark(PartKind::Changed)]);
     }
 
     #[test]
@@ -4040,7 +4417,7 @@ mod tests {
         assert!(!overview.facts[0].text.contains("No product code"));
         assert_eq!(
             overview.facts[1].text,
-            "harness.mjs calls 5 internal routes of Disposable n8n that are not a public contract."
+            "harness.mjs calls 5 internal routes of Owner setup, MCP settings and key and OAuth consent that are not a public contract."
         );
         assert_eq!(
             overview.facts[2].text,
