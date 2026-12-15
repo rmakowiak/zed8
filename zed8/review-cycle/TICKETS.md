@@ -573,3 +573,77 @@ Notes (rc/t23):
 - Left as is: Approve uses `Tinted(Accent)` (Zed's main button style), not the solid accent fill of the board. The board's "Select lines" hint is "Hover a line and click + to comment." because comments go on blocks, as today. The fixture spec has no Linear link, so the screenshot shows no link (the link is covered by a unit test).
 - Tests: `spec_view::tests` (GPUI tests with a fake Plannotator session: comment then Send feedback, Approve on a gate, Approve without a gate, deleted comment). The visual case `review_cycle_spec` now adds one comment on line 11 in memory.
 
+
+## Amendment 1 tickets (2026-12-15)
+
+From "Amendment 1" in `SPEC.md`. Two skill tickets are in the n8n-sdlc-skills repo, in `TICKETS-zed8-review-cycle.md`: S3, the change map as data, and S4, sequence or data model diagrams only.
+
+### 24: Findings tab and dock, findings first
+
+**What to build:** The Findings tab reads from top to bottom: the summary, the four facts in one row, the whole findings, and the changed files. The status bar has an "Agent terminal" button. The dock status band moves to the top of the dock. Board: `canvas/B1aFindingsFirst.dc.html`.
+
+**Blocked by:** None (can start immediately)
+
+**Status:** ready-for-agent
+
+- [ ] The summary is one full-width paragraph at the top, and the four facts sit in one row under it.
+- [ ] Each finding card shows its whole text, its severity, its file and lines, Edit and its shortcut.
+- [ ] "Changed files" lists each file with its path, finding count and line counts. A file row opens to list its findings, and a click on one opens its finding tab.
+- [ ] "Agent terminal" in the status bar opens the agent review terminal.
+- [ ] The dock status band is at the top of the dock, above the PR.
+- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+### 25: Acceptance case in one column, edit in two
+
+**What to build:** A case in the Acceptance test tab reads as one column: why it fails, Expected, Observed, the steps (five, then "Show N more steps"), a small Precondition and Covers line, and one collapsed Evidence row. The case edit tab has text boxes on the left and the proof on the right. Board: `canvas/B2dReadAEditB.dc.html`.
+
+**Blocked by:** None (can start immediately)
+
+**Status:** ready-for-agent
+
+- [ ] Expected and Observed sit one under the other, full width.
+- [ ] A case with more than five steps shows five and "Show N more steps".
+- [ ] Precondition and Covers are one small line under the steps.
+- [ ] The evidence files are one collapsed "Evidence" row. The transcript does not show on the page. A click on a file opens it in its own tab.
+- [ ] The edit tab has the text boxes (title, why it fails, Expected, Observed, Steps) on the left, and the screenshots, evidence files, failing lines, Precondition and Covers on the right.
+- [ ] Case text is in the UI font. Only the failing lines and file names use the code font.
+- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+### 26: Chapter tab in one reading column
+
+**What to build:** The chapter tab has no small map and no chapter path. The tags sit under the title. Each file carries its picks. A diagram shows only for a sequence diagram or a data model, drawn natively, else one quiet line. Board: `canvas/B3dNoMap.dc.html`.
+
+**Blocked by:** None (can start immediately)
+
+**Status:** ready-for-agent
+
+- [ ] The chapter tab shows no small map and no chapter path strip. The chapter bar stays.
+- [ ] The tags (failed cases, file count, added lines) sit under the chapter title.
+- [ ] Each file card shows the guide's picks for it, with their line ranges, headings, reasons and tags, and "Open the diff".
+- [ ] A `sequenceDiagram` block draws participants, lifelines and one arrow for each message.
+- [ ] An `erDiagram` block draws one box for each entity with its fields, and the relations with their labels.
+- [ ] Any other mermaid block is not drawn and does not show in the text. A chapter with no diagram shows the quiet "No diagram" line.
+- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+### 27: Change map on fixed layer rows
+
+**What to build:** The Guide tab opens with "Where the change lives": the fixed n8n layer rows, with only the areas around the change, marked New, Changed, Removed, Affected or Used, and the links between them. Boards: `canvas/B4aLayerRows.dc.html` (PR 47233) and `canvas/B4cExampleProductPR.dc.html` (all marks).
+
+**Blocked by:** None (can start immediately). S3 gives real guides the new fields; until then Zed8 finds the rows from the file paths.
+
+**Status:** ready-for-agent
+
+- [ ] The six rows show in the fixed order, with the dashed "packages/ · the product" line under Repo tooling.
+- [ ] A row with no area folds to one line with its paths and "not touched".
+- [ ] Each area box shows its name, path, detail, chapter, mark tag, and its findings and failed cases.
+- [ ] Removed areas are struck through with a dashed red border. Affected areas are yellow, Used areas are gray.
+- [ ] Solid flow links, dashed yellow "affects" links and orange dashed internal-route links are drawn.
+- [ ] The summary sentence sits above the map, and the legend under it shows only the marks and links in use.
+- [ ] A part with no `layer` gets its row from its first file. Old kinds (`existing`, `later`) still load.
+- [ ] Pointing at a chapter lights its areas blue, and a click on an area opens its chapter.
+- [ ] The fixture guide of PR 47233 has the new fields, as on board B4a. A test guide shows all five marks (board B4c).
+- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.

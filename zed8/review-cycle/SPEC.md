@@ -279,3 +279,85 @@ Each ticket is done when its logic and behavior tests pass, the visual runner pa
 - Proposals not yet approved: the Guide tab and its diff view, the finding tab details, and the empty states.
 - This spec replaces two lines of `DECISIONS.md`. Its sidebar item 1 lists the agent review steps as Plan, Lenses, Findings, Post. They are now Plan, Lenses, Verify, Findings. Its dock item 6 names "Open full draft". That link is gone, because items open one per tab from the dock.
 - The design canvas boards are the UI requirement for each story group.
+
+## Amendment 1 (2026-12-15): feedback on the dev build
+
+Roman tested the dev build on 2026-12-15 and commented on the canvas page "Dev build, 15 Dec". The comments are in `FEEDBACK.md`. The code fixes A1 to A7 are merged. This amendment holds the four layouts he chose on the canvas page "Layout ideas" (B1 to B4) and the two skill changes that go with them (C1, C2). Where this amendment and the stories above differ, this amendment wins.
+
+The boards are the UI requirement, in `canvas/`:
+
+- `B1aFindingsFirst.dc.html`: the Findings tab and the dock.
+- `B2dReadAEditB.dc.html`: an acceptance case, read and edit.
+- `B3dNoMap.dc.html`: the guide chapter tab.
+- `B4aLayerRows.dc.html` and `B4cExampleProductPR.dc.html`: the change map in the Guide tab. B4a is PR 47233 (tooling only). B4c is a made-up product PR that shows all marks.
+
+### Changed stories
+
+Findings tab (B1a). These replace story 63 and add to 62 to 66.
+
+119. As a reviewer, I want the Findings tab to read from top to bottom: the review summary as one full-width paragraph, then the four facts in one row, then the findings, then the changed files, so that nothing is squeezed into a side column.
+120. As a reviewer, I want each finding card to show its whole text, its severity, its file and lines, Edit and its shortcut, so that I read the finding without opening it.
+121. As a reviewer, I want a "Changed files" list under the findings, with each file's path, its finding count and its added and removed lines, so that I see which files the findings hit. A file row opens to list its findings with their lines, and a click on one opens its finding tab.
+122. As a reviewer, I want an "Agent terminal" button in the status bar of the Findings tab, so that the terminal is one click away and is not a tab between the results.
+123. As a reviewer, I want the dock status band at the top of the dock, above the PR, so that I see first whether the review is posted.
+
+Acceptance case (B2 · D). These replace stories 73 and 74, and the layout of ticket 14.
+
+124. As a reviewer, I want a case to read as one column: the red "why it fails" band, Expected, then Observed under it, then the steps, so that I read it like a short bug report.
+125. As a reviewer, I want the steps to show the first five and "Show N more steps", so that a long case stays short.
+126. As a reviewer, I want Precondition and Covers in one small line under the steps, so that they take little room.
+127. As a reviewer, I want the evidence files as one collapsed "Evidence" row with the file names, so that the long transcript is not on the page. A click on a file opens it in its own tab.
+128. As a reviewer, I want the case edit tab in two columns: on the left the title, why it fails, Expected, Observed and Steps as text boxes, one under the other; on the right the screenshots drop zone, the evidence files, the failing lines and Precondition and Covers, so that I fix the words and keep the proof in view.
+129. As a reviewer, I want all case text in the UI font, and the code font only for the failing lines and file names, so that the case reads as text.
+
+Guide chapter tab (B3 · D). These replace story 88 and the layout of 89.
+
+130. As a reviewer, I do not want the small map or the chapter path strip in the chapter tab. The chapter bar ("Chapter 1 of 3" and the next chapter) is the only place that shows where I am.
+131. As a reviewer, I want the chapter tags (failed cases, file count, added lines) under the chapter title, so that I see the problems before I read.
+132. As a reviewer, I want the chapter to read as one column of 720 px: the text, the diagram or a quiet "No diagram" line, the files with the lines to look at, the concepts, and my note, so that I read in one direction.
+133. As a reviewer, I want each file in the chapter to carry the guide's picks for it (line range, heading, reason, and a tag for a finding or a failed case), with "Open the diff" on the file, so that the lines to look at sit under their file.
+134. As a reviewer, I want a chapter diagram only when it is a sequence diagram or a data model diagram, so that a diagram helps me review the code. A chapter with no such diagram shows one quiet line: "No diagram for this chapter: it has no call order and no data model to check."
+135. As a reviewer, I want a sequence diagram drawn with its participants at the top, a lifeline under each, and one arrow for each message, in order, so that I can follow the calls.
+136. As a reviewer, I want a data model diagram drawn as one box for each entity with its fields, and a line for each relation with its label, so that I see the data shape.
+
+Guide change map (B4). These replace stories 79, 80, 82 and 87.
+
+137. As a reviewer, I want the Guide tab to open with "Where the change lives": a map of n8n on fixed layer rows, the same rows in the same order for every PR, so that I see at once in which layer the change is.
+138. As a reviewer, I want the rows to be, from top to bottom: Repo tooling, then a dashed line "packages/ · the product", then Editor UI, API and controllers, Services, Workflow engine and nodes, and Database, so that tooling and product never mix.
+139. As a reviewer, I want only the areas around the change on the map, so that it shows the part of n8n that matters for this PR and not the whole codebase. A row with no area folds to one line with its paths and "not touched".
+140. As a reviewer, I want each area marked as New, Changed, Removed, Affected (not changed, but its behavior can change) or Used (called, not changed), with its own border and tag, so that I see what the PR does to it. A removed area keeps its box, with its name struck through and a dashed red border.
+141. As a reviewer, I want each area box to show its name, its path, one line on what it does, its chapter and the findings and failed cases on it, so that the map links to the text and the problems.
+142. As a reviewer, I want two kinds of links: a solid line where a change flows into another area, and a dashed yellow line where an area can change the behavior of another, and an orange dashed line for a call to a route that is not a public contract, so that I see how the change spreads.
+143. As a reviewer, I want one sentence above the map that says where the change lives, so that I get the point before I look at the boxes.
+144. As a reviewer, I want a legend under the map with only the marks and links that the map uses, so that I can read it without guessing.
+145. As a reviewer, I want pointing at a chapter row to turn the areas of that chapter blue, and a click on an area to open its chapter, as before, so that the map and the chapters stay linked.
+
+### Changed implementation decisions
+
+- Zed8 owns the fixed n8n layer map: the six rows, their order, their names and the paths that each row shows in its header. The guide does not define rows.
+  - Repo tooling: `.agents/`, `.claude/`, `.github/`, `scripts/`, and anything outside `packages/`.
+  - Editor UI: `packages/frontend/` (editor-ui, @n8n/design-system, the stores).
+  - API and controllers: `packages/cli` controllers (`*.controller.ts`, `controllers/`), `public-api/`, `@n8n/api-types`, DTOs (`*.dto.ts`, `dto/`), and MCP tools (`modules/mcp/tools/`).
+  - Services: the rest of `packages/cli`, and any other package under `packages/` that no other row names.
+  - Workflow engine and nodes: `packages/core`, `packages/workflow`, `packages/nodes-base`, `packages/@n8n/nodes-langchain`, `packages/@n8n/task-runner`.
+  - Database: `packages/@n8n/db`, `packages/cli/src/databases`, and every `migrations/` folder.
+- The guide's diagram (`guide.diagram`) gets these fields. All are optional, so older guides still load.
+  - `diagram.summary`: the one sentence above the map.
+  - `part.layer`: `repo-tooling`, `editor-ui`, `api`, `services`, `engine` or `database`. When it is missing, Zed8 finds the row from the part's first file with the path rules above. A part with no file and no layer goes to Services.
+  - `part.kind`: `new`, `changed`, `removed`, `affected` or `used`. The old kinds still load: `existing` reads as `used`, and `later` reads as `new`.
+  - `part.path`: the short path that the box shows. When it is missing, Zed8 shows the folder of the part's first file.
+  - `link.kind`: `flow` (solid) or `affects` (dashed yellow). A link with `internalRoutes` is drawn orange and dashed, whatever its kind. The default is `flow`.
+- Areas in a row sit from left to right in the order of the guide's parts. A row holds up to four boxes in a line and wraps to the next line when it has more.
+- The Guide tab keeps its three facts and the chapter rows under the map. The "Where you are" small map goes away everywhere, so `mini_visual` and `lit_parts` are no longer used by the chapter tab.
+- A chapter diagram comes from a mermaid block in the chapter text, as before. Zed8 draws `sequenceDiagram` and `erDiagram` blocks. It does not draw any other kind, and it removes that block from the text. The line before a drawn block is its title, as before.
+- The Findings tab's "Changed files" come from the review's git stats and the findings above the floor. It shows no diff of its own.
+- The case read view and the case edit tab read and write the same draft store as before. Only their layout changes.
+
+### Skill changes (n8n-sdlc-skills, branch `zed8-review-cycle`)
+
+- C1 (S3): `sdlc:guided-review` writes the change map. Each part gets `layer`, a `kind` from the five marks and a short `path`. The diagram gets a `summary`. A part is an area around the change: what the PR adds, changes or removes, what it can change the behavior of (`affected`), and what it calls but does not change (`used`). Each link gets `kind`. The skill names only areas near the change, not the whole codebase.
+- C2 (S4): `sdlc:guided-review` writes a chapter diagram only as a mermaid `sequenceDiagram` (a call order) or `erDiagram` (a data model), and only when it helps to review that chapter's code. Otherwise the chapter has no diagram.
+
+### Testing
+
+The harness of "Testing Decisions" applies to every ticket of this amendment. The fixture guide of PR 47233 gets the new diagram fields (as in board B4a), so that the visual case of the Guide tab shows the layer map. The guide tests also cover a made-up guide with all five marks and both link kinds (board B4c).
