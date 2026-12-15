@@ -1337,7 +1337,7 @@ mod tests {
     fn a_field_edited_back_to_the_test_text_posts_the_test_text() {
         let mut round = Round::new(43539, 1, "a3ede3e");
         let case = case_with_text("MT4", "It breaks");
-        sync_manual(&mut round, &[case.clone()]);
+        sync_manual(&mut round, std::slice::from_ref(&case));
         let before = round.items[0].body.clone();
         edit_case(&mut round, &case, |item| item.set_case_field(CaseField::Expected, "It saves".into()));
         assert!(round.items[0].body.contains("Expected: It saves"));
@@ -1698,7 +1698,7 @@ mod tests {
             ..case("Y1", true)
         };
         let mut round = Round::new(1, 1, "abc");
-        sync_manual(&mut round, &[untitled.clone()]);
+        sync_manual(&mut round, std::slice::from_ref(&untitled));
         assert_eq!(round.included().count(), 0);
 
         // A round file from before the fix may hold the case ticked.
