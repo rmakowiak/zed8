@@ -151,6 +151,180 @@ pub fn above_the_floor(findings: &[crate::findings::ExternalAnnotation]) -> Vec<
         .collect()
 }
 
+/// One finding of the Findings tab, with its whole text.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FindingCard {
+    pub key: String,
+    /// From 1, in the order of the tab. ⌥1 to ⌥9 open the first nine.
+    pub number: usize,
+    pub severity: Option<String>,
+    /// Your title, or the first sentence of the agent's text.
+    pub title: String,
+    /// The rest of the text, as Markdown.
+    pub body: String,
+    /// "harness.mjs:161–164", or "Review body".
+    pub place: String,
+    pub ticked: bool,
+    pub edited: bool,
+}
+
+/// A finding under its file in "Changed files".
+#[derive(Clone, Debug, PartialEq)]
+pub struct FileFinding {
+    pub key: String,
+    pub number: usize,
+    /// "161–164", or "99".
+    pub lines: String,
+    pub title: String,
+}
+
+/// A file of the PR in "Changed files", with the findings on it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChangedFile {
+    pub path: String,
+    pub name: String,
+    /// The folder of the file with its trailing slash, or "" at the root.
+    pub folder: String,
+    pub added: u32,
+    pub removed: u32,
+    pub findings: Vec<FileFinding>,
+}
+
+/// The Findings tab under the summary and the facts: the findings above the
+/// floor with their whole text, and the files of the PR with the findings
+/// on them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FindingsPage {
+    /// "Done: 3 High findings".
+    pub status: String,
+    /// "0 of 3 in draft".
+    pub draft: String,
+    pub cards: Vec<FindingCard>,
+    pub files: Vec<ChangedFile>,
+    /// "4 files · +697".
+    pub files_line: String,
+    /// The thread key of the agent review, for "Agent terminal".
+    pub agent_terminal: Option<String>,
+}
+
+/// The first sentence of `text` and the text after it. A first line with
+/// no sentence end is all title.
+fn title_and_rest(text: &str) -> (String, String) {
+    let title = first_sentence(text);
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            offset += line.len();
+            continue;
+        }
+        let end = line.find(". ").map_or(line.len(), |end| end + 2);
+        let rest = text.get(offset + end..).unwrap_or_default();
+        return (title, rest.trim().to_string());
+    }
+    (title, String::new())
+}
+
+/// The Findings tab of `findings` (the findings above the floor), with your
+/// text and ticks from the open round of the draft, and the changed files
+/// from the git stats of the worktree.
+pub fn findings_page(state: &PanelState, findings: &[crate::findings::ExternalAnnotation]) -> FindingsPage {
+    use crate::review_round::RoundState;
+
+    let open_round = posted_round(state).or_else(|| {
+        state
+            .rounds
+            .last()
+            .filter(|round| round.state != RoundState::Sent)
+    });
+    let mut cards = Vec::new();
+    let mut card_paths: Vec<Option<String>> = Vec::new();
+    for (ix, finding) in findings.iter().enumerate() {
+        let key = format!("agent:{}", finding.id);
+        let in_draft = open_round.and_then(|round| round.items.iter().find(|item| item.key == key));
+        let source = crate::findings::draft_item(finding);
+        let item = in_draft.unwrap_or(&source);
+        let (title, body) = match &item.title {
+            Some(title) => (title.clone(), item.body.trim().to_string()),
+            None => title_and_rest(&item.body),
+        };
+        let lines = item_lines(item);
+        card_paths.push(item.path.clone().filter(|_| lines.is_some()));
+        cards.push(FindingCard {
+            number: ix + 1,
+            severity: item.severity.clone().or_else(|| finding.severity.clone()),
+            title,
+            body,
+            place: finding_place(item.path.as_deref(), lines),
+            ticked: in_draft.is_some_and(|item| item.include),
+            edited: in_draft.is_some_and(|item| item.edited),
+            key,
+        });
+    }
+
+    let mut files: Vec<ChangedFile> = Vec::new();
+    let file_of = |path: &str, files: &mut Vec<ChangedFile>| -> usize {
+        if let Some(ix) = files.iter().position(|file| file.path == path) {
+            return ix;
+        }
+        let stat = state.file_stats.get(path).copied().unwrap_or_default();
+        let name = file_name(path);
+        let folder = path.strip_suffix(name.as_str()).unwrap_or_default().to_string();
+        files.push(ChangedFile {
+            path: path.to_string(),
+            name,
+            folder,
+            added: stat.added,
+            removed: stat.removed,
+            findings: Vec::new(),
+        });
+        files.len() - 1
+    };
+    for (card, path) in cards.iter().zip(&card_paths) {
+        let Some(path) = path else {
+            continue;
+        };
+        let ix = file_of(path, &mut files);
+        let lines = card
+            .place
+            .rsplit_once(':')
+            .map(|(_, lines)| lines.to_string())
+            .unwrap_or_default();
+        if let Some(file) = files.get_mut(ix) {
+            file.findings.push(FileFinding {
+                key: card.key.clone(),
+                number: card.number,
+                lines,
+                title: card.title.clone(),
+            });
+        }
+    }
+    let mut other_paths: Vec<&String> = state.file_stats.keys().collect();
+    other_paths.sort();
+    for path in other_paths {
+        file_of(path, &mut files);
+    }
+    let added: u32 = files.iter().map(|file| file.added).sum();
+    let files_line = match files.len() {
+        1 => format!("1 file · +{added}"),
+        count => format!("{count} files · +{added}"),
+    };
+    let ticked = cards.iter().filter(|card| card.ticked).count();
+    FindingsPage {
+        status: crate::findings::result_line(
+            findings.iter().filter_map(|finding| finding.severity.as_deref()),
+        ),
+        draft: format!("{ticked} of {} in draft", cards.len()),
+        cards,
+        files,
+        files_line,
+        agent_terminal: state
+            .actions
+            .thread(crate::actions::ReviewAction::AgentReview)
+            .map(str::to_string),
+    }
+}
+
 fn blast_radius_rank(level: &str) -> u8 {
     match level {
         "critical" => 5,
@@ -2887,6 +3061,132 @@ mod tests {
             ("Below the floor", "1 Medium · 1 Low".to_string()),
             ("For you", "guided review needed".to_string()),
         ]);
+    }
+
+    fn page_of(state: &PanelState) -> FindingsPage {
+        let overview = findings_overview(state).expect("an agent review");
+        findings_page(state, &overview.findings)
+    }
+
+    #[test]
+    fn each_finding_card_of_pr_47233_shows_its_whole_text() {
+        let Some(review) = fixture("pr-47233") else {
+            return;
+        };
+        let github = review.github();
+        let page = page_of(&review.panel_state(&github));
+        assert_eq!(page.status, "Done: 3 High findings");
+        assert_eq!(page.draft, "0 of 3 in draft");
+        let cards: Vec<(&str, usize, Option<&str>, &str)> = page
+            .cards
+            .iter()
+            .map(|card| (card.key.as_str(), card.number, card.severity.as_deref(), card.place.as_str()))
+            .collect();
+        assert_eq!(
+            cards,
+            vec![
+                ("agent:br-01", 1, Some("High"), "harness.mjs:161–164"),
+                ("agent:gr-01", 2, Some("High"), "harness.mjs:99"),
+                ("agent:gr-02", 3, Some("High"), "harness.mjs:97"),
+            ]
+        );
+        let first = &page.cards[0];
+        assert_eq!(first.title, "setMcpAccess(true) reads GET /rest/mcp/api-key on every call");
+        assert!(first.body.starts_with("For a key that already exists, `getOrCreateApiKey`"), "{}", first.body);
+        assert!(first.body.contains("```js"), "the whole text, with the fix: {}", first.body);
+        assert!(first.body.ends_with("keeps this fixed."), "{}", first.body);
+        assert!(!first.ticked && !first.edited);
+    }
+
+    #[test]
+    fn a_card_shows_your_title_your_text_and_your_tick() {
+        let Some(review) = fixture("pr-47233") else {
+            return;
+        };
+        let github = review.github();
+        let mut state = review.panel_state(&github);
+        let mut round = crate::review_round::Round::new(47233, 1, "head");
+        round.items.push(crate::review_round::Item {
+            key: "agent:gr-01".into(),
+            source: crate::review_round::Source::Agent,
+            path: Some(".agents/skills/context-mcp-qa/scripts/harness.mjs".into()),
+            line: Some(98),
+            line_end: Some(100),
+            severity: Some("High".into()),
+            title: Some("Pick the broker port too".into()),
+            body: "Your text.".into(),
+            include: true,
+            edited: true,
+            ..Default::default()
+        });
+        state.rounds = vec![round];
+        let page = page_of(&state);
+        let card = &page.cards[1];
+        assert_eq!(
+            (card.title.as_str(), card.body.as_str(), card.place.as_str(), card.ticked, card.edited),
+            ("Pick the broker port too", "Your text.", "harness.mjs:98–100", true, true)
+        );
+        assert_eq!(page.draft, "1 of 3 in draft");
+        assert_eq!(page.files[0].findings[1].lines, "98–100");
+    }
+
+    #[test]
+    fn changed_files_list_the_findings_under_their_file_and_the_other_files_after() {
+        let Some(review) = fixture("pr-47233") else {
+            return;
+        };
+        let github = review.github();
+        let page = page_of(&review.panel_state(&github));
+        let files: Vec<(&str, &str, u32, u32, usize)> = page
+            .files
+            .iter()
+            .map(|file| (file.name.as_str(), file.folder.as_str(), file.added, file.removed, file.findings.len()))
+            .collect();
+        assert_eq!(
+            files,
+            vec![
+                ("harness.mjs", ".agents/skills/context-mcp-qa/scripts/", 480, 0, 3),
+                ("SKILL.md", ".agents/skills/context-mcp-qa/", 93, 0, 0),
+                ("smoke.mjs", ".agents/skills/context-mcp-qa/scripts/", 123, 0, 0),
+                ("context-mcp-qa", ".claude/plugins/n8n/skills/", 1, 0, 0),
+            ]
+        );
+        assert_eq!(page.files_line, "4 files · +697");
+        let lines: Vec<(usize, &str, &str)> = page.files[0]
+            .findings
+            .iter()
+            .map(|finding| (finding.number, finding.key.as_str(), finding.lines.as_str()))
+            .collect();
+        assert_eq!(
+            lines,
+            vec![(1, "agent:br-01", "161–164"), (2, "agent:gr-01", "99"), (3, "agent:gr-02", "97")]
+        );
+    }
+
+    #[test]
+    fn the_agent_terminal_shows_only_with_an_agent_review_thread() {
+        let Some(review) = fixture("pr-47233") else {
+            return;
+        };
+        let github = review.github();
+        assert_eq!(page_of(&review.panel_state(&github)).agent_terminal, None);
+        review
+            .set_action_thread(crate::actions::ReviewAction::AgentReview, "6f1c1f0e-0000-4000-8000-000000000001")
+            .unwrap();
+        assert_eq!(
+            page_of(&review.panel_state(&github)).agent_terminal.as_deref(),
+            Some("6f1c1f0e-0000-4000-8000-000000000001")
+        );
+    }
+
+    #[test]
+    fn a_title_is_the_first_sentence_and_the_rest_is_the_body() {
+        assert_eq!(
+            title_and_rest("# Heading\n\n`a()` fails. It loops.\n\nFix it."),
+            ("a() fails".to_string(), "It loops.\n\nFix it.".to_string())
+        );
+        assert_eq!(title_and_rest("No end\n\nMore."), ("No end".to_string(), "More.".to_string()));
+        assert_eq!(title_and_rest(""), (String::new(), String::new()));
     }
 
     #[test]
