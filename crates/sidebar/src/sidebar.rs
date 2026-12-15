@@ -945,6 +945,9 @@ pub struct Sidebar {
     collapsed_worktrees: HashSet<SharedString>,
     /// Zed8: the status filter under the search box.
     status_filter: StatusFilter,
+    /// Zed8: the names of the threads that run a review action, as the rows
+    /// were last built with them.
+    review_thread_titles: HashMap<TerminalId, SharedString>,
     _worktree_titles_task: Option<Task<()>>,
     /// For the thread import banners, if there is just one we show "Import
     /// Threads" but if we are showing both the external agents and other
@@ -1072,6 +1075,9 @@ impl Sidebar {
         }
         let review_rows = thread_board::ReviewRows::global(cx);
         cx.observe(&review_rows, |this, _, cx| {
+            if thread_board::review_thread_titles(cx) != this.review_thread_titles {
+                this.schedule_update_entries(false, cx);
+            }
             this.on_thread_states_changed(cx)
         })
         .detach();
@@ -1142,6 +1148,7 @@ impl Sidebar {
             update_task: None,
             worktree_titles: Vec::new(),
             status_filter: StatusFilter::All,
+            review_thread_titles: HashMap::new(),
             collapsed_worktrees: HashSet::new(),
             _worktree_titles_task: worktree_titles_task,
             import_banners_use_verbose_labels: None,
@@ -1594,6 +1601,8 @@ impl Sidebar {
         };
 
         let old_statuses = &self.live_thread_statuses;
+        let review_thread_titles = thread_board::review_thread_titles(cx);
+        self.review_thread_titles = review_thread_titles.clone();
 
         let mut entries = Vec::new();
         let mut notified_threads = previous.notified_threads;
@@ -1698,7 +1707,12 @@ impl Sidebar {
             let linked_worktree_path_lists =
                 linked_worktree_path_lists_for_workspaces(group_workspaces, cx);
             let make_terminal_entry =
-                |metadata: TerminalThreadMetadata, workspace: ThreadEntryWorkspace| {
+                |mut metadata: TerminalThreadMetadata, workspace: ThreadEntryWorkspace| {
+                    // A review thread keeps the name of its action. The
+                    // terminal title is what Claude Code sets, "Claude Code".
+                    if let Some(title) = review_thread_titles.get(&metadata.terminal_id) {
+                        metadata.custom_title = Some(title.clone());
+                    }
                     let worktrees =
                         worktree_info_from_thread_paths(&metadata.worktree_paths, &branch_by_path);
                     let has_notification =

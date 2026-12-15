@@ -4689,14 +4689,12 @@ fn run_review_cycle_sidebar_cases(
             terminal_thread_metadata_store::{TerminalThreadMetadata, TerminalThreadMetadataStore},
         };
         let path_list = util::path_list::PathList::new(std::slice::from_ref(&fixture.worktree));
+        // The review threads have the terminal title that Claude Code sets.
+        // The rows still show the name of each review.
         let threads = [
-            ("6f1c1f0e-0000-4000-8000-000000000001", "Agent review", 10),
-            (
-                "6f1c1f0e-0000-4000-8000-000000000002",
-                "Acceptance test",
-                57,
-            ),
-            ("6f1c1f0e-0000-4000-8000-000000000003", "Guided review", 17),
+            ("6f1c1f0e-0000-4000-8000-000000000001", "Claude Code", 10),
+            ("6f1c1f0e-0000-4000-8000-000000000002", "Claude Code", 57),
+            ("6f1c1f0e-0000-4000-8000-000000000003", "Claude Code", 17),
             // A plain terminal thread keeps the terminal icon and has no steps.
             (
                 "6f1c1f0e-0000-4000-8000-000000000004",
