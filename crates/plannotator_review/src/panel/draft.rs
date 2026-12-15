@@ -200,6 +200,7 @@ impl ReviewPanel {
                 FindingsEvent::Draft(change) => this.apply_draft_change(change, cx),
                 FindingsEvent::Edit(key) => this.open_finding_tab(key, window, cx),
                 FindingsEvent::OpenAgentTerminal => this.open_agent_terminal(window, cx),
+                FindingsEvent::MarkDone(done) => this.set_marked_done(ReviewAction::AgentReview, *done, cx),
             });
             self.draft.tab_subscriptions.insert(view.entity_id(), subscription);
         }

@@ -39,3 +39,17 @@ pub fn chip(label: impl Into<SharedString>, color: Color, filled: bool, cx: &App
                 .color(color),
         )
 }
+
+/// "Mark done" or "Reopen" in the status bar of a review tab.
+pub fn done_button(id: &'static str, control: crate::review_state::DoneControl) -> Button {
+    use crate::review_state::DoneControl;
+    let (label, icon, tooltip) = match control {
+        DoneControl::MarkDone => ("Mark done", IconName::Check, "Ends this review: its thread shows Done"),
+        DoneControl::Reopen => ("Reopen", IconName::RotateCcw, "Shows this review as its skill reports it again"),
+    };
+    Button::new(id, label)
+        .style(ButtonStyle::Outlined)
+        .size(ButtonSize::Compact)
+        .start_icon(Icon::new(icon).size(IconSize::XSmall).color(Color::Muted))
+        .tooltip(ui::Tooltip::text(tooltip))
+}

@@ -1331,21 +1331,19 @@ impl ManualTestView {
         });
         h_flex()
             .flex_1()
-            .min_h_0()
+            .min_w_0()
             .items_start()
             .gap(px(10.5))
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .h_full()
                     .gap(px(5.25))
                     .child(
                         div()
                             .id(SharedString::from(large_selector.clone()))
                             .debug_selector(move || large_selector)
-                            .flex_1()
-                            .min_h_0()
+                            .w_full()
                             .rounded_sm()
                             .overflow_hidden()
                             .border_1()
@@ -1354,7 +1352,9 @@ impl ManualTestView {
                             .cursor_pointer()
                             .tooltip(Tooltip::text("Open full size"))
                             .on_click(move |_, _, cx| cx.open_with_system(&open))
-                            .child(img(large_path).size_full().object_fit(ObjectFit::Contain)),
+                            // The width alone sets the size: the image keeps its
+                            // shape, so the whole screenshot shows.
+                            .child(img(large_path).w_full().max_w_full().object_fit(ObjectFit::Contain)),
                     )
                     .child(
                         h_flex()
@@ -1375,7 +1375,6 @@ impl ManualTestView {
                 v_flex()
                     .id("screenshot-strip")
                     .flex_none()
-                    .h_full()
                     .gap(px(7.))
                     .overflow_y_scroll()
                     .children(thumbs),
@@ -1409,7 +1408,7 @@ impl ManualTestView {
         let screenshots = if detail.screenshots.is_empty() {
             Label::new("No screenshots: this case ran on the CLI.").color(Color::Muted).into_any_element()
         } else {
-            div().h(px(320.)).flex().child(self.render_screenshots(&detail, cx)).into_any_element()
+            div().w_full().flex().child(self.render_screenshots(&detail, cx)).into_any_element()
         };
         let body = v_flex()
             .id("case-body")

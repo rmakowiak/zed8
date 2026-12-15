@@ -319,7 +319,7 @@ pub fn load_state(github: &dyn crate::github::GitHub, roots: Vec<PathBuf>, previ
                 actions.thread(action)?;
                 crate::review_state::started_row(action)
             })?;
-            Some((action, row))
+            Some((action, crate::review_state::with_mark(&actions, action, row)))
         })
         .collect();
     PanelState {

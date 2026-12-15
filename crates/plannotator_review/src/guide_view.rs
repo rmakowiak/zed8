@@ -4,9 +4,10 @@
 //! that explains it, and the areas of the chapter you point at turn blue.
 
 use crate::{
+    actions::ReviewAction,
     panel::ReviewPanel,
     review_state::{
-        GuideChapterRow, GuideFact, GuideLink, GuideOverview, GuidePart, GuideVisual, Layer, LayerRow, LegendEntry,
+        DoneControl, GuideChapterRow, GuideFact, GuideLink, GuideOverview, GuidePart, GuideVisual, Layer, LayerRow, LegendEntry,
         LinkKind, PartKind,
     },
 };
@@ -157,6 +158,16 @@ impl GuideView {
             .child(Label::new(self.overview.read.clone()).color(Color::Muted))
             .child(Label::new(self.overview.notes.clone()).color(Color::Muted))
             .child(div().flex_1())
+            .when_some(self.overview.done_control, |bar, control| {
+                let panel = self.panel.clone();
+                bar.child(crate::controls::done_button("guide-done-control", control).on_click(move |_, _, cx| {
+                    panel
+                        .update(cx, |panel, cx| {
+                            panel.set_marked_done(ReviewAction::GuidedReview, control == DoneControl::MarkDone, cx)
+                        })
+                        .log_err();
+                }))
+            })
             .when_some(url, |bar, url| {
                 bar.child(
                     Button::new("guide-open-plannotator", "Open in Plannotator")

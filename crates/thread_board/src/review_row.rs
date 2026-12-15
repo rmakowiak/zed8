@@ -84,6 +84,20 @@ impl ReviewRow {
         self
     }
 
+    /// You marked the review done: it is done, whatever its skill reports.
+    /// A step that failed stays failed.
+    pub fn marked_done(mut self) -> Self {
+        self.state = ThreadState::Done;
+        self.line = "Done · marked by you".into();
+        for step in &mut self.steps {
+            if step.state != StepState::Failed {
+                step.state = StepState::Done;
+            }
+        }
+        self.next_action = None;
+        self
+    }
+
     /// The state of the review's terminal thread. The progress file of a
     /// review only says Running or Waiting, so a thread whose Claude exited
     /// or that the board finds stuck makes an unfinished review stuck.
@@ -278,6 +292,35 @@ mod tests {
             label: label.into(),
             state,
         }
+    }
+
+    #[test]
+    fn a_review_that_you_mark_done_is_done_and_a_gate_does_not_reopen_it() {
+        let waiting = ReviewRow {
+            kind: ThreadKind::AgentReview,
+            state: ThreadState::Waiting,
+            line: "Waits on you · Findings".into(),
+            steps: vec![
+                step("Plan", StepState::Done),
+                step("Lenses", StepState::Failed),
+                step("Findings", StepState::Now),
+                step("Post", StepState::ToDo),
+            ],
+            next_action: Some("Review 0 findings".into()),
+        };
+        let done = waiting.marked_done().waiting_on("Findings");
+        assert_eq!(done.state, ThreadState::Done);
+        assert_eq!(done.line.as_ref(), "Done · marked by you");
+        assert_eq!(done.next_action, None);
+        assert_eq!(
+            done.steps,
+            vec![
+                step("Plan", StepState::Done),
+                step("Lenses", StepState::Failed),
+                step("Findings", StepState::Done),
+                step("Post", StepState::Done),
+            ]
+        );
     }
 
     #[test]

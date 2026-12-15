@@ -275,6 +275,31 @@ impl GuideChapterView {
             .child(StyledText::new(plain).with_highlights(highlights))
     }
 
+    /// A diagram that the tab cannot draw itself, as the text that
+    /// `mermaid-ascii` drew, line by line in the buffer font.
+    fn render_text_diagram(text: &str, cx: &App) -> AnyElement {
+        let colors = cx.theme().colors();
+        let font = theme::theme_settings(cx).buffer_font(cx).family.clone();
+        v_flex()
+            .w_full()
+            .px(px(10.))
+            .py(px(8.))
+            .rounded(px(5.25))
+            .border_1()
+            .border_color(colors.border_variant)
+            .bg(colors.editor_background)
+            .overflow_x_hidden()
+            .font_family(font)
+            .text_size(px(12.))
+            .line_height(px(15.))
+            .text_color(colors.text)
+            .children(
+                text.lines()
+                    .map(|line| div().whitespace_nowrap().child(SharedString::from(line.to_string()))),
+            )
+            .into_any_element()
+    }
+
     fn render_no_diagram(cx: &App) -> AnyElement {
         let colors = cx.theme().colors();
         h_flex()
@@ -485,6 +510,9 @@ impl GuideChapterView {
                     ),
             )
             .children(tab.paragraphs.iter().map(|paragraph| {
+                if paragraph.text_diagram {
+                    return Self::render_text_diagram(&paragraph.text, cx);
+                }
                 div()
                     .when(paragraph.warns, |this| {
                         this.px(px(9.))
@@ -495,10 +523,12 @@ impl GuideChapterView {
                             .border_color(status.warning.opacity(0.25))
                     })
                     .child(Self::render_text(&paragraph.text, cx))
+                    .into_any_element()
             }))
-            .child(match tab.diagram.as_ref() {
-                Some(diagram) => Self::render_diagram(diagram, cx),
-                None => Self::render_no_diagram(cx),
+            .children(match tab.diagram.as_ref() {
+                Some(diagram) => Some(Self::render_diagram(diagram, cx)),
+                None if tab.paragraphs.iter().any(|paragraph| paragraph.text_diagram) => None,
+                None => Some(Self::render_no_diagram(cx)),
             })
             .child(
                 v_flex()
@@ -1423,7 +1453,7 @@ mod tests {
         });
         assert_eq!(
             steps,
-            vec![StepState::ToDo, StepState::Done, StepState::ToDo]
+            vec![StepState::Now, StepState::Done, StepState::ToDo]
         );
 
         let view = chapter_view(&setup, cx);

@@ -284,6 +284,7 @@ impl ReviewPanel {
         let progress = self.state.progress.get(&ReviewAction::GuidedReview);
         let waits = progress.is_some_and(|progress| progress.waits(None));
         if let Some(row) = crate::review_state::guided_review_row(self.state.guide.as_ref(), progress, waits) {
+            let row = crate::review_state::with_mark(&self.state.actions, ReviewAction::GuidedReview, row);
             self.state.review_rows.insert(ReviewAction::GuidedReview, row);
         }
         self.report_review_rows(cx);
@@ -488,6 +489,29 @@ impl ReviewPanel {
             .into_any_element()
     }
 
+    /// "Mark done" and "Reopen" in a review tab. The mark ends the review
+    /// in the sidebar at once. A reopened review shows what its skill
+    /// reports at the next poll.
+    pub(crate) fn set_marked_done(&mut self, action: ReviewAction, done: bool, cx: &mut Context<Self>) {
+        let Some(root) = self.state.roots.first().cloned() else {
+            return;
+        };
+        let key = action.key().to_string();
+        if done {
+            self.state.actions.marked_done.insert(key);
+        } else {
+            self.state.actions.marked_done.remove(&key);
+        }
+        actions::save_store(&crate::paths::actions_dir(), &root, &self.state.actions).log_err();
+        if done && let Some(row) = self.state.review_rows.remove(&action) {
+            self.state.review_rows.insert(action, row.marked_done());
+        }
+        self.report_review_rows(cx);
+        self.refresh_findings_tabs(cx);
+        self.refresh_guide_tab(cx);
+        cx.notify();
+    }
+
     /// Tells the threads sidebar the row of each review thread and the PR of the worktree.
     fn report_review_rows(&self, cx: &mut Context<Self>) {
         thread_board::set_review_rows(cx.entity_id(), crate::review_state::review_rows(&self.state), cx);
@@ -544,6 +568,8 @@ impl ReviewPanel {
         };
         let dir = crate::paths::actions_dir();
         let progress_file = actions::progress_path(&dir, &root, action);
+        // A new run is not done, even when you marked the last one done.
+        self.state.actions.marked_done.remove(action.key());
         // A new run starts without the progress of the last one.
         if let Err(error) = std::fs::remove_file(&progress_file)
             && error.kind() != std::io::ErrorKind::NotFound

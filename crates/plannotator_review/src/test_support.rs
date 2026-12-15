@@ -200,6 +200,15 @@ impl FixtureReview {
         crate::actions::save_store(&dir, &self.worktree, &store)
     }
 
+    /// Marks `action` done in this worktree, as its done control does.
+    pub fn mark_done(&self, action: crate::actions::ReviewAction) -> Result<()> {
+        let _data = self.use_data();
+        let dir = crate::paths::actions_dir();
+        let mut store = crate::actions::load_store(&dir, &self.worktree);
+        store.marked_done.insert(action.key().to_string());
+        crate::actions::save_store(&dir, &self.worktree, &store)
+    }
+
     /// Round 1 gone out at 3:12 PM local time, with br-01 and the five
     /// failed cases, as the ReviewDockPosted and ReviewDockAgent boards show it.
     pub fn sent_at_3_12_pm(self, to: SentTo) -> Result<Self> {

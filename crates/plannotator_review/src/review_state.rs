@@ -205,6 +205,7 @@ pub struct FindingsPage {
     pub files_line: String,
     /// The thread key of the agent review, for "Agent terminal".
     pub agent_terminal: Option<String>,
+    pub done_control: Option<DoneControl>,
 }
 
 /// The first sentence of `text` and the text after it. A first line with
@@ -322,6 +323,7 @@ pub fn findings_page(state: &PanelState, findings: &[crate::findings::ExternalAn
             .actions
             .thread(crate::actions::ReviewAction::AgentReview)
             .map(str::to_string),
+        done_control: done_control(state, ReviewAction::AgentReview),
     }
 }
 
@@ -1642,6 +1644,38 @@ fn running_row(
     }
 }
 
+/// The row of a review that you marked done is done.
+pub fn with_mark(store: &crate::actions::ActionStore, action: ReviewAction, row: ReviewRow) -> ReviewRow {
+    if store.is_marked_done(action) {
+        row.marked_done()
+    } else {
+        row
+    }
+}
+
+/// The control in a review tab that ends the review by hand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DoneControl {
+    /// The review is not done: you can mark it done.
+    MarkDone,
+    /// You marked the review done: you can open it again.
+    Reopen,
+}
+
+/// The done control of the review `action`. None when the review has no
+/// thread, or when it ended by itself.
+pub fn done_control(state: &PanelState, action: ReviewAction) -> Option<DoneControl> {
+    state.actions.thread(action)?;
+    if state.actions.is_marked_done(action) {
+        return Some(DoneControl::Reopen);
+    }
+    let done = state
+        .review_rows
+        .get(&action)
+        .is_some_and(|row| row.state == ThreadState::Done);
+    (!done).then_some(DoneControl::MarkDone)
+}
+
 /// The row of a review whose thread started and wrote no progress yet: its
 /// first step runs.
 pub fn started_row(action: ReviewAction) -> Option<ReviewRow> {
@@ -1783,8 +1817,18 @@ pub fn guided_review_row(
     let labels = step_labels(ReviewAction::GuidedReview, progress);
     // The skill stays on its last step (Feedback) while you read the guide
     // it wrote, so only an earlier step means a new guide is being written.
+    // A skill that never reports Feedback has still written the guide once
+    // the guide is newer than its last progress.
+    let guide_after_progress = |progress: &ActionProgress| {
+        guide
+            .and_then(LoadedGuide::written_at)
+            .zip(progress.written_at)
+            .is_some_and(|(guide, progress)| guide >= progress)
+    };
     let writing = progress.filter(|progress| {
-        !progress.done && (guide.is_none() || progress.step.unwrap_or(0) + 1 < labels.len())
+        !progress.done
+            && (guide.is_none()
+                || (progress.step.unwrap_or(0) + 1 < labels.len() && !guide_after_progress(progress)))
     });
     if let Some(progress) = writing {
         return Some(running_row(
@@ -1808,19 +1852,28 @@ pub fn guided_review_row(
             next_action: None,
         });
     };
+    // The guide is written, so it waits on you until you read every
+    // chapter or mark it done.
     let chapters = &guide.envelope.guide.sections;
     let read = (0..chapters.len())
         .filter(|chapter| guide.is_reviewed(*chapter))
         .count();
-    let word = if read == chapters.len() {
-        "Done"
+    let all_read = read == chapters.len();
+    let first_unread = (0..chapters.len()).find(|chapter| !guide.is_reviewed(*chapter));
+    let progress_line = format!("{read} of {} chapters read", chapters.len());
+    let (state, line, next_action) = if all_read {
+        (ThreadState::Done, format!("Done: {progress_line}"), None)
     } else {
-        "Ready"
+        (
+            ThreadState::Waiting,
+            format!("Waits on you · {progress_line}"),
+            Some("Read the guide".into()),
+        )
     };
     Some(ReviewRow {
         kind: ThreadKind::GuidedReview,
-        state: ThreadState::Done,
-        line: format!("{word}: {read} of {} chapters read", chapters.len()).into(),
+        state,
+        line: line.into(),
         steps: chapters
             .iter()
             .enumerate()
@@ -1828,12 +1881,14 @@ pub fn guided_review_row(
                 label: chapter_label(ix + 1, &chapter.title).into(),
                 state: if guide.is_reviewed(ix) {
                     StepState::Done
+                } else if Some(ix) == first_unread {
+                    StepState::Now
                 } else {
                     StepState::ToDo
                 },
             })
             .collect(),
-        next_action: None,
+        next_action,
     })
 }
 
@@ -2152,6 +2207,7 @@ pub struct GuideOverview {
     pub chapters: Vec<GuideChapterRow>,
     /// The chapter (from 0) that the main button opens, and its label.
     pub next: (usize, String),
+    pub done_control: Option<DoneControl>,
 }
 
 /// "A", "A and B", "A, B and C".
@@ -2509,6 +2565,7 @@ pub fn guide_overview(state: &PanelState) -> Option<GuideOverview> {
         visual,
         chapters,
         next,
+        done_control: done_control(state, ReviewAction::GuidedReview),
     })
 }
 
@@ -3108,18 +3165,19 @@ mod tests {
     }
 
     #[test]
-    fn the_guided_review_of_pr_47233_has_one_step_per_chapter() {
+    fn a_written_guide_waits_on_you_with_one_step_per_chapter() {
         let Some(guide) = fixture_guide("context-mcp-qa-skill") else {
             return;
         };
         let row = guided_review_row(Some(&guide), None, false).expect("the guide of PR 47233");
         assert_eq!(row.kind, ThreadKind::GuidedReview);
-        assert_eq!(row.state, ThreadState::Done);
-        assert_eq!(row.line.as_ref(), "Ready: 0 of 3 chapters read");
+        assert_eq!(row.state, ThreadState::Waiting);
+        assert_eq!(row.line.as_ref(), "Waits on you · 0 of 3 chapters read");
+        assert_eq!(row.next_action.as_deref(), Some("Read the guide"));
         assert_eq!(
             states(&row),
             vec![
-                ("1 Skill", StepState::ToDo),
+                ("1 Skill", StepState::Now),
                 ("2 Harness", StepState::ToDo),
                 ("3 Smoke", StepState::ToDo),
             ]
@@ -3133,13 +3191,16 @@ mod tests {
         };
         guide.envelope.reviewed = vec![true, false, false];
         let row = guided_review_row(Some(&guide), None, false).expect("a guide");
-        assert_eq!(row.line.as_ref(), "Ready: 1 of 3 chapters read");
+        assert_eq!(row.line.as_ref(), "Waits on you · 1 of 3 chapters read");
         assert_eq!(row.steps[0].state, StepState::Done);
-        assert_eq!(row.steps[1].state, StepState::ToDo);
+        assert_eq!(row.steps[1].state, StepState::Now);
+        assert_eq!(row.steps[2].state, StepState::ToDo);
 
         guide.envelope.reviewed = vec![true, true, true];
         let row = guided_review_row(Some(&guide), None, false).expect("a guide");
+        assert_eq!(row.state, ThreadState::Done);
         assert_eq!(row.line.as_ref(), "Done: 3 of 3 chapters read");
+        assert_eq!(row.next_action, None);
         assert!(row.steps.iter().all(|step| step.state == StepState::Done));
     }
 
@@ -3180,7 +3241,53 @@ mod tests {
         // The skill waits for feedback on the guide it wrote: you read the chapters.
         let feedback = progress(r#"{"step":2}"#);
         let row = guided_review_row(Some(&guide), Some(&feedback), false).expect("a guide");
-        assert_eq!(row.line.as_ref(), "Ready: 0 of 3 chapters read");
+        assert_eq!(row.line.as_ref(), "Waits on you · 0 of 3 chapters read");
+    }
+
+    #[test]
+    fn a_guide_written_after_the_last_progress_waits_on_you_at_any_step() {
+        let Some(mut guide) = fixture_guide("context-mcp-qa-skill") else {
+            return;
+        };
+        let at = |millis: u64| std::time::UNIX_EPOCH + std::time::Duration::from_millis(millis);
+        guide.id = "1797338400868-pr-47630-feat-editor".to_string();
+        assert_eq!(guide.written_at(), Some(at(1797338400868)));
+        // The skill reported Chapters and then imported the guide.
+        let mut chapters = progress(r#"{"steps":["Guide","Chapters","Feedback"],"step":1,"summary":"6 chapters"}"#);
+        chapters.written_at = Some(at(1797338400000));
+        let row = guided_review_row(Some(&guide), Some(&chapters), false).expect("a guide");
+        assert_eq!(row.state, ThreadState::Waiting);
+        assert_eq!(row.line.as_ref(), "Waits on you · 0 of 3 chapters read");
+        // A new run that reports after the old guide still writes its guide.
+        chapters.written_at = Some(at(1797338500000));
+        let row = guided_review_row(Some(&guide), Some(&chapters), false).expect("a guide");
+        assert_eq!(row.state, ThreadState::Running);
+    }
+
+    #[test]
+    fn you_mark_a_waiting_review_done_and_reopen_it() {
+        let Some(review) = fixture("pr-47233") else {
+            return;
+        };
+        review
+            .set_action_thread(ReviewAction::GuidedReview, "6f1c1f0e-0000-4000-8000-000000000002")
+            .expect("save the action store");
+        let github = review.github();
+        let state = review.panel_state(&github);
+        assert_eq!(state.review_rows[&ReviewAction::GuidedReview].state, ThreadState::Waiting);
+        assert_eq!(done_control(&state, ReviewAction::GuidedReview), Some(DoneControl::MarkDone));
+        assert_eq!(done_control(&state, ReviewAction::AgentReview), None);
+
+        review.mark_done(ReviewAction::GuidedReview).expect("save the action store");
+        let state = review.panel_state(&github);
+        let row = &state.review_rows[&ReviewAction::GuidedReview];
+        assert_eq!(row.state, ThreadState::Done);
+        assert_eq!(row.line.as_ref(), "Done · marked by you");
+        assert_eq!(done_control(&state, ReviewAction::GuidedReview), Some(DoneControl::Reopen));
+        assert_eq!(
+            guide_overview(&state).and_then(|overview| overview.done_control),
+            Some(DoneControl::Reopen)
+        );
     }
 
     #[test]
@@ -3230,7 +3337,7 @@ mod tests {
                 (
                     id(threads[1].1),
                     ThreadKind::GuidedReview,
-                    "Ready: 0 of 3 chapters read"
+                    "Waits on you · 0 of 3 chapters read"
                 ),
             ]
         );

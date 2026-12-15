@@ -7,7 +7,7 @@ use crate::{
     controls,
     findings::ExternalAnnotation,
     review_round::Item as DraftItem,
-    review_state::{ChangedFile, FactTone, FindingCard, FindingsFact, FindingsPage},
+    review_state::{ChangedFile, DoneControl, FactTone, FindingCard, FindingsFact, FindingsPage},
 };
 use gpui::{
     Action, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding,
@@ -64,6 +64,8 @@ pub enum FindingsEvent {
     /// Open the finding with this draft key in its own tab.
     Edit(String),
     OpenAgentTerminal,
+    /// Mark the agent review done (true) or open it again (false).
+    MarkDone(bool),
 }
 
 pub struct FindingsView {
@@ -225,6 +227,17 @@ impl FindingsView {
             .child(Label::new(self.page.status.clone()).color(Color::Success))
             .child(Label::new(self.page.draft.clone()).color(Color::Accent))
             .child(div().flex_1())
+            .when_some(self.page.done_control, |bar, control| {
+                bar.child(
+                    div()
+                        .debug_selector(|| "findings-done-control".into())
+                        .child(crate::controls::done_button("findings-done-control", control).on_click(
+                            cx.listener(move |_, _, _, cx| {
+                                cx.emit(FindingsEvent::MarkDone(control == DoneControl::MarkDone))
+                            }),
+                        )),
+                )
+            })
             .when(self.page.agent_terminal.is_some(), |bar| {
                 bar.child(
                     div().debug_selector(|| "findings-agent-terminal".into()).child(

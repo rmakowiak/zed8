@@ -21,6 +21,9 @@ pub struct ChapterParagraph {
     pub text: String,
     /// It names routes that are not a public contract: it shows orange.
     pub warns: bool,
+    /// A diagram that the tab cannot draw itself, drawn as text in a
+    /// monospace block: a mermaid graph or flowchart.
+    pub text_diagram: bool,
 }
 
 /// One message of a sequence diagram, between two of its participants.
@@ -325,7 +328,8 @@ fn parse_data_model<'a>(lines: impl Iterator<Item = &'a str>) -> Option<DiagramB
     })
 }
 
-/// A mermaid `sequenceDiagram` or `erDiagram`. Any other kind draws nothing.
+/// A mermaid `sequenceDiagram` or `erDiagram`. The tab draws any other kind
+/// as text.
 pub(crate) fn parse_diagram(source: &str, routes: &[String]) -> Option<DiagramBody> {
     let mut lines = source
         .lines()
@@ -387,8 +391,14 @@ fn split_overview(
         let trimmed = block.trim();
         if let Some(body) = trimmed.strip_prefix("```mermaid") {
             let body = body.trim_end().trim_end_matches("```");
-            if diagram.is_none()
-                && let Some(body) = parse_diagram(body, routes)
+            let native = parse_diagram(body, routes).filter(|_| diagram.is_none());
+            let Some(body) = native else {
+                // A guide from an older skill draws its flows as graphs.
+                let source = body.trim().to_string();
+                let text = crate::rich_text::mermaid_as_text(&source).unwrap_or(source);
+                paragraphs.push(ChapterParagraph { text, warns: false, text_diagram: true });
+                continue;
+            };
             {
                 let title = ix
                     .checked_sub(1)
@@ -427,15 +437,19 @@ fn split_overview(
         }
         in_concepts = false;
         // The title line of the diagram that follows.
-        let next_is_diagram = blocks
-            .get(ix + 1)
-            .is_some_and(|next| next.trim_start().starts_with("```mermaid"));
+        let next_is_diagram = diagram.is_none()
+            && blocks.get(ix + 1).is_some_and(|next| {
+                next.trim()
+                    .strip_prefix("```mermaid")
+                    .and_then(|body| parse_diagram(body.trim_end().trim_end_matches("```"), routes))
+                    .is_some()
+            });
         if next_is_diagram && trimmed.ends_with(':') && !trimmed.contains('\n') {
             continue;
         }
         let text = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
         let warns = text.contains("not a public contract");
-        paragraphs.push(ChapterParagraph { text, warns });
+        paragraphs.push(ChapterParagraph { text, warns, text_diagram: false });
     }
     (paragraphs, diagram, concepts)
 }
@@ -1220,7 +1234,7 @@ mod tests {
     }
 
     #[test]
-    fn other_mermaid_kinds_draw_nothing_and_leave_the_text() {
+    fn other_mermaid_kinds_stay_as_text_diagrams() {
         assert_eq!(parse_diagram("graph LR\nA --> B\n", &[]), None);
         assert_eq!(parse_diagram("flowchart TD\nA --> B\n", &[]), None);
         assert_eq!(parse_diagram("classDiagram\nA <|-- B\n", &[]), None);
@@ -1231,11 +1245,15 @@ mod tests {
             &[],
         );
         assert_eq!(diagram, None);
-        let texts: Vec<&str> = paragraphs
+        let texts: Vec<(&str, bool)> = paragraphs
             .iter()
-            .map(|paragraph| paragraph.text.as_str())
+            .map(|paragraph| (paragraph.text.as_str(), paragraph.text_diagram))
             .collect();
-        assert_eq!(texts, vec!["Before.", "After."]);
+        assert_eq!(texts[0], ("Before.", false));
+        assert_eq!(texts[1], ("The states:", false));
+        assert!(texts[2].1, "the state diagram stays, drawn as text");
+        assert!(!texts[2].0.is_empty());
+        assert_eq!(texts[3], ("After.", false));
 
         let (_, diagram, _) = split_overview(
             "The tables:\n\n```mermaid\nerDiagram\nA ||--|{ B : holds\n```",

@@ -349,7 +349,7 @@ Guide change map (B4). These replace stories 79, 80, 82 and 87.
   - `link.kind`: `flow` (solid) or `affects` (dashed yellow). A link with `internalRoutes` is drawn orange and dashed, whatever its kind. The default is `flow`.
 - Areas in a row sit from left to right in the order of the guide's parts. A row holds up to four boxes in a line and wraps to the next line when it has more.
 - The Guide tab keeps its three facts and the chapter rows under the map. The "Where you are" small map goes away everywhere, so `mini_visual` and `lit_parts` are no longer used by the chapter tab.
-- A chapter diagram comes from a mermaid block in the chapter text, as before. Zed8 draws `sequenceDiagram` and `erDiagram` blocks. It does not draw any other kind, and it removes that block from the text. The line before a drawn block is its title, as before.
+- A chapter diagram comes from a mermaid block in the chapter text, as before. Zed8 draws `sequenceDiagram` and `erDiagram` blocks. It shows any other kind as a text diagram from `mermaid-ascii`, in place, because guides from older skills draw their flows as `graph` blocks (changed by Amendment 2). The line before a drawn block is its title, as before.
 - The Findings tab's "Changed files" come from the review's git stats and the findings above the floor. It shows no diff of its own.
 - The case read view and the case edit tab read and write the same draft store as before. Only their layout changes.
 
@@ -361,3 +361,23 @@ Guide change map (B4). These replace stories 79, 80, 82 and 87.
 ### Testing
 
 The harness of "Testing Decisions" applies to every ticket of this amendment. The fixture guide of PR 47233 gets the new diagram fields (as in board B4a), so that the visual case of the Guide tab shows the layer map. The guide tests also cover a made-up guide with all five marks and both link kinds (board B4c).
+
+## Amendment 2 (2026-12-15)
+
+Feedback from the first real reviews with Amendment 1.
+
+### User stories
+
+146. As a reviewer, I want a "Mark done" button in the Findings tab and in the Guide tab, so that a review that found nothing, or a guide that I have read enough of, shows Done in the sidebar.
+147. As a reviewer, I want "Reopen" in the same place after I mark a review done, so that I can undo a mark that I set by mistake.
+148. As a reviewer, I want a written guide to show "Waits on you" in the sidebar until I read every chapter or mark it done, so that I see that the guide waits for me.
+149. As a reviewer, I want the chapter diagrams of a guide from an older skill to show as text diagrams, so that no diagram goes away.
+150. As a reviewer, I want to see the whole screenshot of an acceptance case, so that nothing is cut.
+
+### Implementation decisions
+
+- The worktree's action store keeps `marked_done`, the action keys of the reviews that you marked done. A marked review's row is Done with the line "Done · marked by you", and every step that did not fail is done. A gate in its thread does not open it again. A new run of the action clears its mark.
+- "Mark done" shows in the status bar of the Findings tab (agent review) and of the Guide tab (guided review) while the review has a thread and is not done. "Reopen" shows when you marked it done.
+- A guided review whose guide is written is Waiting: "Waits on you · N of M chapters read". The first unread chapter is the current step, and the next action is "Read the guide". When you read every chapter, it is Done.
+- The guide is written when its progress is on the last step (Feedback), or when the guide file is newer than the last progress. Plannotator starts the guide's file name with the time it was saved, in milliseconds. A skill that stops at "Chapters" therefore does not keep the row Running.
+- The large screenshot of a case takes the full width of the case and the height of its own shape. The case body scrolls.

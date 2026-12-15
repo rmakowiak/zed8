@@ -102,11 +102,19 @@ pub struct ActionStore {
     /// adds them as `flag:` labels.
     #[serde(default)]
     pub pending_flags: BTreeMap<String, Vec<String>>,
+    /// The action keys of the reviews that you marked done. A new run of
+    /// the review clears its mark.
+    #[serde(default)]
+    pub marked_done: BTreeSet<String>,
 }
 
 impl ActionStore {
     pub fn thread(&self, action: ReviewAction) -> Option<&str> {
         self.threads.get(action.key()).map(String::as_str)
+    }
+
+    pub fn is_marked_done(&self, action: ReviewAction) -> bool {
+        self.marked_done.contains(action.key())
     }
 
 }

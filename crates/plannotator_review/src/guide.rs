@@ -166,6 +166,14 @@ pub struct LoadedGuide {
 }
 
 impl LoadedGuide {
+    /// When the skill wrote the guide: Plannotator starts the file name
+    /// with that time in milliseconds. None for a name without it.
+    pub fn written_at(&self) -> Option<std::time::SystemTime> {
+        let digits: String = self.id.chars().take_while(char::is_ascii_digit).collect();
+        let millis: u64 = digits.parse().ok()?;
+        std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_millis(millis))
+    }
+
     pub fn is_reviewed(&self, chapter: usize) -> bool {
         self.envelope.reviewed.get(chapter).copied().unwrap_or(false)
     }

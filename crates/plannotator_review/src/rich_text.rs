@@ -30,6 +30,24 @@ pub fn render_mermaid(markdown: &str) -> String {
     out
 }
 
+/// A mermaid diagram drawn as text, or None when the tool cannot draw it.
+/// A chapter tab draws its diagrams on every refresh, so each source is
+/// drawn once.
+pub fn mermaid_as_text(source: &str) -> Option<String> {
+    static DRAWN: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Option<String>>>> =
+        std::sync::LazyLock::new(Default::default);
+    if let Ok(drawn) = DRAWN.lock()
+        && let Some(diagram) = drawn.get(source)
+    {
+        return diagram.clone();
+    }
+    let diagram = draw(source);
+    if let Ok(mut drawn) = DRAWN.lock() {
+        drawn.insert(source.to_string(), diagram.clone());
+    }
+    diagram
+}
+
 #[allow(clippy::disallowed_methods, reason = "synchronous Zed8 review helper, called from background work")]
 fn draw(source: &str) -> Option<String> {
     let tool = util::paths::home_dir().join(".local/bin/mermaid-ascii");
