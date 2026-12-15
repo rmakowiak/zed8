@@ -28,7 +28,7 @@ Two skill changes are tracked in the n8n-sdlc-skills repo, in `TICKETS-zed8-revi
 - [x] A helper loads a fixture review folder for the logic tests and the behavior tests.
 - [x] A fake GitHub client and a fake agent thread exist for the behavior tests.
 - [x] The visual baselines changed only for the views this ticket changes, on purpose.
-- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+- [x] The screenshot is on the design canvas as a "Built" board, next to its design board.
 
 Notes (rc/t01):
 
@@ -44,14 +44,14 @@ Notes (rc/t01):
 
 **Blocked by:** None (can start immediately)
 
-**Status:** in progress
+**Status:** done
 
 - [x] No Verify card, button or state shows anywhere in the dock or the draft.
 - [x] Posting a draft does not wait for a verify run.
 - [x] The Verify step of the agent review row (the skill's own verify pass) is not affected.
 - [x] Tests that covered Verify are removed. The other review tests pass.
 - [x] The visual baselines changed only for the views this ticket changes, on purpose.
-- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+- [x] The screenshot is on the design canvas as a "Built" board, next to its design board.
 
 Notes (rc/t02):
 
@@ -74,7 +74,7 @@ Notes (rc/t02):
 - [x] The "Done" button and gate 2 are gone from the Findings tab.
 - [x] A real review with the current skill still works in the daily Zed8.
 - [x] The visual baselines changed only for the views this ticket changes, on purpose.
-- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+- [x] The screenshot is on the design canvas as a "Built" board, next to its design board.
 
 Notes (rc/t03):
 
@@ -98,7 +98,7 @@ Notes (rc/t03):
 - [x] A running review shows the step that runs now, in blue.
 - [x] Tests for the review state use the fixtures of PR 47233, PR 46664 and PR 47461.
 - [x] The visual baselines changed only for the views this ticket changes, on purpose.
-- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+- [x] The screenshot is on the design canvas as a "Built" board, next to its design board.
 
 Notes (rc/t04):
 
@@ -122,7 +122,7 @@ Notes (rc/t04):
 - [x] A plain terminal thread keeps its own icon and no steps.
 - [x] The review state tests cover both kinds.
 - [x] The visual baselines changed only for the views this ticket changes, on purpose.
-- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+- [x] The screenshot is on the design canvas as a "Built" board, next to its design board.
 
 Notes (rc/t05):
 
@@ -147,7 +147,7 @@ Notes (rc/t05):
 - [x] A filter with no thread is disabled.
 - [x] A filter does not reorder rows or groups.
 - [x] The visual baselines changed only for the views this ticket changes, on purpose.
-- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+- [x] The screenshot is on the design canvas as a "Built" board, next to its design board.
 
 Notes (rc/t06):
 
@@ -172,7 +172,7 @@ Notes (rc/t06):
 - [x] A selected waiting row shows its next action, for example "Review 3 findings".
 - [x] The footer has no "Today" tokens, no price and no token popover.
 - [x] The visual baselines changed only for the views this ticket changes, on purpose.
-- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+- [x] The screenshot is on the design canvas as a "Built" board, next to its design board.
 
 Notes (rc/t07):
 
@@ -197,7 +197,7 @@ Notes (rc/t07):
 - [x] A click on a row never opens or closes the right dock.
 - [x] A second click focuses the open tab, and does not open a second one.
 - [x] The visual baselines changed only for the views this ticket changes, on purpose.
-- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+- [x] The screenshot is on the design canvas as a "Built" board, next to its design board.
 
 Notes (rc/t08):
 
@@ -221,7 +221,7 @@ Notes (rc/t08):
 - [x] The findings above the floor are High or Critical only, each with its own tick.
 - [x] No "Tick Medium and up", "Ask Claude" or "Discuss with Claude" shows.
 - [x] The visual baselines changed only for the views this ticket changes, on purpose.
-- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+- [x] The screenshot is on the design canvas as a "Built" board, next to its design board.
 
 Notes (rc/t09):
 
@@ -246,7 +246,7 @@ Notes (rc/t09):
 - [x] The GitHub button opens the PR. The Linear button opens the ticket.
 - [x] With no ticket key in the branch name, the PR title or the PR body, the Linear button is disabled.
 - [x] The visual baselines changed only for the views this ticket changes, on purpose.
-- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+- [x] The screenshot is on the design canvas as a "Built" board, next to its design board.
 
 Notes (rc/t10):
 
@@ -271,7 +271,7 @@ Notes (rc/t10):
 - [x] Start review in the Work tab still works as today.
 - [x] Both entry points call the same action.
 - [x] The visual baselines changed only for the views this ticket changes, on purpose.
-- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+- [x] The screenshot is on the design canvas as a "Built" board, next to its design board.
 
 Notes (rc/t11):
 
@@ -297,7 +297,7 @@ Notes (rc/t11):
 - [x] A new run of a review updates the source text and keeps your text.
 - [x] GPUI tests tick and untick items and test the counts.
 - [x] The visual baselines changed only for the views this ticket changes, on purpose.
-- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+- [x] The screenshot is on the design canvas as a "Built" board, next to its design board.
 
 Notes (rc/t12):
 
@@ -324,7 +324,7 @@ Notes (rc/t12):
 - [x] Ticking a case in the tab ticks it in the dock, and the other way round.
 - [x] AT2 of PR 47461 shows its four screenshots, one large and the others as a strip.
 - [x] The visual baselines changed only for the views this ticket changes, on purpose.
-- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+- [x] The screenshot is on the design canvas as a "Built" board, next to its design board.
 
 Notes (rc/t13):
 
@@ -350,7 +350,7 @@ Notes (rc/t13):
 - [x] Your text saves as you type, and the dock shows it at once.
 - [x] AT5 of PR 46664 opens with its three real screenshots.
 - [x] The visual baselines changed only for the views this ticket changes, on purpose.
-- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+- [x] The screenshot is on the design canvas as a "Built" board, next to its design board.
 
 Notes (rc/t14):
 
@@ -380,7 +380,7 @@ Notes (rc/t14):
 - [x] "Reset to the agent's text" undoes your rewrite.
 - [x] The diff view is one component that ticket 21 can use.
 - [x] The visual baselines changed only for the views this ticket changes, on purpose.
-- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+- [x] The screenshot is on the design canvas as a "Built" board, next to its design board.
 
 Notes (rc/t15):
 
@@ -405,7 +405,7 @@ Notes (rc/t15):
 - [x] The item stays out of the draft until it has a title.
 - [x] The item shows in Your comments, or in Acceptance cases for a case.
 - [x] The visual baselines changed only for the views this ticket changes, on purpose.
-- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+- [x] The screenshot is on the design canvas as a "Built" board, next to its design board.
 
 Notes (rc/t16):
 
@@ -432,7 +432,7 @@ Notes (rc/t16):
 - [x] With Coding agent, the button reads "Send to agent", and the items have no Must fix or Agent decides switch.
 - [x] GPUI tests compare the payload with a fake GitHub client and a fake agent thread.
 - [x] The visual baselines changed only for the views this ticket changes, on purpose.
-- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+- [x] The screenshot is on the design canvas as a "Built" board, next to its design board.
 
 Notes (rc/t17):
 
@@ -449,14 +449,14 @@ Notes (rc/t17):
 
 **Blocked by:** 17
 
-**Status:** in progress
+**Status:** done
 
 - [x] Before posting: yellow, with "Not posted", the round and the count.
 - [x] After posting to GitHub: green, with the event, the round, the count, the time and a link to the review.
 - [x] After sending to the agent: green, with the round, the count, the time and a link to the agent thread.
 - [x] After either one, the draft cannot be edited.
 - [x] The visual baselines changed only for the views this ticket changes, on purpose.
-- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+- [x] The screenshot is on the design canvas as a "Built" board, next to its design board.
 
 Notes (rc/t18):
 
@@ -482,7 +482,7 @@ Notes (rc/t18):
 - [x] Pointing at a chapter turns its part blue.
 - [x] Each chapter row shows its files, and the findings and failed cases on them.
 - [x] The visual baselines changed only for the views this ticket changes, on purpose.
-- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+- [x] The screenshot is on the design canvas as a "Built" board, next to its design board.
 
 Notes (rc/t20):
 
@@ -510,7 +510,7 @@ Notes (rc/t20):
 - [x] The diff shows three picks by default, and a switch shows the whole file.
 - [x] Ticking a finding card in the diff ticks it in the dock.
 - [x] The visual baselines changed only for the views this ticket changes, on purpose.
-- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+- [x] The screenshot is on the design canvas as a "Built" board, next to its design board.
 
 Notes (rc/t21):
 
@@ -528,14 +528,14 @@ Notes (rc/t21):
 
 **Blocked by:** 06, 11, 13, 18, 20
 
-**Status:** in progress
+**Status:** done
 
 - [x] Sidebar: no threads at all, and a filter with no match.
 - [x] Dock: no PR, no review yet, reviews running with an empty draft, and nothing to post with Approve on GitHub.
 - [x] Tabs: Findings running and none found, acceptance test writing its charter and all passed, guide being written, and a new item from "+ Add".
 - [x] A running empty state names the same step as the sidebar row.
 - [x] The visual baselines changed only for the views this ticket changes, on purpose.
-- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+- [x] The screenshot is on the design canvas as a "Built" board, next to its design board.
 
 Notes (rc/t22):
 
@@ -556,13 +556,13 @@ Notes (rc/t22):
 
 **Blocked by:** None (can start immediately)
 
-**Status:** in progress
+**Status:** done
 
 - [x] Commenting, Send feedback and Approve work as today.
 - [x] Hovering a line shows "+", and a comment shows under its line with a blue bar.
 - [x] The spec shows only in its tab, not in the dock and not as a sidebar step.
 - [x] The visual baselines changed only for the views this ticket changes, on purpose.
-- [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+- [x] The screenshot is on the design canvas as a "Built" board, next to its design board.
 
 Notes (rc/t23):
 
