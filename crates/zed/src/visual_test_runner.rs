@@ -3767,6 +3767,7 @@ const REVIEW_CYCLE_CASES: &[&str] = &[
     "review_cycle_open_acceptance_test",
     "review_cycle_open_guided_review",
     "review_cycle_case_tab",
+    "review_cycle_case_tab_proof",
     "review_cycle_new_comment",
     "review_cycle_sidebar_no_threads",
     "review_cycle_dock_no_pr",
@@ -3931,6 +3932,17 @@ fn run_review_cycle_visual_tests(
     if selector.selected("review_cycle_case_tab") {
         let result = run_review_cycle_case_tab_case(app_state.clone(), cx, update_baseline);
         counts.record("review_cycle_case_tab", result);
+    }
+    if selector.selected("review_cycle_case_tab_proof") {
+        let result = run_review_cycle_item_tab_case(
+            "review_cycle_case_tab_proof",
+            "pr-47233",
+            plannotator_review::test_support::ReviewView::AcceptanceCase("AT3"),
+            app_state.clone(),
+            cx,
+            update_baseline,
+        );
+        counts.record("review_cycle_case_tab_proof", result);
     }
     if selector.selected("review_cycle_new_comment") {
         let result = run_review_cycle_new_comment_case(app_state.clone(), cx, update_baseline);
