@@ -1,7 +1,7 @@
 //! Review requests in Up next (`zed8/UP_NEXT_REVIEWS.md`).
 
 use super::{OpenPreview, StartWork, WorkPanel};
-use crate::{chip, preview::{age, purple}, section, worktree_chip};
+use crate::{SwapFlags, chip, preview::{age, purple}, section, swap_rows, worktree_chip};
 use gpui::{AnyElement, App, Context, MouseButton, Window};
 use n8n_worktree_manager::{
     Manager,
@@ -110,6 +110,33 @@ pub(crate) fn compute_entries(manager: &Manager, cache: &ReviewCache, mine: &[Is
     }
 }
 
+/// `swap_rows` for the two review sections: an entry that moved from
+/// Review requested to waiting on author leaves its section in the swap.
+pub(crate) fn swap_entries(old: &ReviewEntries, new: ReviewEntries) -> (ReviewEntries, SwapFlags) {
+    const REQUESTED: &str = "requested";
+    const WAITING: &str = "waiting";
+    let old: Vec<(&str, ReviewEntry)> = old
+        .requested
+        .iter()
+        .map(|entry| (REQUESTED, entry.clone()))
+        .chain(old.waiting.iter().map(|entry| (WAITING, entry.clone())))
+        .collect();
+    let new: Vec<(&str, ReviewEntry)> = new
+        .requested
+        .into_iter()
+        .map(|entry| (REQUESTED, entry))
+        .chain(new.waiting.into_iter().map(|entry| (WAITING, entry)))
+        .collect();
+    let (entries, flags) = swap_rows(&old, new, |(_, entry)| &entry.review.id, |(section, _)| section);
+    let (requested, waiting): (Vec<_>, Vec<_>) =
+        entries.into_iter().partition(|(section, _)| *section == REQUESTED);
+    let entries = ReviewEntries {
+        requested: requested.into_iter().map(|(_, entry)| entry).collect(),
+        waiting: waiting.into_iter().map(|(_, entry)| entry).collect(),
+    };
+    (entries, flags)
+}
+
 fn pr_chip(pr: &ReviewPr, cx: &App) -> Chip {
     let (text, color) = match pr.checks {
         Checks::Passing => ("CI passing", Color::Success),
@@ -139,6 +166,11 @@ impl WorkPanel {
     /// GitHub error with the age of the cache.
     pub(super) fn render_requested(&self, filter: &str, ix: &mut usize, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let entries = self.filtered_reviews(false, filter);
+        let title = if self.reviews_loaded {
+            format!("REVIEW REQUESTED · {}", entries.len())
+        } else {
+            "REVIEW REQUESTED".to_string()
+        };
         let mut elements = vec![
             h_flex()
                 .px_3()
@@ -147,13 +179,17 @@ impl WorkPanel {
                 .gap_1p5()
                 .child(Icon::new(IconName::PullRequest).size(IconSize::XSmall).color(Color::Custom(purple())))
                 .child(
-                    Label::new(format!("REVIEW REQUESTED · {}", entries.len()))
+                    Label::new(title)
                         .size(LabelSize::Small)
                         .weight(gpui::FontWeight::SEMIBOLD)
                         .color(Color::Custom(purple())),
                 )
                 .into_any_element(),
         ];
+        if !self.reviews_loaded {
+            elements.extend((0..2).map(|_| super::placeholder_row(true, cx)));
+            return elements;
+        }
         if let Some(error) = &self.review_error {
             let from = self
                 .reviews
@@ -276,6 +312,8 @@ impl WorkPanel {
                 format!("{author}{asked} · +{} −{}", pr.additions, pr.deletions)
             }
         });
+        let is_new = self.new_keys.contains(&id);
+        let flashing = self.flashing.contains(&id);
         let click_id = id.clone();
         let menu_id = id.clone();
         let button_id = id.clone();
@@ -295,6 +333,7 @@ impl WorkPanel {
                 this.bg(cx.theme().colors().element_hover.opacity(0.5))
                     .hover(|style| style.bg(cx.theme().colors().element_hover))
             })
+            .when(flashing, |this| this.bg(super::flash_color(cx)))
             .on_click(cx.listener(move |panel, _, window, cx| {
                 panel.selected = Some(click_id.clone());
                 window.focus(&panel.focus_handle, cx);
@@ -319,6 +358,7 @@ impl WorkPanel {
                 h_flex()
                     .gap_2()
                     .child(Label::new(id).size(LabelSize::Small).color(Color::Muted).buffer_font(cx))
+                    .when(is_new, |this| this.child(super::new_chip(cx)))
                     .when_some(team, |this, team| {
                         this.child(Label::new(format!("· {team}")).size(LabelSize::Small).color(Color::Muted))
                     })
@@ -452,6 +492,35 @@ mod tests {
         assert_eq!(with_worktree(Some("Pending on GitHub")).target(), OpenReview::Draft);
         assert_eq!(with_worktree(None).target(), OpenReview::Panel);
         assert_eq!(with_worktree(None).start_label(), "Open review");
+    }
+
+    fn entry_with_id(id: &str) -> ReviewEntry {
+        let mut entry = entry(None);
+        entry.review.id = id.to_string();
+        entry
+    }
+
+    fn ids(entries: &[ReviewEntry]) -> Vec<&str> {
+        entries.iter().map(|entry| entry.review.id.as_str()).collect()
+    }
+
+    #[test]
+    fn a_review_swap_keeps_the_order_and_moves_a_reviewed_pr_to_waiting() {
+        let old = ReviewEntries {
+            requested: vec![entry_with_id("A-1"), entry_with_id("A-2"), entry_with_id("A-3")],
+            waiting: vec![entry_with_id("A-4")],
+        };
+        let new = ReviewEntries {
+            requested: vec![entry_with_id("A-5"), entry_with_id("A-3"), entry_with_id("A-1")],
+            waiting: vec![entry_with_id("A-2"), entry_with_id("A-4")],
+        };
+
+        let (entries, flags) = swap_entries(&old, new);
+
+        assert_eq!(ids(&entries.requested), ["A-1", "A-3", "A-5"]);
+        assert_eq!(ids(&entries.waiting), ["A-4", "A-2"]);
+        assert_eq!(flags.new, HashSet::from_iter(["A-5".to_string()]));
+        assert_eq!(flags.changed, HashSet::from_iter(["A-2".to_string()]));
     }
 
     #[test]

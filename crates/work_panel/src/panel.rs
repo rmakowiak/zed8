@@ -1,7 +1,7 @@
 use crate::{
-    LIST_CONTEXT, chip, group_by_status, is_ready, pr_chip, priority_label,
+    LIST_CONTEXT, SwapFlags, chip, group_by_status, is_ready, pr_chip, priority_label,
     preview::{IssuePreview, ProjectPreview},
-    section, start, worktree_chip,
+    section, start, swap_rows, worktree_chip,
 };
 use editor::{Editor, EditorEvent};
 use gpui::{
@@ -24,7 +24,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use ui::{Checkbox, ContextMenu, ToggleState, Tooltip, prelude::*};
+use ui::{Checkbox, CommonAnimationExt as _, ContextMenu, ToggleState, Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::{
     StatusItemView, Workspace,
@@ -34,7 +34,7 @@ use workspace::{
 mod reviews;
 
 pub(crate) use reviews::ReviewEntry;
-use reviews::{ReviewEntries, compute_entries};
+use reviews::{ReviewEntries, compute_entries, swap_entries};
 
 actions!(
     work_panel,
@@ -76,6 +76,25 @@ const REFRESH_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const LOCAL_INTERVAL: Duration = Duration::from_secs(3);
 /// The project search waits this long after the last key.
 const SEARCH_DELAY: Duration = Duration::from_millis(300);
+/// A row that changed in a swap is highlighted this long.
+const FLASH: Duration = Duration::from_millis(1200);
+
+/// The call that a sync runs now. Linear goes first, because the reviews
+/// join my issues.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SyncCall {
+    Linear,
+    GitHub,
+}
+
+impl SyncCall {
+    fn loading_text(self) -> &'static str {
+        match self {
+            SyncCall::Linear => "Loading your issues from Linear…",
+            SyncCall::GitHub => "Loading your reviews from GitHub…",
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -99,7 +118,23 @@ pub struct WorkPanel {
     rows: Vec<IssueRow>,
     /// When Linear answered last.
     synced_at: Option<Instant>,
-    refreshing: bool,
+    /// The call that runs now, while a sync runs.
+    sync_call: Option<SyncCall>,
+    /// The caches were read. Until then the list is empty, so a later start
+    /// does not show placeholders for a moment.
+    cache_read: bool,
+    /// The issues came from the cache or from Linear. Until then their
+    /// sections show placeholders.
+    issues_loaded: bool,
+    /// The reviews came from the cache or from GitHub.
+    reviews_loaded: bool,
+    /// The rows that the last swap added, which show a "New" tag.
+    new_keys: HashSet<String>,
+    /// The rows that the last swap changed, while they flash.
+    flashing: HashSet<String>,
+    /// Counts the swaps, so a local poll that read the data from before a
+    /// swap does not put it back.
+    swaps: u64,
     error: Option<String>,
     tab: Tab,
     filter: Entity<Editor>,
@@ -130,6 +165,7 @@ pub struct WorkPanel {
     _search_task: Task<()>,
     _project_task: Task<()>,
     _pr_task: Task<()>,
+    _flash_task: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -159,24 +195,31 @@ impl WorkPanel {
         ];
         let refresh_task = cx.spawn_in(window, async move |this, cx| {
             util::shell_env_loaded().await;
-            let (manager, rows, reviews, entries) = cx
+            let (manager, issues_cached, rows, reviews, entries) = cx
                 .background_spawn(async move {
                     let manager = Arc::new(Manager::new(Settings::load(), Arc::new(RealSystem)));
+                    let wt_home = &manager.settings().wt_home;
+                    let issues_cached = n8n_worktree_manager::linear::cache_path(wt_home).is_file();
                     let rows = manager.cached_issues();
-                    let reviews = n8n_worktree_manager::reviews::read_cache(&manager.settings().wt_home);
+                    let reviews = n8n_worktree_manager::reviews::read_cache(wt_home);
                     let entries = match (&rows, &reviews) {
                         (Ok(rows), Some(cache)) => compute_entries(&manager, cache, rows),
                         _ => ReviewEntries::default(),
                     };
-                    (manager, rows, reviews, entries)
+                    (manager, issues_cached, rows, reviews, entries)
                 })
                 .await;
             let updated = this.update(cx, |panel, cx| {
                 panel.manager = Some(manager);
+                panel.cache_read = true;
+                panel.reviews_loaded = reviews.is_some();
                 panel.reviews = reviews;
                 panel.review_entries = entries;
                 match rows {
-                    Ok(rows) => panel.set_rows(rows, cx),
+                    Ok(rows) => {
+                        panel.issues_loaded = issues_cached;
+                        panel.set_rows(rows, cx);
+                    }
                     Err(error) => panel.error = Some(format!("{error:#}")),
                 }
                 panel._local_task = panel.poll_local(cx);
@@ -206,7 +249,13 @@ impl WorkPanel {
             manager: None,
             rows: Vec::new(),
             synced_at: None,
-            refreshing: false,
+            sync_call: None,
+            cache_read: false,
+            issues_loaded: false,
+            reviews_loaded: false,
+            new_keys: HashSet::new(),
+            flashing: HashSet::new(),
+            swaps: 0,
             error: None,
             tab: Tab::UpNext,
             filter,
@@ -230,13 +279,14 @@ impl WorkPanel {
             _search_task: Task::ready(()),
             _project_task: Task::ready(()),
             _pr_task: Task::ready(()),
+            _flash_task: Task::ready(()),
             _subscriptions: subscriptions,
         }
     }
 
     /// "Linear: synced 1m ago", for the status bar.
     pub fn sync_text(&self) -> String {
-        if self.refreshing {
+        if self.sync_call.is_some() {
             return "Linear: syncing…".to_string();
         }
         if self.error.is_some() && self.synced_at.is_none() {
@@ -258,73 +308,153 @@ impl WorkPanel {
         }
     }
 
-    /// Asks Linear for your open issues and joins them with the worktrees.
+    /// The first start, with no cache: sections show placeholders, and a
+    /// section fills as soon as its call returns.
+    fn first_start(&self) -> bool {
+        !self.issues_loaded || !self.reviews_loaded
+    }
+
+    /// Asks Linear for your open issues and joins them with the worktrees,
+    /// then GitHub for the reviews. Data that showed before is swapped for
+    /// the new data in one step, when all calls are done.
     pub fn refresh(&mut self, cx: &mut Context<Self>) -> Task<()> {
         let Some(manager) = self.manager.clone() else {
             return Task::ready(());
         };
-        if self.refreshing {
+        if self.sync_call.is_some() {
             return Task::ready(());
         }
-        self.refreshing = true;
+        self.sync_call = Some(SyncCall::Linear);
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let (rows, reviews, entries) = cx
+            let rows = cx
+                .background_spawn({
+                    let manager = manager.clone();
+                    async move { manager.issues(&manager.linear()).map_err(|error| format!("{error:#}")) }
+                })
+                .await;
+            let Ok(held_rows) = this.update(cx, |panel, cx| {
+                panel.sync_call = Some(SyncCall::GitHub);
+                cx.notify();
+                if panel.issues_loaded {
+                    return Some(rows.clone());
+                }
+                panel.take_rows(rows.clone(), cx);
+                None
+            }) else {
+                return;
+            };
+            let (reviews, entries) = cx
                 .background_spawn(async move {
-                    let linear = manager.linear();
-                    let rows = manager.issues(&linear);
                     // Without Linear, the cached issues still join the reviews.
-                    let mine = match &rows {
-                        Ok(rows) => rows.clone(),
+                    let mine = match rows {
+                        Ok(rows) => rows,
                         Err(_) => manager.cached_issues().unwrap_or_default(),
                     };
                     let issues: Vec<_> = mine.iter().map(|row| row.issue.clone()).collect();
-                    let reviews = manager.fetch_reviews(&linear, &issues);
+                    let reviews = manager.fetch_reviews(&manager.linear(), &issues);
                     let entries = reviews.as_ref().ok().map(|cache| compute_entries(&manager, cache, &mine));
-                    (rows, reviews, entries)
+                    (reviews.map_err(|error| format!("{error:#}")), entries)
                 })
                 .await;
-            this.update(cx, |panel, cx| {
-                panel.refreshing = false;
-                match reviews {
-                    Ok(cache) => {
-                        panel.reviews = Some(cache);
-                        panel.review_error = None;
-                    }
-                    Err(error) => panel.review_error = Some(format!("{error:#}")),
-                }
-                if let Some(entries) = entries {
-                    panel.review_entries = entries;
-                }
-                match rows {
-                    Ok(rows) => {
-                        panel.set_rows(rows, cx);
-                        panel.synced_at = Some(Instant::now());
-                        panel.error = None;
-                        panel.load_prs(cx);
-                    }
-                    Err(error) => panel.error = Some(format!("{error:#}")),
-                }
-                cx.notify();
-            })
-            .ok();
+            this.update(cx, |panel, cx| panel.finish_sync(held_rows, reviews, entries, cx))
+                .ok();
         })
     }
 
+    /// The issues that Linear returned, or its error, with no swap.
+    fn take_rows(&mut self, rows: Result<Vec<IssueRow>, String>, cx: &mut Context<Self>) {
+        self.swaps += 1;
+        match rows {
+            Ok(rows) => {
+                self.set_rows(rows, cx);
+                self.synced_at = Some(Instant::now());
+                self.error = None;
+                self.load_prs(cx);
+            }
+            Err(error) => self.error = Some(error),
+        }
+        self.issues_loaded = true;
+    }
+
+    /// All calls are done: the new data replaces the old in one step. Rows
+    /// keep their order, new rows go to the end of their section, and the
+    /// rows that changed flash once.
+    fn finish_sync(
+        &mut self,
+        rows: Option<Result<Vec<IssueRow>, String>>,
+        reviews: Result<ReviewCache, String>,
+        entries: Option<ReviewEntries>,
+        cx: &mut Context<Self>,
+    ) {
+        self.sync_call = None;
+        self.swaps += 1;
+        let mut flags = SwapFlags::default();
+        match reviews {
+            Ok(cache) => {
+                self.reviews = Some(cache);
+                self.review_error = None;
+            }
+            Err(error) => self.review_error = Some(error),
+        }
+        if let Some(entries) = entries {
+            if self.reviews_loaded {
+                let (entries, review_flags) = swap_entries(&self.review_entries, entries);
+                self.review_entries = entries;
+                flags.extend(review_flags);
+            } else {
+                self.review_entries = entries;
+            }
+        }
+        self.reviews_loaded = true;
+        match rows {
+            Some(Ok(rows)) => {
+                let (rows, row_flags) =
+                    swap_rows(&self.rows, rows, |row| &row.issue.identifier, |row| &row.issue.status);
+                flags.extend(row_flags);
+                self.take_rows(Ok(rows), cx);
+            }
+            Some(Err(error)) => self.take_rows(Err(error), cx),
+            None => {}
+        }
+        self.show_swap(flags, cx);
+        cx.notify();
+    }
+
+    fn show_swap(&mut self, flags: SwapFlags, cx: &mut Context<Self>) {
+        self.new_keys = flags.new;
+        self.flashing = flags.changed;
+        if self.flashing.is_empty() {
+            return;
+        }
+        self._flash_task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(FLASH).await;
+            this.update(cx, |panel, cx| {
+                panel.flashing.clear();
+                cx.notify();
+            })
+            .ok();
+        });
+    }
+
     /// Reads the setup progress of the worktrees from meta.json, so a row
-    /// shows "setting up 3/6" while `provision` runs.
+    /// shows "setting up 3/6" while `provision` runs. The issues and the
+    /// reviews stay the ones on screen, so nothing moves between swaps.
     fn poll_local(&mut self, cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(LOCAL_INTERVAL).await;
-                let Ok((Some(manager), reviews)) =
-                    this.read_with(cx, |panel, _| (panel.manager.clone(), panel.reviews.clone()))
-                else {
+                let Ok((Some(manager), reviews, issues, swaps)) = this.read_with(cx, |panel, _| {
+                    let issues: Vec<_> = panel.rows.iter().map(|row| row.issue.clone()).collect();
+                    (panel.manager.clone(), panel.reviews.clone(), issues, panel.swaps)
+                }) else {
                     return;
                 };
                 let (rows, entries) = cx
                     .background_spawn(async move {
-                        let rows = manager.cached_issues();
+                        let rows = manager
+                            .list()
+                            .map(|worktrees| n8n_worktree_manager::linear::join(issues, &worktrees));
                         let entries = match (&rows, &reviews) {
                             (Ok(rows), Some(cache)) => Some(compute_entries(&manager, cache, rows)),
                             _ => None,
@@ -333,16 +463,18 @@ impl WorkPanel {
                     })
                     .await;
                 let updated = this.update(cx, |panel, cx| {
-                    if let Some(entries) = entries
-                        && entries != panel.review_entries
-                    {
-                        panel.review_entries = entries;
-                    }
-                    if let Ok(rows) = rows
-                        && !rows.is_empty()
-                        && rows != panel.rows
-                    {
-                        panel.set_rows(rows, cx);
+                    if panel.swaps == swaps {
+                        if let Some(entries) = entries {
+                            let (entries, _) = swap_entries(&panel.review_entries, entries);
+                            if entries != panel.review_entries {
+                                panel.review_entries = entries;
+                            }
+                        }
+                        if let Ok(rows) = rows
+                            && rows != panel.rows
+                        {
+                            panel.set_rows(rows, cx);
+                        }
                     }
                     // Also moves "synced 1m ago" along.
                     cx.notify();
@@ -751,6 +883,17 @@ impl WorkPanel {
                     .mr_auto()
                     .child(Label::new("Work").weight(gpui::FontWeight::SEMIBOLD)),
             )
+            .when(self.sync_call.is_some() && !self.first_start(), |this| {
+                this.child(
+                    h_flex()
+                        .id("work-panel-syncing")
+                        .mr_1()
+                        .gap_1()
+                        .child(spinner())
+                        .child(Label::new("Syncing").size(LabelSize::Small).color(Color::Muted))
+                        .tooltip(Tooltip::text("Asking Linear and GitHub. The new data shows when both answer.")),
+                )
+            })
             .child(tab_button("work-panel-tab-up-next", "Up next", Tab::UpNext, cx))
             .child(tab_button("work-panel-tab-project", "Project", Tab::Project, cx))
     }
@@ -805,6 +948,8 @@ impl WorkPanel {
         if let Some(pr) = row.worktree.as_ref().and_then(|name| self.prs.get(name)) {
             chips.push(pr_chip(pr, cx).into_any_element());
         }
+        let is_new = !in_project && self.new_keys.contains(&key);
+        let flashing = !in_project && self.flashing.contains(&key);
         let click_key = key.clone();
         let menu_key = key.clone();
         let button_key = key.clone();
@@ -826,6 +971,7 @@ impl WorkPanel {
                 this.bg(cx.theme().colors().element_hover.opacity(0.5))
                     .hover(|style| style.bg(cx.theme().colors().element_hover))
             })
+            .when(flashing, |this| this.bg(flash_color(cx)))
             .on_click(cx.listener(move |panel, _, window, cx| {
                 panel.selected = Some(click_key.clone());
                 window.focus(&panel.focus_handle, cx);
@@ -858,6 +1004,7 @@ impl WorkPanel {
                             .color(Color::Muted)
                             .buffer_font(cx),
                     )
+                    .when(is_new, |this| this.child(new_chip(cx)))
                     .when_some(right_chip, |this, right_chip| {
                         this.child(div().ml_auto().child(right_chip))
                     }),
@@ -895,9 +1042,19 @@ impl WorkPanel {
     }
 
     fn render_up_next(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        if !self.cache_read {
+            return Vec::new();
+        }
         let filter = self.filter.read(cx).text(cx).trim().to_lowercase();
         let mut ix = 0;
         let mut elements = self.render_requested(&filter, &mut ix, cx);
+        if !self.issues_loaded {
+            for (status, _) in group_by_status(&[]) {
+                elements.push(section(status).into_any_element());
+                elements.extend((0..2).map(|_| placeholder_row(false, cx)));
+            }
+            return elements;
+        }
         let own = self.review_entries.own_keys();
         for (status, rows) in group_by_status(&self.rows) {
             let rows: Vec<IssueRow> = rows
@@ -1123,6 +1280,78 @@ impl WorkPanel {
     }
 }
 
+fn spinner() -> impl IntoElement {
+    Icon::new(IconName::LoadCircle)
+        .size(IconSize::XSmall)
+        .color(Color::Muted)
+        .with_rotate_animation(2)
+}
+
+/// The tag of a row that the last swap added.
+pub(crate) fn new_chip(cx: &App) -> ui::Chip {
+    chip("New", Some(Color::Accent), cx)
+}
+
+/// The fill of a row that the last swap changed, while it flashes.
+pub(crate) fn flash_color(cx: &App) -> gpui::Hsla {
+    Color::Accent.color(cx).opacity(0.18)
+}
+
+/// A row with no data yet. It has the lines of a real row, with the same
+/// text, chips and button in it but hidden, so it has the same height and a
+/// row that arrives takes its place without a jump. `review` adds the
+/// author line of a review row.
+pub(crate) fn placeholder_row(review: bool, cx: &App) -> AnyElement {
+    let bar_color = cx.theme().colors().border;
+    let line = |content: AnyElement, bars: &[(f32, f32)]| {
+        let mut line = h_flex().relative().child(div().invisible().child(content));
+        for &(left, width) in bars {
+            line = line.child(
+                h_flex()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(gpui::relative(left))
+                    .w(gpui::relative(width))
+                    .child(div().w_full().h(px(8.)).rounded_sm().bg(bar_color)),
+            );
+        }
+        line
+    };
+    let hidden_chip = || chip("CONTEXT", None, cx).into_any_element();
+    v_flex()
+        .mx_1p5()
+        .px_3()
+        .py_2()
+        .gap_1()
+        .rounded_md()
+        .bg(cx.theme().colors().element_hover.opacity(0.5))
+        .child(line(
+            h_flex()
+                .gap_2()
+                .child(Label::new("CONTEXT-000").size(LabelSize::Small).buffer_font(cx))
+                .child(hidden_chip())
+                .into_any_element(),
+            &[(0.0, 0.25), (0.8, 0.2)],
+        ))
+        .child(line(Label::new("Title").into_any_element(), &[(0.0, 0.75)]))
+        .child(line(
+            h_flex()
+                .gap_1p5()
+                .child(hidden_chip())
+                .child(Button::new("work-panel-placeholder", "Open").label_size(LabelSize::Small))
+                .into_any_element(),
+            &[(0.0, 0.4)],
+        ))
+        .when(review, |this| {
+            this.child(line(
+                Label::new("author").size(LabelSize::Small).into_any_element(),
+                &[(0.0, 0.5)],
+            ))
+        })
+        .into_any_element()
+}
+
 fn worktree_label(row: &IssueRow) -> &'static str {
     if row.worktree.is_some() {
         "Open worktree"
@@ -1163,10 +1392,27 @@ impl Render for WorkPanel {
             Tab::UpNext => self.render_up_next(cx),
             Tab::Project => self.render_project_rows(cx),
         };
+        let loading = self
+            .sync_call
+            .filter(|_| self.first_start())
+            .map(SyncCall::loading_text);
         let top = match self.tab {
-            Tab::UpNext => div()
+            Tab::UpNext => v_flex()
                 .p_2p5()
+                .gap_2()
                 .child(self.input_box(&self.filter, cx))
+                .when_some(loading, |this, text| {
+                    this.child(
+                        h_flex()
+                            .px_2()
+                            .py_1p5()
+                            .gap_2()
+                            .rounded_sm()
+                            .bg(cx.theme().colors().element_hover.opacity(0.5))
+                            .child(spinner())
+                            .child(Label::new(text).size(LabelSize::Small)),
+                    )
+                })
                 .into_any_element(),
             Tab::Project => self.render_picker_button(cx).into_any_element(),
         };

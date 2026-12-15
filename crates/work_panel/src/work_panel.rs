@@ -15,6 +15,7 @@ use n8n_worktree_manager::{
     linear::IssueRow,
 };
 use ui::{Chip, prelude::*};
+use std::collections::HashSet;
 use workspace::Workspace;
 
 pub use services_panel::ServicesPanel;
@@ -108,6 +109,60 @@ pub(crate) fn group_by_status(rows: &[IssueRow]) -> Vec<(String, Vec<IssueRow>)>
     // A stable sort keeps the Linear order among unknown statuses.
     groups.sort_by_key(|(status, _)| rank(status));
     groups
+}
+
+/// What a swap of new data changed, by row key.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SwapFlags {
+    /// Rows that were not there before. They show a "New" tag.
+    pub new: HashSet<String>,
+    /// Rows whose data or section changed. They flash once.
+    pub changed: HashSet<String>,
+}
+
+impl SwapFlags {
+    pub fn extend(&mut self, other: SwapFlags) {
+        self.new.extend(other.new);
+        self.changed.extend(other.changed);
+    }
+}
+
+/// Swaps `new` in for `old` in one step, so that rows do not jump: a row
+/// that stays in its section keeps its place among the old rows, and a row
+/// that is new, or that moved to another section, goes after them, so to
+/// the end of its section. A row that is not in `new` goes.
+pub(crate) fn swap_rows<T: PartialEq>(
+    old: &[T],
+    new: Vec<T>,
+    key: impl Fn(&T) -> &str,
+    section: impl Fn(&T) -> &str,
+) -> (Vec<T>, SwapFlags) {
+    let mut flags = SwapFlags::default();
+    let mut remaining: Vec<Option<T>> = new.into_iter().map(Some).collect();
+    let mut rows = Vec::with_capacity(remaining.len());
+    for old_row in old {
+        let same_place = remaining.iter_mut().find(|slot| {
+            slot.as_ref().is_some_and(|row| {
+                key(row) == key(old_row) && section(row).eq_ignore_ascii_case(section(old_row))
+            })
+        });
+        if let Some(row) = same_place.and_then(Option::take) {
+            if &row != old_row {
+                flags.changed.insert(key(&row).to_string());
+            }
+            rows.push(row);
+        }
+    }
+    for row in remaining.into_iter().flatten() {
+        let row_key = key(&row).to_string();
+        if old.iter().any(|old_row| key(old_row) == row_key) {
+            flags.changed.insert(row_key);
+        } else {
+            flags.new.insert(row_key);
+        }
+        rows.push(row);
+    }
+    (rows, flags)
 }
 
 pub(crate) fn is_ready(status: &str) -> bool {
@@ -252,6 +307,99 @@ mod tests {
                 ("Blocked".to_string(), vec!["A-2".to_string()]),
             ]
         );
+    }
+
+    fn titled(key: &str, status: &str, title: &str) -> IssueRow {
+        let mut row = row(key, status);
+        row.issue.title = title.to_string();
+        row
+    }
+
+    fn swap(old: &[IssueRow], new: Vec<IssueRow>) -> (Vec<(String, Vec<String>)>, SwapFlags) {
+        let (rows, flags) = swap_rows(old, new, |row| &row.issue.identifier, |row| &row.issue.status);
+        (keys(&rows), flags)
+    }
+
+    fn set(keys: &[&str]) -> HashSet<String> {
+        keys.iter().map(|key| key.to_string()).collect()
+    }
+
+    #[test]
+    fn a_swap_keeps_the_order_of_the_rows_it_had() {
+        let old = [row("A-1", "In Progress"), row("A-2", "In Progress"), row("A-3", "In Progress")];
+        let new = vec![row("A-3", "In Progress"), row("A-1", "In Progress"), row("A-2", "In Progress")];
+
+        let (groups, flags) = swap(&old, new);
+
+        assert_eq!(groups[1], ("In Progress".to_string(), vec!["A-1".into(), "A-2".into(), "A-3".into()]));
+        assert_eq!(flags, SwapFlags::default());
+    }
+
+    #[test]
+    fn a_new_row_goes_to_the_end_of_its_section() {
+        let old = [row("A-1", "Ready for pick up"), row("A-2", "Ready for pick up"), row("A-3", "In Progress")];
+        let new = vec![
+            row("A-9", "Ready for pick up"),
+            row("A-1", "Ready for pick up"),
+            row("A-2", "Ready for pick up"),
+            row("A-3", "In Progress"),
+        ];
+
+        let (groups, flags) = swap(&old, new);
+
+        assert_eq!(
+            groups[0],
+            ("Ready for pick up".to_string(), vec!["A-1".into(), "A-2".into(), "A-9".into()])
+        );
+        assert_eq!(flags.new, set(&["A-9"]));
+        assert!(flags.changed.is_empty());
+    }
+
+    #[test]
+    fn a_row_that_changed_status_leaves_its_section_in_the_same_swap() {
+        let old = [
+            row("A-1", "In Progress"),
+            row("A-2", "In Progress"),
+            row("A-3", "Testing & Review"),
+        ];
+        let new = vec![
+            row("A-1", "Testing & Review"),
+            row("A-2", "In Progress"),
+            row("A-3", "Testing & Review"),
+        ];
+
+        let (groups, flags) = swap(&old, new);
+
+        assert_eq!(
+            groups,
+            [
+                ("Ready for pick up".to_string(), vec![]),
+                ("In Progress".to_string(), vec!["A-2".into()]),
+                ("Testing & Review".to_string(), vec!["A-3".into(), "A-1".into()]),
+            ]
+        );
+        assert_eq!(flags.changed, set(&["A-1"]));
+        assert!(flags.new.is_empty());
+    }
+
+    #[test]
+    fn a_changed_row_keeps_its_place_and_a_removed_row_goes() {
+        let old = [
+            titled("A-1", "In Progress", "Old title"),
+            row("A-2", "In Progress"),
+            row("A-3", "In Progress"),
+        ];
+        let new = vec![row("A-3", "In Progress"), titled("A-1", "In Progress", "New title")];
+
+        let (rows, flags) = swap_rows(&old, new, |row| &row.issue.identifier, |row| &row.issue.status);
+
+        let titles: Vec<(&str, &str)> = rows
+            .iter()
+            .map(|row| (row.issue.identifier.as_str(), row.issue.title.as_str()))
+            .collect();
+        assert_eq!(titles, [("A-1", "New title"), ("A-3", "")]);
+        assert_eq!(flags.changed, set(&["A-1"]));
+        assert!(flags.new.is_empty());
     }
 
     #[test]
