@@ -460,7 +460,7 @@ pub fn status_filter_bar(
         .px_2()
         .pt_2()
         .pb_1()
-        .children(StatusFilter::ALL_FILTERS.into_iter().map(|filter| {
+        .children(counts.shown(selected).into_iter().map(|filter| {
             let count = counts.get(filter);
             let is_selected = filter == selected;
             let is_enabled = counts.is_enabled(filter) || is_selected;
@@ -471,7 +471,7 @@ pub fn status_filter_bar(
                 None => Color::Placeholder,
             };
             let on_select = on_select.clone();
-            div()
+            let chip = div()
                 .rounded_sm()
                 .when(is_selected, |this| {
                     this.bg(cx.theme().colors().ghost_element_selected)
@@ -501,12 +501,13 @@ pub fn status_filter_bar(
                             })
                             .child(
                                 Label::new(format!("{} {count}", filter.label()))
-                                    .size(LabelSize::Default)
+                                    .size(LabelSize::Small)
                                     .color(color),
                             ),
                     )
                     .on_click(move |_, window, cx| on_select(filter, window, cx)),
-                )
+                );
+            chip
         }))
 }
 
