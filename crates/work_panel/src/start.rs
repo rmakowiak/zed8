@@ -223,6 +223,32 @@ pub(crate) fn open_worktree(
     window: &mut Window,
     cx: &mut App,
 ) {
+    // A worktree whose checkout folder was deleted would open as an empty
+    // folder. Its checkout comes back on its branch first, and then the
+    // setup runs again, because the old install and build went with it.
+    if !manager.checkout_dir(&name).is_dir() {
+        toast(&workspace, format!("The checkout of {name} is gone. Zed makes it again on its branch…"), cx);
+        window
+            .spawn(cx, async move |cx| {
+                let restored = cx
+                    .background_spawn({
+                        let manager = manager.clone();
+                        let name = name.clone();
+                        async move { manager.restore_checkout(&name) }
+                    })
+                    .await;
+                match restored {
+                    Ok(_) => cx.update(|window, cx| {
+                        open_worktree_now(workspace, manager, name, true, claude_after_setup, then, window, cx)
+                    }),
+                    Err(error) => cx.update(|_, cx| {
+                        toast(&workspace, format!("Could not make the checkout of {name} again: {error:#}"), cx)
+                    }),
+                }
+            })
+            .detach_and_log_err(cx);
+        return;
+    }
     // Up next calls this while it updates its panel. Activating the worktree
     // reads every panel of that workspace, Up next too, which would panic.
     window.defer(cx, move |window, cx| {

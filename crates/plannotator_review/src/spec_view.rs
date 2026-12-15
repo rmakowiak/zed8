@@ -30,8 +30,8 @@ use ui::{Indicator, SpinnerLabel, TintColor, Tooltip, prelude::*};
 use workspace::{Item, item::ItemEvent};
 
 pub enum SpecViewEvent {
-    /// The result went to Claude. `approved` is false for feedback.
-    Finished { approved: bool },
+    /// The result went to Claude, as an approval or as feedback.
+    Finished,
 }
 
 #[derive(Deserialize)]
@@ -461,7 +461,7 @@ impl SpecReviewView {
                         approved,
                         at: now.format("%H:%M").to_string(),
                     };
-                    cx.emit(SpecViewEvent::Finished { approved });
+                    cx.emit(SpecViewEvent::Finished);
                     cx.notify();
                 }
                 Err(error) => {

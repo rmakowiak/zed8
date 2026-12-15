@@ -19,6 +19,10 @@ use ui::{Checkbox, ContextMenu, Disclosure, PopoverMenu, ToggleState, Tooltip, p
 use util::ResultExt as _;
 use workspace::item::{Item, ItemEvent};
 
+/// The height of the large screenshot of a case. The screenshot fits
+/// inside it whole.
+const LARGE_SHOT_HEIGHT: Pixels = px(420.);
+
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ManualTestResults {
@@ -1344,6 +1348,7 @@ impl ManualTestView {
                             .id(SharedString::from(large_selector.clone()))
                             .debug_selector(move || large_selector)
                             .w_full()
+                            .h(LARGE_SHOT_HEIGHT)
                             .rounded_sm()
                             .overflow_hidden()
                             .border_1()
@@ -1352,9 +1357,9 @@ impl ManualTestView {
                             .cursor_pointer()
                             .tooltip(Tooltip::text("Open full size"))
                             .on_click(move |_, _, cx| cx.open_with_system(&open))
-                            // The width alone sets the size: the image keeps its
-                            // shape, so the whole screenshot shows.
-                            .child(img(large_path).w_full().max_w_full().object_fit(ObjectFit::Contain)),
+                            // The box has a definite size, so the image fits inside
+                            // it whole: a large screenshot shrinks, it is never cut.
+                            .child(img(large_path).size_full().object_fit(ObjectFit::Contain)),
                     )
                     .child(
                         h_flex()
@@ -1375,6 +1380,7 @@ impl ManualTestView {
                 v_flex()
                     .id("screenshot-strip")
                     .flex_none()
+                    .max_h(LARGE_SHOT_HEIGHT + px(24.5))
                     .gap(px(7.))
                     .overflow_y_scroll()
                     .children(thumbs),

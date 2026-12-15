@@ -70,6 +70,43 @@ fn create_adds_a_git_worktree_on_a_new_branch_and_writes_a_pending_meta() {
 }
 
 #[test]
+fn a_worktree_whose_checkout_is_gone_gets_it_back_on_its_branch_with_a_new_setup() {
+    let setup = setup();
+    let mut options = CreateOptions::new("context-694");
+    options.branch = Some("context-694-serve-files".to_string());
+    setup.manager.create(options).expect("create");
+    let checkout = setup.wt_home.join("n8n/context-694/n8n");
+    fs::create_dir_all(&checkout).expect("the checkout");
+    let restored = setup.manager.restore_checkout("context-694").expect("a checkout that is there");
+    assert_eq!(restored.setup.expect("setup").status, SetupStatus::Pending);
+
+    fs::remove_dir_all(&checkout).expect("delete the checkout");
+    setup.system.clear_commands();
+    let restored = setup.manager.restore_checkout("context-694").expect("restore");
+
+    let source = setup.source.display();
+    assert_eq!(
+        setup.system.commands(),
+        [
+            format!("git -C {source} worktree prune"),
+            format!("git -C {source} remote get-url origin"),
+            format!(
+                "git -C {source} fetch --quiet origin +refs/heads/context-694-serve-files:refs/remotes/origin/context-694-serve-files"
+            ),
+            format!("git -C {source} show-ref --verify --quiet refs/heads/context-694-serve-files"),
+            format!(
+                "git -C {source} worktree add {} context-694-serve-files --quiet",
+                checkout.display()
+            ),
+        ]
+    );
+    assert_eq!(restored.branch, "context-694-serve-files");
+    let state = setup.manager.show("context-694").expect("show").setup.expect("setup state");
+    assert_eq!(state.status, SetupStatus::Pending);
+    assert_eq!(state.done, Vec::<Step>::new());
+}
+
+#[test]
 fn create_for_an_existing_name_returns_it_and_runs_nothing() {
     let setup = setup();
     let first = setup

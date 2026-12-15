@@ -193,22 +193,6 @@ impl Manager {
         }
         let checkout = self.checkout_dir(&name);
         let branch = options.branch.clone().unwrap_or_else(|| name.clone());
-        let git = |args: &[&str]| {
-            Command::new("git")
-                .arg("-C")
-                .arg(source_repo.to_string_lossy())
-                .args(args.iter().copied())
-        };
-
-        let origin = self.fetch_url(&source_repo)?;
-        let fetch = |branch: &str| {
-            git(&[
-                "fetch",
-                "--quiet",
-                &origin,
-                &format!("+refs/heads/{branch}:refs/remotes/origin/{branch}"),
-            ])
-        };
 
         let usable = |slot: u16| {
             Ports::for_slot(slot)
@@ -232,9 +216,44 @@ impl Manager {
             meta
         })?;
 
+        let added = self.add_checkout(&source_repo, &checkout, &branch, &options.base, options.branch.is_some());
+        if let Err(error) = added {
+            // Nothing else exists yet, so the claim goes away with the folder.
+            std::fs::remove_dir_all(self.worktree_dir(&name)).ok();
+            return Err(error);
+        }
+        Ok(meta)
+    }
+
+    /// Adds the git worktree at `checkout` on `branch`. A `named_branch`
+    /// uses the local branch, else the remote one; without it, or when
+    /// neither exists, the branch is new from `base`.
+    fn add_checkout(
+        &self,
+        source_repo: &Path,
+        checkout: &Path,
+        branch: &str,
+        base: &str,
+        named_branch: bool,
+    ) -> Result<()> {
+        let git = |args: &[&str]| {
+            Command::new("git")
+                .arg("-C")
+                .arg(source_repo.to_string_lossy())
+                .args(args.iter().copied())
+        };
+        let origin = self.fetch_url(source_repo)?;
+        let fetch = |branch: &str| {
+            git(&[
+                "fetch",
+                "--quiet",
+                &origin,
+                &format!("+refs/heads/{branch}:refs/remotes/origin/{branch}"),
+            ])
+        };
         let checkout_text = checkout.to_string_lossy().into_owned();
-        let added = (|| -> Result<()> {
-            if options.branch.is_some() {
+        {
+            if named_branch {
                 // A missing remote branch is normal for a new Linear branch.
                 self.system.run(&fetch(&branch))?;
                 let local_ref = format!("refs/heads/{branch}");
@@ -271,24 +290,46 @@ impl Manager {
                     return Ok(());
                 }
             }
-            self.run(&fetch(&options.base))?;
-            let new_from = format!("origin/{}", options.base);
+            self.run(&fetch(base))?;
+            let new_from = format!("origin/{base}");
             self.run(&git(&[
                 "worktree",
                 "add",
                 &checkout_text,
                 "-b",
-                &branch,
+                branch,
                 &new_from,
                 "--quiet",
             ]))?;
             Ok(())
-        })();
-        if let Err(error) = added {
-            // Nothing else exists yet, so the claim goes away with the folder.
-            std::fs::remove_dir_all(self.worktree_dir(&name)).ok();
-            return Err(error);
         }
+    }
+
+    /// A worktree whose checkout folder is gone, while its `meta.json`
+    /// stays: the checkout comes back on the worktree's branch, and the
+    /// setup goes back to pending, because install and build ran in the old
+    /// checkout. A worktree with its checkout is returned as it is.
+    pub fn restore_checkout(&self, name: &str) -> Result<Meta> {
+        let mut meta = self.show(name)?;
+        let checkout = self.checkout_dir(&meta.name);
+        if checkout.is_dir() {
+            return Ok(meta);
+        }
+        let source_repo = self.source_repo_of(&checkout, &meta);
+        if !is_n8n_repo(&source_repo) {
+            bail!("No n8n checkout at {} to restore {} from.", source_repo.display(), meta.name);
+        }
+        // Git still lists a checkout that was deleted by hand.
+        self.run(
+            &Command::new("git")
+                .arg("-C")
+                .arg(source_repo.to_string_lossy())
+                .args(["worktree", "prune"]),
+        )?;
+        self.add_checkout(&source_repo, &checkout, &meta.branch, &meta.base, true)?;
+        let build = meta.setup.as_ref().is_none_or(|setup| setup.build);
+        meta.setup = Some(Setup::pending(build));
+        self.store.write(&meta)?;
         Ok(meta)
     }
 
