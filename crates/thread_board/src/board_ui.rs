@@ -5,6 +5,7 @@ use crate::{
     ThreadBoard, ThreadSnapshot, ThreadState, ThreadView, format_tokens,
     review_row::{ReviewRow, ReviewStep, RunNextAction, StepState, ThreadKind, review_row},
     status_filter::{EmptyFilter, FilterCounts, StatusFilter},
+    worktree_setup::{SetupEnd, SetupHeadingStatus, SetupRow},
 };
 use agent_ui::TerminalId;
 use chrono::Utc;
@@ -313,6 +314,64 @@ fn decorate_review_row(
         .when(row.state == ThreadState::Done, |item| {
             item.title_label_color(Color::Muted)
         })
+}
+
+/// The Setup row of a worktree that Zed builds: the state line, the six
+/// steps, and the age or "Retry setup" at the right end. Every state has the
+/// same three lines, so the row keeps its height.
+pub fn decorate_setup_row(
+    item: ThreadItem,
+    row: &SetupRow,
+    on_retry: impl Fn(&mut Window, &mut App) + 'static,
+    cx: &App,
+) -> ThreadItem {
+    let metadata = v_flex()
+        .w_full()
+        .min_w_0()
+        .gap(px(1.75))
+        .child(state_line(
+            state_color(row.state, cx),
+            row.state,
+            row.line.clone(),
+            0,
+            cx,
+        ))
+        .child(steps(&row.steps, cx));
+    let item = item
+        .icon(IconName::Terminal)
+        .icon_tile()
+        .metadata_slot(metadata);
+    match &row.end {
+        SetupEnd::Nothing => item,
+        SetupEnd::Age(age) => item.end_slot(
+            Label::new(age.clone())
+                .size(LabelSize::XSmall)
+                .color(Color::Muted),
+        ),
+        SetupEnd::Retry => item.end_slot(
+            Button::new("setup-retry", "Retry setup")
+                .style(ButtonStyle::Outlined)
+                .size(ButtonSize::Compact)
+                .label_size(LabelSize::Small)
+                .start_icon(Icon::new(IconName::RotateCcw).size(IconSize::XSmall))
+                .tooltip(Tooltip::text("Run the setup again from the failed step"))
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    on_retry(window, cx);
+                }),
+        ),
+    }
+}
+
+/// The setup status next to the name in a worktree heading.
+pub fn setup_heading_label(status: SetupHeadingStatus) -> impl IntoElement {
+    let color = match status {
+        SetupHeadingStatus::CreatingCheckout | SetupHeadingStatus::Building => Color::Info,
+        SetupHeadingStatus::Failed => Color::Error,
+    };
+    Label::new(status.label())
+        .size(LabelSize::XSmall)
+        .color(color)
 }
 
 fn count_pill(count: usize, color: Hsla, label: String, cx: &App) -> impl IntoElement {
