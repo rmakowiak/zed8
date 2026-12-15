@@ -33,6 +33,10 @@ impl Manager {
             setup.status = SetupStatus::Running;
             setup.step = Some(step);
             setup.error = None;
+            let now = self.system.now();
+            setup.started_at.get_or_insert(now);
+            setup.step_started_at = Some(now);
+            setup.finished_at = None;
             self.save_setup(&mut meta, &setup)?;
             if let Err(error) = self.run_step(&meta, step) {
                 setup.status = SetupStatus::Failed;
@@ -44,6 +48,7 @@ impl Manager {
         }
         setup.status = SetupStatus::Done;
         setup.step = None;
+        setup.finished_at = Some(self.system.now());
         self.save_setup(&mut meta, &setup)?;
         Ok(meta)
     }

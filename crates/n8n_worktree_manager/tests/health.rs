@@ -178,6 +178,7 @@ fn the_setup_state_wins_over_the_containers() {
             step: Some(Step::Install),
             error: None,
             build: true,
+            ..Setup::pending(true)
         });
     });
     add_worktree(&setup, "broken", 1, |meta| {
@@ -187,6 +188,7 @@ fn the_setup_state_wins_over_the_containers() {
             step: Some(Step::Build),
             error: Some("pnpm build failed".to_string()),
             build: true,
+            ..Setup::pending(true)
         });
     });
 
