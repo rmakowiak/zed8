@@ -93,6 +93,10 @@ pub trait System: Send + Sync {
     fn sleep(&self, duration: Duration);
     /// False when another program listens on the TCP port.
     fn port_free(&self, port: u16) -> bool;
+    /// Unix seconds.
+    fn now(&self) -> i64 {
+        chrono::Utc::now().timestamp()
+    }
 }
 
 pub struct RealSystem;
@@ -153,6 +157,7 @@ pub struct FakeSystem {
     commands: Mutex<Vec<Command>>,
     rules: Mutex<Vec<(String, Output)>>,
     busy_ports: Mutex<Vec<u16>>,
+    now: Mutex<Option<i64>>,
 }
 
 impl FakeSystem {
@@ -165,6 +170,13 @@ impl FakeSystem {
     pub fn set_port_busy(&self, port: u16) {
         if let Ok(mut busy) = self.busy_ports.lock() {
             busy.push(port);
+        }
+    }
+
+    /// Fixes the clock at `seconds` (Unix seconds).
+    pub fn set_now(&self, seconds: i64) {
+        if let Ok(mut now) = self.now.lock() {
+            *now = Some(seconds);
         }
     }
 
@@ -214,6 +226,14 @@ impl System for FakeSystem {
     }
 
     fn sleep(&self, _duration: Duration) {}
+
+    fn now(&self) -> i64 {
+        self.now
+            .lock()
+            .ok()
+            .and_then(|now| *now)
+            .unwrap_or_else(|| chrono::Utc::now().timestamp())
+    }
 
     fn port_free(&self, port: u16) -> bool {
         self.busy_ports

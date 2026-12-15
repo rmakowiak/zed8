@@ -289,6 +289,61 @@ fn a_failed_install_is_recorded_and_the_next_provision_resumes_there() {
 }
 
 #[test]
+fn provision_records_when_the_setup_and_each_step_start_and_when_the_setup_ends() {
+    let setup = setup();
+    setup.system.set_now(1_000);
+    setup
+        .manager
+        .create(CreateOptions::new("feature-one"))
+        .expect("create");
+    let created = setup.manager.show("feature-one").expect("show").setup.expect("setup");
+    assert_eq!(created.started_at, Some(1_000));
+    assert_eq!(created.step_started_at, Some(1_000));
+    assert_eq!(created.finished_at, None);
+
+    setup.system.set_now(1_060);
+    setup.system.fail("pnpm install");
+    setup
+        .manager
+        .provision("feature-one")
+        .expect_err("install fails");
+    let failed = setup.manager.show("feature-one").expect("show").setup.expect("setup");
+    assert_eq!(failed.started_at, Some(1_000));
+    assert_eq!(failed.step_started_at, Some(1_060));
+    assert_eq!(failed.finished_at, None);
+
+    setup.system.clear_rules();
+    setup.system.set_now(1_402);
+    let meta = setup.manager.provision("feature-one").expect("provision");
+    let done = meta.setup.expect("setup");
+    assert_eq!(done.status, SetupStatus::Done);
+    assert_eq!(done.started_at, Some(1_000));
+    assert_eq!(done.finished_at, Some(1_402));
+}
+
+#[test]
+fn a_meta_without_setup_times_still_loads() {
+    let setup = setup();
+    setup
+        .manager
+        .create(CreateOptions::new("feature-one"))
+        .expect("create");
+    let path = setup.wt_home.join("n8n/feature-one/meta.json");
+    let mut json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).expect("read")).expect("json");
+    let setup_json = json["setup"].as_object_mut().expect("setup object");
+    for key in ["started_at", "step_started_at", "finished_at"] {
+        setup_json.remove(key);
+    }
+    fs::write(&path, json.to_string()).expect("write");
+
+    let state = setup.manager.show("feature-one").expect("show").setup.expect("setup");
+    assert_eq!(state.status, SetupStatus::Pending);
+    assert_eq!(state.started_at, None);
+    assert_eq!(state.step_started_at, None);
+}
+
+#[test]
 fn teardown_removes_containers_worktree_and_folder_and_frees_the_slot() {
     let setup = setup();
     setup

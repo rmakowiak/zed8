@@ -10,11 +10,12 @@ mod board_ui;
 mod review_row;
 mod status_filter;
 mod transcript;
+mod worktree_setup;
 
 pub use board_ui::{
-    BoardGroup, BoardThread, EmptyState, EmptyTone, RowContext, decorate_row, empty_state_primary,
-    empty_state_secondary, filter_empty_state, footer, group_tokens, heading_badges,
-    status_filter_bar, thread_state,
+    BoardGroup, BoardThread, EmptyState, EmptyTone, RowContext, decorate_row, decorate_setup_row,
+    empty_state_primary, empty_state_secondary, filter_empty_state, footer, group_tokens,
+    heading_badges, setup_heading_label, status_filter_bar, thread_state,
 };
 pub use review_row::{
     OpenReviewResult, ReviewRow, ReviewRows, ReviewStep, RunNextAction, StepState, ThreadKind,
@@ -22,6 +23,11 @@ pub use review_row::{
     set_review_rows, set_review_titles, set_worktree_pr, worktree_pr,
 };
 pub use status_filter::{EmptyFilter, FilterCounts, StatusFilter};
+pub use worktree_setup::{
+    OpenSetup, SetupEnd, SetupHeadingStatus, SetupRow, WorktreeSetup, WorktreeSetups,
+    add_pending_setup, dismiss_setups, open_setup, resolve_pending_setup, setup_duration,
+    setup_heading_status, setup_row, watch_setups, worktree_setups,
+};
 
 use agent_ui::{AgentPanel, TerminalId};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};

@@ -407,6 +407,36 @@ enum ListEntry {
     },
     Thread(Arc<ThreadEntry>),
     Terminal(TerminalEntry),
+    /// Zed8: the Setup row of an n8n worktree that Zed builds.
+    Setup(SetupEntry),
+}
+
+/// Zed8: a worktree whose setup runs, failed, or got ready since Zed started.
+#[derive(Clone)]
+struct SetupEntry {
+    setup: thread_board::WorktreeSetup,
+    worktrees: Vec<ThreadItemWorktreeInfo>,
+}
+
+impl SetupEntry {
+    fn new(setup: thread_board::WorktreeSetup) -> Self {
+        let worktrees = vec![ThreadItemWorktreeInfo {
+            worktree_name: Some(setup.name.clone()),
+            branch_name: setup.branch.clone(),
+            full_path: setup.checkout.display().to_string().into(),
+            highlight_positions: Vec::new(),
+            kind: ui::WorktreeKind::Linked,
+        }];
+        Self { setup, worktrees }
+    }
+
+    fn row(&self) -> thread_board::SetupRow {
+        thread_board::setup_row(&self.setup.setup, Utc::now().timestamp())
+    }
+
+    fn is_ready(&self) -> bool {
+        self.setup.setup.status == n8n_worktree_manager::model::SetupStatus::Done
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -426,7 +456,7 @@ impl RenameTarget {
                 Self::Terminal(terminal.metadata.terminal_id),
                 terminal.metadata.editable_title(),
             )),
-            ListEntry::ProjectHeader { .. } => None,
+            ListEntry::ProjectHeader { .. } | ListEntry::Setup(_) => None,
         }
     }
 }
@@ -452,7 +482,7 @@ impl ActivatableEntry {
                 metadata: terminal.metadata.clone(),
                 workspace: terminal.workspace.clone(),
             }),
-            ListEntry::ProjectHeader { .. } => None,
+            ListEntry::ProjectHeader { .. } | ListEntry::Setup(_) => None,
         }
     }
 }
@@ -462,7 +492,7 @@ impl ListEntry {
     fn session_id(&self) -> Option<&acp::SessionId> {
         match self {
             ListEntry::Thread(thread_entry) => thread_entry.metadata.session_id.as_ref(),
-            ListEntry::Terminal(_) | ListEntry::ProjectHeader { .. } => None,
+            ListEntry::Terminal(_) | ListEntry::ProjectHeader { .. } | ListEntry::Setup(_) => None,
         }
     }
 
@@ -484,6 +514,7 @@ impl ListEntry {
                 .workspaces_for_project_group(key, cx)
                 .cloned()
                 .collect(),
+            ListEntry::Setup(_) => Vec::new(),
         }
     }
 }
@@ -516,6 +547,8 @@ struct SidebarContents {
     has_open_projects: bool,
     /// Zed8: every row before the status filter, for the filter counts.
     filter_rows: Vec<FilterRow>,
+    /// Zed8: ready worktrees that have a thread now, so their Setup row goes.
+    setups_to_dismiss: Vec<SharedString>,
 }
 
 /// Zed8: a row as the status filters see it. A terminal row reads its state
@@ -527,6 +560,8 @@ enum FilterRow {
         notified: bool,
     },
     Thread(Option<ThreadState>),
+    /// A building setup counts as running, a failed one as stuck.
+    Setup(ThreadState),
 }
 
 impl FilterRow {
@@ -553,6 +588,7 @@ impl FilterRow {
         match entry {
             ListEntry::Terminal(terminal) => Some(Self::of_terminal(terminal)),
             ListEntry::Thread(thread) => Some(Self::of_thread(thread)),
+            ListEntry::Setup(setup) => Some(Self::Setup(setup.row().state)),
             ListEntry::ProjectHeader { .. } => None,
         }
     }
@@ -564,6 +600,7 @@ impl FilterRow {
                 notified,
             } => thread_board::thread_state(*terminal_id, *notified, cx),
             Self::Thread(state) => *state,
+            Self::Setup(state) => Some(*state),
         }
     }
 }
@@ -623,6 +660,7 @@ enum EntryShape {
     /// the heading is folded.
     Thread(ThreadId, Option<bool>),
     Terminal(TerminalId, Option<bool>),
+    Setup(SharedString, Option<bool>),
 }
 
 impl SidebarContents {
@@ -949,6 +987,8 @@ pub struct Sidebar {
     /// were last built with them.
     review_thread_titles: HashMap<TerminalId, SharedString>,
     _worktree_titles_task: Option<Task<()>>,
+    /// Zed8: the revision of the Setup rows that the rows were built with.
+    setup_revision: u64,
     /// For the thread import banners, if there is just one we show "Import
     /// Threads" but if we are showing both the external agents and other
     /// channels import banners then we change the text to disambiguate the
@@ -996,6 +1036,7 @@ impl Sidebar {
             window,
             |this, _multi_workspace, event: &MultiWorkspaceEvent, window, cx| match event {
                 MultiWorkspaceEvent::ActiveWorkspaceChanged { .. } => {
+                    this.dismiss_setup_of_active_workspace(cx);
                     this.sync_active_entry_from_active_workspace(cx);
                     this.replace_archived_panel_thread(window, cx);
                     this.schedule_update_entries(false, cx);
@@ -1073,6 +1114,17 @@ impl Sidebar {
             cx.observe(&board, |this, _, cx| this.on_thread_states_changed(cx))
                 .detach();
         }
+        let worktree_setups = thread_board::WorktreeSetups::global(cx);
+        cx.observe(&worktree_setups, |this, setups, cx| {
+            let revision = setups.read(cx).revision();
+            if revision != this.setup_revision {
+                this.setup_revision = revision;
+                this.schedule_update_entries(false, cx);
+            }
+            // The time of a building setup moves on.
+            cx.notify();
+        })
+        .detach();
         let review_rows = thread_board::ReviewRows::global(cx);
         cx.observe(&review_rows, |this, _, cx| {
             if thread_board::review_thread_titles(cx) != this.review_thread_titles {
@@ -1151,6 +1203,7 @@ impl Sidebar {
             review_thread_titles: HashMap::new(),
             collapsed_worktrees: HashSet::new(),
             _worktree_titles_task: worktree_titles_task,
+            setup_revision: 0,
             import_banners_use_verbose_labels: None,
             cross_channel_import_channels: Vec::new(),
         }
@@ -1603,6 +1656,8 @@ impl Sidebar {
         let old_statuses = &self.live_thread_statuses;
         let review_thread_titles = thread_board::review_thread_titles(cx);
         self.review_thread_titles = review_thread_titles.clone();
+        let worktree_setups = thread_board::worktree_setups(cx);
+        let mut setups_to_dismiss: Vec<SharedString> = Vec::new();
 
         let mut entries = Vec::new();
         let mut notified_threads = previous.notified_threads;
@@ -1795,6 +1850,20 @@ impl Sidebar {
             }
 
             let label = group_key.display_name(&path_detail_map);
+
+            // Zed8: the Setup rows of the n8n worktrees of this group.
+            let mut setups: Vec<SetupEntry> = worktree_setups
+                .iter()
+                .filter(|setup| {
+                    group_key
+                        .path_list()
+                        .paths()
+                        .iter()
+                        .any(|path| path.as_path() == setup.source_repo.as_path())
+                })
+                .cloned()
+                .map(SetupEntry::new)
+                .collect();
 
             let is_collapsed = self.is_group_collapsed(group_key, cx);
             // Zed8: a folded group loads its threads too, so the status
@@ -2053,7 +2122,32 @@ impl Sidebar {
                 }
             }
 
-            let has_visible_rows = !threads.is_empty() || !terminals.is_empty();
+            // Zed8: the Setup row of a ready worktree goes once a thread
+            // starts in it.
+            let worktrees_with_rows: HashSet<SharedString> = threads
+                .iter()
+                .flat_map(|thread| thread.worktrees.iter())
+                .chain(
+                    terminals
+                        .iter()
+                        .flat_map(|terminal| terminal.worktrees.iter()),
+                )
+                .map(|worktree| worktree.full_path.clone())
+                .collect();
+            setups.retain(|setup| {
+                let has_thread = setup
+                    .worktrees
+                    .iter()
+                    .any(|worktree| worktrees_with_rows.contains(&worktree.full_path));
+                if setup.is_ready() && has_thread {
+                    setups_to_dismiss.push(setup.setup.name.clone());
+                    return false;
+                }
+                true
+            });
+
+            let has_visible_rows =
+                !threads.is_empty() || !terminals.is_empty() || !setups.is_empty();
             let has_stored_thread_rows = !should_load_threads && !has_visible_rows && {
                 let store = ThreadMetadataStore::global(cx).read(cx);
                 store
@@ -2127,12 +2221,32 @@ impl Sidebar {
                     }
                 }
 
-                if matched_threads.is_empty() && matched_terminals.is_empty() && !workspace_matched
+                let matched_setups: Vec<SetupEntry> =
+                    setups
+                        .into_iter()
+                        .filter(|setup| {
+                            workspace_matched
+                                || fuzzy_match_positions(&query, &setup.setup.name).is_some()
+                                || setup.setup.title.as_ref().is_some_and(|title| {
+                                    fuzzy_match_positions(&query, title).is_some()
+                                })
+                        })
+                        .collect();
+
+                if matched_threads.is_empty()
+                    && matched_terminals.is_empty()
+                    && matched_setups.is_empty()
+                    && !workspace_matched
                 {
                     continue;
                 }
 
                 let rows_before = filter_rows.len();
+                filter_rows.extend(
+                    matched_setups
+                        .iter()
+                        .map(|setup| FilterRow::Setup(setup.row().state)),
+                );
                 filter_rows.extend(matched_terminals.iter().map(FilterRow::of_terminal));
                 filter_rows.extend(
                     matched_threads
@@ -2169,6 +2283,7 @@ impl Sidebar {
 
                 Self::push_entries_by_display_time(
                     &mut entries,
+                    matched_setups,
                     matched_terminals,
                     matched_threads,
                     &mut current_session_ids,
@@ -2182,6 +2297,11 @@ impl Sidebar {
                 );
             } else {
                 let rows_before = filter_rows.len();
+                filter_rows.extend(
+                    setups
+                        .iter()
+                        .map(|setup| FilterRow::Setup(setup.row().state)),
+                );
                 filter_rows.extend(terminals.iter().map(FilterRow::of_terminal));
                 filter_rows.extend(threads.iter().map(|thread| FilterRow::of_thread(thread)));
                 if status_filter != StatusFilter::All
@@ -2238,6 +2358,7 @@ impl Sidebar {
 
                 Self::push_entries_by_display_time(
                     &mut entries,
+                    setups,
                     terminals,
                     threads,
                     &mut current_session_ids,
@@ -2271,6 +2392,7 @@ impl Sidebar {
             grouped_rows,
             has_open_projects,
             filter_rows,
+            setups_to_dismiss,
         };
     }
 
@@ -2306,6 +2428,7 @@ impl Sidebar {
             self.entry_shapes(multi_workspace.read(cx)).collect();
 
         self.rebuild_contents(cx);
+        thread_board::dismiss_setups(&self.contents.setups_to_dismiss, cx);
         self.refresh_refilled_draft_times(cx);
         self.refresh_draft_editor_observations(cx);
 
@@ -2381,6 +2504,13 @@ impl Sidebar {
                 ),
                 ListEntry::Terminal(terminal) => EntryShape::Terminal(
                     terminal.metadata.terminal_id,
+                    self.contents
+                        .worktree_headings
+                        .get(&ix)
+                        .map(|heading| heading.collapsed),
+                ),
+                ListEntry::Setup(setup) => EntryShape::Setup(
+                    setup.setup.name.clone(),
                     self.contents
                         .worktree_headings
                         .get(&ix)
@@ -2537,6 +2667,7 @@ impl Sidebar {
             ListEntry::Terminal(terminal) => {
                 self.render_terminal(ix, terminal, is_active, is_selected, cx)
             }
+            ListEntry::Setup(setup) => self.render_setup(ix, setup, is_selected, cx),
         };
         // Rows of a worktree group hang from a guide line under the heading.
         let rendered = if self.contents.grouped_rows.contains(&ix) {
@@ -2597,7 +2728,14 @@ impl Sidebar {
         };
         let label = heading.label(cx);
         let tokens = thread_board::group_tokens(&heading.threads, cx);
-        let has_details = label.pr_number.is_some() || heading.branch.is_some() || tokens > 0;
+        let setup_status = thread_board::worktree_setups(cx)
+            .iter()
+            .find(|setup| setup.checkout.as_path() == Path::new(heading.full_path.as_ref()))
+            .and_then(|setup| thread_board::setup_heading_status(&setup.setup));
+        let has_details = label.pr_number.is_some()
+            || heading.branch.is_some()
+            || tokens > 0
+            || setup_status.is_some();
         let group_name = SharedString::from(format!("worktree-heading-{ix}"));
         v_flex()
             .id(("worktree-heading", ix))
@@ -2678,7 +2816,10 @@ impl Sidebar {
                                 )
                             },
                         ))
-                        .when(tokens > 0, |this| {
+                        .when_some(setup_status, |this, status| {
+                            this.child(thread_board::setup_heading_label(status))
+                        })
+                        .when(tokens > 0 && setup_status.is_none(), |this| {
                             this.child(
                                 Label::new(thread_board::format_tokens(tokens))
                                     .size(LabelSize::XSmall)
@@ -2709,6 +2850,25 @@ impl Sidebar {
         for entry in threads.iter().chain(&terminals) {
             self.close_entry(entry, window, cx);
         }
+    }
+
+    /// Zed8: opening a ready worktree ends its Setup row.
+    fn dismiss_setup_of_active_workspace(&mut self, cx: &mut Context<Self>) {
+        let Some(multi_workspace) = self.multi_workspace.upgrade() else {
+            return;
+        };
+        let roots = multi_workspace.read(cx).workspace().read(cx).root_paths(cx);
+        let ready: Vec<SharedString> = thread_board::worktree_setups(cx)
+            .into_iter()
+            .filter(|setup| {
+                setup.setup.status == n8n_worktree_manager::model::SetupStatus::Done
+                    && roots
+                        .iter()
+                        .any(|root| root.as_ref() == setup.checkout.as_path())
+            })
+            .map(|setup| setup.name)
+            .collect();
+        thread_board::dismiss_setups(&ready, cx);
     }
 
     fn toggle_worktree_collapse(&mut self, full_path: &SharedString, cx: &mut Context<Self>) {
@@ -4215,6 +4375,11 @@ impl Sidebar {
                 let workspace = terminal.workspace.clone();
                 self.open_terminal_row(metadata, workspace, false, window, cx);
             }
+            ListEntry::Setup(setup) => {
+                let name = setup.setup.name.clone();
+                let ready = setup.is_ready();
+                self.open_setup_row(name, false, ready, window, cx);
+            }
         }
     }
 
@@ -4896,7 +5061,7 @@ impl Sidebar {
                     self.update_entries(cx);
                 }
             }
-            Some(ListEntry::Thread(_) | ListEntry::Terminal(_)) => {
+            Some(ListEntry::Thread(_) | ListEntry::Terminal(_) | ListEntry::Setup(_)) => {
                 for i in (0..ix).rev() {
                     if let Some(ListEntry::ProjectHeader { key, .. }) = self.contents.entries.get(i)
                     {
@@ -4923,12 +5088,14 @@ impl Sidebar {
         // Find the group header for the current selection.
         let header_ix = match self.contents.entries.get(ix) {
             Some(ListEntry::ProjectHeader { .. }) => Some(ix),
-            Some(ListEntry::Thread(_) | ListEntry::Terminal(_)) => (0..ix).rev().find(|&i| {
-                matches!(
-                    self.contents.entries.get(i),
-                    Some(ListEntry::ProjectHeader { .. })
-                )
-            }),
+            Some(ListEntry::Thread(_) | ListEntry::Terminal(_) | ListEntry::Setup(_)) => {
+                (0..ix).rev().find(|&i| {
+                    matches!(
+                        self.contents.entries.get(i),
+                        Some(ListEntry::ProjectHeader { .. })
+                    )
+                })
+            }
             None => None,
         };
 
@@ -6362,7 +6529,7 @@ impl Sidebar {
                 let workspace = terminal.workspace.clone();
                 self.close_terminal(&metadata, &workspace, window, cx);
             }
-            ListEntry::ProjectHeader { .. } => {}
+            ListEntry::ProjectHeader { .. } | ListEntry::Setup(_) => {}
         }
     }
 
@@ -6410,6 +6577,7 @@ impl Sidebar {
     /// row of each worktree gets a heading.
     fn push_entries_by_display_time(
         entries: &mut Vec<ListEntry>,
+        setups: Vec<SetupEntry>,
         terminals: Vec<TerminalEntry>,
         threads: Vec<Arc<ThreadEntry>>,
         current_session_ids: &mut HashSet<acp::SessionId>,
@@ -6428,6 +6596,13 @@ impl Sidebar {
                 }
                 ListEntry::Thread(thread) => Sidebar::thread_display_time(&thread.metadata),
                 ListEntry::Terminal(terminal) => terminal.metadata.created_at,
+                // A new worktree starts its setup now, so its group comes first.
+                ListEntry::Setup(setup) => setup
+                    .setup
+                    .setup
+                    .started_at
+                    .and_then(|started| DateTime::<Utc>::from_timestamp(started, 0))
+                    .unwrap_or(DateTime::<Utc>::MAX_UTC),
                 ListEntry::ProjectHeader { .. } => unreachable!(),
             }
         }
@@ -6436,19 +6611,26 @@ impl Sidebar {
             let worktrees = match entry {
                 ListEntry::Thread(thread) => thread.worktrees.as_slice(),
                 ListEntry::Terminal(terminal) => terminal.worktrees.as_slice(),
+                ListEntry::Setup(setup) => setup.worktrees.as_slice(),
                 ListEntry::ProjectHeader { .. } => unreachable!(),
             };
             let join = |part: &dyn Fn(&ThreadItemWorktreeInfo) -> Option<SharedString>| {
                 let parts: Vec<SharedString> = worktrees.iter().filter_map(part).collect();
                 (!parts.is_empty()).then(|| SharedString::from(parts.join(", ")))
             };
-            let title = worktrees.first().and_then(|worktree| {
-                let path = Path::new(worktree.full_path.as_ref());
-                worktree_titles
-                    .iter()
-                    .find(|(folder, _)| path.starts_with(folder))
-                    .map(|(_, title)| title.clone())
-            });
+            let title = worktrees
+                .first()
+                .and_then(|worktree| {
+                    let path = Path::new(worktree.full_path.as_ref());
+                    worktree_titles
+                        .iter()
+                        .find(|(folder, _)| path.starts_with(folder))
+                        .map(|(_, title)| title.clone())
+                })
+                .or_else(|| match entry {
+                    ListEntry::Setup(setup) => setup.setup.title.clone(),
+                    _ => None,
+                });
             WorktreeHeading {
                 name: join(&|worktree| worktree.worktree_name.clone())
                     .unwrap_or_else(|| "No worktree".into()),
@@ -6460,9 +6642,10 @@ impl Sidebar {
             }
         };
 
-        let row_entries: Vec<ListEntry> = terminals
+        let row_entries: Vec<ListEntry> = setups
             .into_iter()
-            .map(ListEntry::Terminal)
+            .map(ListEntry::Setup)
+            .chain(terminals.into_iter().map(ListEntry::Terminal))
             .chain(threads.into_iter().map(ListEntry::Thread))
             .sorted_by_key(|right| std::cmp::Reverse(display_time(right)))
             .collect();
@@ -6476,9 +6659,18 @@ impl Sidebar {
                 .iter_mut()
                 .find(|(heading, _)| heading.full_path == key.full_path)
             {
-                Some((_, rows)) => rows.push(entry),
+                Some((heading, rows)) => {
+                    if heading.title.is_none() {
+                        heading.title = key.title;
+                    }
+                    rows.push(entry)
+                }
                 None => groups.push((key, vec![entry])),
             }
+        }
+        // Zed8: the Setup row stays first in its worktree, under the heading.
+        for (_, rows) in &mut groups {
+            rows.sort_by_key(|entry| !matches!(entry, ListEntry::Setup(_)));
         }
         // The status filter hides rows after the worktrees are in order, so
         // a worktree keeps its place when its newest row is hidden.
@@ -6557,6 +6749,7 @@ impl Sidebar {
                     current_header_key = Some(key.clone());
                     None
                 }
+                ListEntry::Setup(_) => None,
                 ListEntry::Thread(thread) => {
                     if thread.draft == Some(DraftKind::Empty) {
                         return None;
@@ -7263,6 +7456,80 @@ impl Sidebar {
             .into_any_element()
     }
 
+    /// Zed8: the Setup row of a worktree that Zed builds. A click opens its
+    /// setup terminal, and "Retry setup" runs the setup again.
+    fn render_setup(
+        &self,
+        ix: usize,
+        setup: &SetupEntry,
+        is_focused: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let name = setup.setup.name.clone();
+        let ready = setup.is_ready();
+        let row = setup.row();
+        let is_hovered = self.hovered_thread_index == Some(ix);
+        let item = ThreadItem::new(SharedString::from(format!("setup-{name}")), "Setup")
+            .base_bg(cx.theme().colors().panel_background)
+            .focused(is_focused)
+            .hovered(is_hovered)
+            .on_hover(cx.listener(move |this, is_hovered: &bool, _window, cx| {
+                if *is_hovered {
+                    this.hovered_thread_index = Some(ix);
+                } else if this.hovered_thread_index == Some(ix) {
+                    this.hovered_thread_index = None;
+                }
+                cx.notify();
+            }))
+            .on_click(cx.listener({
+                let name = name.clone();
+                move |this, _, window, cx| {
+                    this.selection = None;
+                    this.open_setup_row(name.clone(), false, ready, window, cx);
+                }
+            }));
+        let sidebar = cx.weak_entity();
+        let item = thread_board::decorate_setup_row(
+            item,
+            &row,
+            move |window, cx| {
+                sidebar
+                    .update(cx, |sidebar, cx| {
+                        sidebar.open_setup_row(name.clone(), true, false, window, cx)
+                    })
+                    .log_err();
+            },
+            cx,
+        );
+        div()
+            .id(("setup-row", ix))
+            .w_full()
+            .child(item)
+            .tooltip(Tooltip::text("Open the setup terminal"))
+            .into_any_element()
+    }
+
+    /// Zed8: asks the Work panel to open the setup terminal of `name`, or
+    /// with `retry` to run the setup again. Opening a ready worktree ends
+    /// its Setup row.
+    fn open_setup_row(
+        &mut self,
+        name: SharedString,
+        retry: bool,
+        ready: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(multi_workspace) = self.multi_workspace.upgrade() else {
+            return;
+        };
+        let workspace = multi_workspace.read(cx).workspace().downgrade();
+        if ready {
+            thread_board::dismiss_setups(std::slice::from_ref(&name), cx);
+        }
+        thread_board::open_setup(name, retry, workspace, window, cx);
+    }
+
     fn render_terminal(
         &self,
         ix: usize,
@@ -7812,14 +8079,12 @@ impl Sidebar {
         let ix = self.selection?;
         match self.contents.entries.get(ix) {
             Some(ListEntry::ProjectHeader { key, .. }) => Some(key.clone()),
-            Some(ListEntry::Thread(_) | ListEntry::Terminal(_)) => {
-                (0..ix)
-                    .rev()
-                    .find_map(|i| match self.contents.entries.get(i) {
-                        Some(ListEntry::ProjectHeader { key, .. }) => Some(key.clone()),
-                        _ => None,
-                    })
-            }
+            Some(ListEntry::Thread(_) | ListEntry::Terminal(_) | ListEntry::Setup(_)) => (0..ix)
+                .rev()
+                .find_map(|i| match self.contents.entries.get(i) {
+                    Some(ListEntry::ProjectHeader { key, .. }) => Some(key.clone()),
+                    _ => None,
+                }),
             _ => None,
         }
     }
@@ -8004,7 +8269,7 @@ impl Sidebar {
                 let workspace = terminal.workspace.clone();
                 self.activate_terminal_entry(metadata, workspace, true, window, cx);
             }
-            ListEntry::ProjectHeader { .. } => {}
+            ListEntry::ProjectHeader { .. } | ListEntry::Setup(_) => {}
         }
     }
 

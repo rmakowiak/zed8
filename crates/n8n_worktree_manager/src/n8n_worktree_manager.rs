@@ -212,7 +212,7 @@ impl Manager {
             meta.sandbox = options.sandbox;
             meta.telemetry = options.telemetry;
             meta.issue = options.issue.clone();
-            meta.setup = Some(Setup::pending(options.build));
+            meta.setup = Some(Setup::pending_since(options.build, self.system.now()));
             meta
         })?;
 
@@ -328,7 +328,7 @@ impl Manager {
         )?;
         self.add_checkout(&source_repo, &checkout, &meta.branch, &meta.base, true)?;
         let build = meta.setup.as_ref().is_none_or(|setup| setup.build);
-        meta.setup = Some(Setup::pending(build));
+        meta.setup = Some(Setup::pending_since(build, self.system.now()));
         self.store.write(&meta)?;
         Ok(meta)
     }

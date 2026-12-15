@@ -163,6 +163,15 @@ pub struct Setup {
     pub error: Option<String>,
     #[serde(default = "default_true")]
     pub build: bool,
+    /// Unix seconds. When `create` claimed the worktree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<i64>,
+    /// Unix seconds. When the current step, or the failed one, started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_started_at: Option<i64>,
+    /// Unix seconds. When the last step ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<i64>,
 }
 
 fn default_true() -> bool {
@@ -177,6 +186,18 @@ impl Setup {
             step: None,
             error: None,
             build,
+            started_at: None,
+            step_started_at: None,
+            finished_at: None,
+        }
+    }
+
+    /// A pending setup whose checkout starts at `now` (Unix seconds).
+    pub fn pending_since(build: bool, now: i64) -> Self {
+        Self {
+            started_at: Some(now),
+            step_started_at: Some(now),
+            ..Self::pending(build)
         }
     }
 

@@ -215,6 +215,7 @@ fn assert_remote_project_integration_sidebar_state(
                     terminal.metadata.title
                 );
             }
+            ListEntry::Setup(setup) => panic!("unexpected setup row {}", setup.setup.name),
         }
     }
 
@@ -700,6 +701,9 @@ fn visible_entries_as_strings(
                         let title = terminal.metadata.display_title();
                         let worktree = format_linked_worktree_chips(&terminal.worktrees);
                         format!("  {title}{worktree}{selected}")
+                    }
+                    ListEntry::Setup(setup) => {
+                        format!("  Setup {}{selected}", setup.setup.name)
                     }
                 }
             })
@@ -6091,7 +6095,9 @@ async fn test_rename_thread_from_sidebar_updates_title_override(cx: &mut TestApp
                     thread.metadata.thread_id,
                     thread.metadata.display_title(),
                 )),
-                ListEntry::ProjectHeader { .. } | ListEntry::Terminal(_) => None,
+                ListEntry::ProjectHeader { .. } | ListEntry::Terminal(_) | ListEntry::Setup(_) => {
+                    None
+                }
             })
             .expect("sidebar should have a thread entry")
     });
@@ -6177,7 +6183,9 @@ async fn test_rename_thread_from_sidebar_updates_title_override(cx: &mut TestApp
             .iter()
             .find_map(|entry| match entry {
                 ListEntry::Thread(thread) => Some(thread),
-                ListEntry::ProjectHeader { .. } | ListEntry::Terminal(_) => None,
+                ListEntry::ProjectHeader { .. } | ListEntry::Terminal(_) | ListEntry::Setup(_) => {
+                    None
+                }
             })
             .expect("renamed thread should match the search");
         let title = thread.metadata.display_title();
@@ -6216,7 +6224,9 @@ async fn test_rename_selected_thread_action_renames_selected_thread(cx: &mut Tes
             .enumerate()
             .find_map(|(ix, entry)| match entry {
                 ListEntry::Thread(thread) => Some((ix, thread.metadata.thread_id)),
-                ListEntry::ProjectHeader { .. } | ListEntry::Terminal(_) => None,
+                ListEntry::ProjectHeader { .. } | ListEntry::Terminal(_) | ListEntry::Setup(_) => {
+                    None
+                }
             })
             .expect("sidebar should have a thread entry")
     });
@@ -7863,6 +7873,7 @@ fn worktree_outline(sidebar: &Entity<Sidebar>, cx: &mut VisualTestContext) -> Ve
                     (None, ListEntry::Terminal(terminal)) => {
                         format!("  {}", terminal.metadata.display_title())
                     }
+                    (None, ListEntry::Setup(setup)) => format!("  Setup {}", setup.setup.name),
                 },
             )
             .collect()
@@ -8634,6 +8645,7 @@ async fn test_clicking_worktree_thread_does_not_briefly_render_as_separate_proje
                         terminal.metadata.title
                     );
                 }
+                ListEntry::Setup(setup) => panic!("unexpected setup row {}", setup.setup.name),
             }
         }
 
@@ -16741,6 +16753,144 @@ mod status_filters {
             ["✳ Agent review", "✳ Claude Code"],
             "the review thread takes its action's name, the plain terminal keeps its title"
         );
+    }
+
+    fn worktree_setup(
+        name: &str,
+        status: n8n_worktree_manager::model::SetupStatus,
+    ) -> thread_board::WorktreeSetup {
+        let started = Utc::now().timestamp();
+        thread_board::WorktreeSetup {
+            name: name.to_string().into(),
+            title: Some(format!("{} Upload in Create skills menu", name.to_uppercase()).into()),
+            checkout: PathBuf::from(format!("/worktrees/{name}")),
+            source_repo: PathBuf::from("/project"),
+            branch: None,
+            setup: n8n_worktree_manager::model::Setup {
+                status,
+                finished_at: Some(started),
+                ..n8n_worktree_manager::model::Setup::pending_since(true, started)
+            },
+        }
+    }
+
+    fn add_setup(setup: thread_board::WorktreeSetup, cx: &mut VisualTestContext) {
+        cx.update(|_, cx| {
+            let name = setup.name.to_string();
+            thread_board::add_pending_setup(setup.clone(), cx);
+            if setup.setup.status != n8n_worktree_manager::model::SetupStatus::Pending {
+                thread_board::resolve_pending_setup(&name, Some(setup), cx);
+            }
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn a_new_worktree_shows_at_once_as_its_group_with_a_setup_row(cx: &mut TestAppContext) {
+        use n8n_worktree_manager::model::SetupStatus;
+        let (sidebar, _source, cx) = sidebar_with_rows(&review_rows(), cx).await;
+        add_setup(worktree_setup("context-812", SetupStatus::Pending), cx);
+
+        assert_eq!(
+            rows_in_order(&sidebar, cx),
+            [
+                "Setup context-812",
+                "Agent review",
+                "Guided review",
+                "Acceptance test",
+                "Plain terminal"
+            ],
+            "the new worktree is the newest group"
+        );
+        let title = sidebar.read_with(cx, |sidebar, _| {
+            let ix = sidebar
+                .contents
+                .entries
+                .iter()
+                .position(|entry| matches!(entry, ListEntry::Setup(_)))
+                .expect("a setup row");
+            sidebar
+                .contents
+                .worktree_headings
+                .get(&ix)
+                .and_then(|heading| heading.title.clone())
+        });
+        assert_eq!(
+            title.as_ref().map(|title| title.as_ref()),
+            Some("CONTEXT-812 Upload in Create skills menu")
+        );
+
+        cx.update(|_, cx| thread_board::resolve_pending_setup("context-812", None, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            rows_in_order(&sidebar, cx).len(),
+            4,
+            "an error removes the pending group"
+        );
+    }
+
+    #[gpui::test]
+    async fn every_building_worktree_has_its_own_setup_row_and_filters_count_them(
+        cx: &mut TestAppContext,
+    ) {
+        use n8n_worktree_manager::model::SetupStatus;
+        let (sidebar, _source, cx) = sidebar_with_rows(&review_rows(), cx).await;
+        add_setup(worktree_setup("context-812", SetupStatus::Running), cx);
+        add_setup(worktree_setup("context-790", SetupStatus::Failed), cx);
+
+        let mut setups: Vec<String> = rows_in_order(&sidebar, cx)
+            .into_iter()
+            .filter(|row| row.starts_with("Setup"))
+            .collect();
+        setups.sort();
+        assert_eq!(setups, ["Setup context-790", "Setup context-812"]);
+
+        let counts = sidebar.read_with(cx, |sidebar, cx| sidebar.status_filter_counts(cx));
+        assert_eq!(
+            (
+                counts.get(StatusFilter::All),
+                counts.get(StatusFilter::Running),
+                counts.get(StatusFilter::Stuck)
+            ),
+            (6, 1, 1),
+            "a building setup runs, a failed one is stuck"
+        );
+
+        select(&sidebar, StatusFilter::Stuck, cx);
+        assert_eq!(rows_in_order(&sidebar, cx), ["Setup context-790"]);
+    }
+
+    #[gpui::test]
+    async fn a_ready_setup_row_goes_once_a_thread_starts_in_its_worktree(cx: &mut TestAppContext) {
+        use n8n_worktree_manager::model::SetupStatus;
+        let (sidebar, _source, cx) = sidebar_with_rows(&review_rows(), cx).await;
+        add_setup(worktree_setup("context-812", SetupStatus::Running), cx);
+        cx.update(|_, cx| {
+            thread_board::WorktreeSetups::global(cx).update(cx, |setups, cx| {
+                setups.apply(vec![worktree_setup("context-812", SetupStatus::Done)]);
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(rows_in_order(&sidebar, cx)[0], "Setup context-812");
+
+        save_rows(
+            &[Row {
+                title: "Claude Code",
+                worktree: "/worktrees/context-812",
+                hour: 11,
+                state: None,
+            }],
+            cx,
+        );
+        sidebar.update(cx, |sidebar, cx| sidebar.update_entries(cx));
+        cx.run_until_parked();
+        assert!(
+            !rows_in_order(&sidebar, cx).contains(&"Setup context-812".to_string()),
+            "{:?}",
+            rows_in_order(&sidebar, cx)
+        );
+        assert!(cx.update(|_, cx| thread_board::worktree_setups(cx).is_empty()));
     }
 
     #[gpui::test]

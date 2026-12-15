@@ -29,6 +29,7 @@ const LIST_CONTEXT: &str = "WorkPanelList";
 
 pub fn init(cx: &mut App) {
     auto_stop::init(cx);
+    start::init_setup_rows(cx);
     cx.bind_keys([
         KeyBinding::new("up", menu::SelectPrevious, Some(LIST_CONTEXT)),
         KeyBinding::new("down", menu::SelectNext, Some(LIST_CONTEXT)),
