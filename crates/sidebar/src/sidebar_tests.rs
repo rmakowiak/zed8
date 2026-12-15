@@ -16786,6 +16786,34 @@ mod status_filters {
     }
 
     #[gpui::test]
+    async fn a_folded_group_counts_its_agent_threads(cx: &mut TestAppContext) {
+        let project = init_test_project("/project", cx).await;
+        let (multi_workspace, cx) = cx
+            .add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let sidebar = setup_sidebar(&multi_workspace, cx);
+        save_n_test_threads(2, &project, cx).await;
+        let project_group_key = project.read_with(cx, |project, cx| project.project_group_key(cx));
+        sidebar.update_in(cx, |sidebar, window, cx| {
+            sidebar.toggle_collapse(&project_group_key, window, cx);
+        });
+        cx.run_until_parked();
+
+        let counts = sidebar.read_with(cx, |sidebar, cx| sidebar.status_filter_counts(cx));
+        assert_eq!(
+            (counts.get(StatusFilter::All), counts.get(StatusFilter::Done)),
+            (2, 2)
+        );
+        assert_eq!(
+            sidebar.read_with(cx, |sidebar, cx| sidebar.no_threads_at_all(cx)),
+            None
+        );
+        select(&sidebar, StatusFilter::Done, cx);
+        sidebar.read_with(cx, |sidebar, _| {
+            assert_eq!(sidebar.status_filter, StatusFilter::Done);
+        });
+    }
+
+    #[gpui::test]
     async fn a_filter_whose_rows_leave_says_so_and_show_all_brings_them_back(
         cx: &mut TestAppContext,
     ) {

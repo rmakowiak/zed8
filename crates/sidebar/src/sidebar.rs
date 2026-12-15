@@ -1783,7 +1783,10 @@ impl Sidebar {
             let label = group_key.display_name(&path_detail_map);
 
             let is_collapsed = self.is_group_collapsed(group_key, cx);
-            let should_load_threads = !is_collapsed || filtering;
+            // Zed8: a folded group loads its threads too, so the status
+            // filters count them and "No threads yet" does not show. It
+            // still shows no rows.
+            let should_load_threads = true;
 
             let is_active = active_workspace
                 .as_ref()
@@ -2214,6 +2217,8 @@ impl Sidebar {
                 });
 
                 if is_collapsed && !filtering {
+                    // Zed8: keeps the notifications of the hidden threads.
+                    current_thread_ids.extend(threads.iter().map(|thread| thread.metadata.thread_id));
                     continue;
                 }
 
