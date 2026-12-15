@@ -237,6 +237,18 @@ impl ReviewPanel {
         self.edit_draft(cx, |round| round.decision = decision);
     }
 
+    /// The reviews found nothing to post: approves the PR on GitHub with an
+    /// empty review.
+    fn approve_on_github(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ready = self.edit_draft(cx, |round| {
+            round.destination = Some(Destination::GitHub);
+            round.decision = Decision::Approve;
+        });
+        if ready {
+            self.send_draft(false, window, cx);
+        }
+    }
+
     fn set_destination(&mut self, destination: Destination, cx: &mut Context<Self>) {
         self.edit_draft(cx, |round| {
             round.destination = Some(destination);
@@ -393,7 +405,7 @@ impl ReviewPanel {
     }
 
     /// Opens the fix thread of a round sent to the coding agent.
-    fn open_agent_thread(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_agent_thread(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let terminal_id = match agent_ui::TerminalId::from_key_string(key) {
             Ok(terminal_id) => terminal_id,
             Err(error) => {
@@ -420,6 +432,7 @@ impl ReviewPanel {
     /// after, with a link to the review or the agent thread.
     fn render_band(&self, band: crate::review_state::DockBand, cx: &mut Context<Self>) -> AnyElement {
         let color = match band.tone {
+            crate::review_state::BandTone::Idle => Color::Placeholder,
             crate::review_state::BandTone::Attention => Color::Warning,
             crate::review_state::BandTone::Done => Color::Success,
         };
@@ -632,9 +645,28 @@ impl ReviewPanel {
             .bg(colors.title_bar_background)
             .children(band);
         let Some(footer) = crate::review_state::draft_footer(&self.state, self.draft.sending.is_some()) else {
-            // The round went out: only the band shows.
+            // The round went out, or the reviews run with nothing in the
+            // draft: only the band shows.
             return Some(footer_frame.into_any_element());
         };
+        if footer.approve_only {
+            let sending = self.draft.sending.is_some();
+            return Some(
+                footer_frame
+                    .child(
+                        h_flex().w_full().child(div().flex_1()).child(
+                            div().debug_selector(|| "draft-approve".into()).child(
+                                Button::new("draft-approve", footer.primary)
+                                    .style(ButtonStyle::Tinted(TintColor::Accent))
+                                    .size(ButtonSize::Medium)
+                                    .disabled(sending)
+                                    .on_click(cx.listener(|this, _, window, cx| this.approve_on_github(window, cx))),
+                            ),
+                        ),
+                    )
+                    .into_any_element(),
+            );
+        }
         let round = self.open_round().cloned();
         let state = round.as_ref().map_or(RoundState::Draft, |round| round.state);
         let sending = footer.primary == "Sending…";

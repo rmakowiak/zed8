@@ -23,7 +23,7 @@ fn tag_chip(text: String, color: Color, cx: &App) -> impl IntoElement {
 }
 
 impl ReviewPanel {
-    fn section_open(&self, kind: DraftSectionKind) -> bool {
+    pub(crate) fn section_open(&self, kind: DraftSectionKind) -> bool {
         self.draft
             .section_open
             .get(&kind)
@@ -384,6 +384,31 @@ impl ReviewPanel {
         cx.notify();
     }
 
+    /// "Your review · round 1", the count of the draft and "+ Add".
+    pub(crate) fn render_draft_line(&self, cx: &mut Context<Self>) -> AnyElement {
+        let draft = review_state::draft_sections(&self.state);
+        let takes_ticks = self.draft_takes_ticks();
+        h_flex()
+            .h(rems(2.))
+            .px_2()
+            .gap_1p5()
+            .child(
+                div().flex_1().min_w_0().child(
+                    Label::new(draft.line)
+                        .size(LabelSize::Small)
+                        .color(Color::Muted)
+                        .truncate(),
+                ),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "draft-count".into())
+                    .child(Label::new(draft.count).size(LabelSize::Small).color(Color::Muted)),
+            )
+            .when(takes_ticks, |line| line.child(self.render_add_menu(cx)))
+            .into_any_element()
+    }
+
     pub(crate) fn render_draft_sections(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.state.pr.as_ref()?;
         let draft = review_state::draft_sections(&self.state);
@@ -391,26 +416,7 @@ impl ReviewPanel {
         Some(
             v_flex()
                 .w_full()
-                .child(
-                    h_flex()
-                        .h(rems(2.))
-                        .px_2()
-                        .gap_1p5()
-                        .child(
-                            div().flex_1().min_w_0().child(
-                                Label::new(draft.line)
-                                    .size(LabelSize::Small)
-                                    .color(Color::Muted)
-                                    .truncate(),
-                            ),
-                        )
-                        .child(
-                            div()
-                                .debug_selector(|| "draft-count".into())
-                                .child(Label::new(draft.count).size(LabelSize::Small).color(Color::Muted)),
-                        )
-                        .when(takes_ticks, |line| line.child(self.render_add_menu(cx))),
-                )
+                .child(self.render_draft_line(cx))
                 .child(
                     v_flex().px_1().children(
                         draft
@@ -419,6 +425,24 @@ impl ReviewPanel {
                             .map(|section| self.render_draft_section(section, takes_ticks, cx)),
                     ),
                 )
+                .into_any_element(),
+        )
+    }
+
+    /// The Below the floor section alone, when you opened it from a Findings
+    /// tab that has nothing above the floor.
+    pub(crate) fn render_below_the_floor(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.section_open(DraftSectionKind::BelowTheFloor) {
+            return None;
+        }
+        let section = review_state::draft_sections(&self.state)
+            .sections
+            .into_iter()
+            .find(|section| section.kind == DraftSectionKind::BelowTheFloor && !section.rows.is_empty())?;
+        Some(
+            v_flex()
+                .px_1()
+                .child(self.render_draft_section(section, self.draft_takes_ticks(), cx))
                 .into_any_element(),
         )
     }

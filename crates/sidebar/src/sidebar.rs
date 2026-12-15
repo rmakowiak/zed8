@@ -3870,6 +3870,47 @@ impl Sidebar {
         Some(self.status_filter.no_match(&self.status_filter_counts(cx)))
     }
 
+    /// Zed8: what the sidebar says when it has no thread at all, with New
+    /// thread and Open Work tab, in place of the project headings.
+    fn no_threads_at_all(&self, cx: &App) -> Option<EmptyFilter> {
+        if self.status_filter != StatusFilter::All
+            || self.has_filter_query(cx)
+            || !self.contents.filter_rows.is_empty()
+        {
+            return None;
+        }
+        Some(StatusFilter::All.no_match(&FilterCounts::default()))
+    }
+
+    fn render_no_threads(&self, empty: EmptyFilter) -> impl IntoElement {
+        let focus_handle = self.focus_handle.clone();
+        thread_board::EmptyState::new(
+            "sidebar-no-threads",
+            thread_board::EmptyTone::NotStarted,
+            empty.title,
+            empty.text,
+        )
+        .button(
+            thread_board::empty_state_primary("sidebar-no-threads-new-thread", "New thread")
+                .tooltip(move |_, cx| {
+                    Tooltip::for_action_in("Start New Agent Thread", &NewThread, &focus_handle, cx)
+                })
+                .on_click(|_, window, cx| window.dispatch_action(NewThread.boxed_clone(), cx)),
+        )
+        .button(
+            Button::new("sidebar-no-threads-work-tab", "Open Work tab")
+                .style(ButtonStyle::Subtle)
+                .size(ButtonSize::Medium)
+                .on_click(|_, window, cx| {
+                    // The sidebar does not build the Work panel crate, so its action is built by name.
+                    match cx.build_action("work_panel::ToggleFocus", None) {
+                        Ok(action) => window.dispatch_action(action, cx),
+                        Err(error) => log::error!("cannot open the Work tab: {error:#}"),
+                    }
+                }),
+        )
+    }
+
     fn on_thread_states_changed(&mut self, cx: &mut Context<Self>) {
         if self.status_filter != StatusFilter::All {
             self.schedule_update_entries(false, cx);
@@ -8620,6 +8661,7 @@ impl Render for Sidebar {
         let no_open_projects = !self.contents.has_open_projects;
         let no_search_results = self.contents.entries.is_empty();
         let filter_no_match = self.status_filter_no_match(cx);
+        let no_threads = self.no_threads_at_all(cx);
 
         v_flex()
             .id("workspace-sidebar")
@@ -8705,6 +8747,13 @@ impl Render for Sidebar {
                     .map(|this| {
                         if no_open_projects {
                             this.child(self.render_empty_state(cx))
+                        } else if let Some(empty) = no_threads {
+                            this.child(self.render_status_filters(cx)).child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .child(self.render_no_threads(empty)),
+                            )
                         } else {
                             this.child(self.render_status_filters(cx)).child(
                                 v_flex()
@@ -8731,7 +8780,6 @@ impl Render for Sidebar {
                                                         })
                                                         .log_err();
                                                 },
-                                                cx,
                                             ))
                                         }
                                         None => this.when(no_search_results, |this| {

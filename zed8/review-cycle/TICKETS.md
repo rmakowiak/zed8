@@ -528,14 +528,27 @@ Notes (rc/t21):
 
 **Blocked by:** 06, 11, 13, 18, 20
 
-**Status:** ready-for-agent
+**Status:** in progress
 
-- [ ] Sidebar: no threads at all, and a filter with no match.
-- [ ] Dock: no PR, no review yet, reviews running with an empty draft, and nothing to post with Approve on GitHub.
-- [ ] Tabs: Findings running and none found, acceptance test writing its charter and all passed, guide being written, and a new item from "+ Add".
-- [ ] A running empty state names the same step as the sidebar row.
-- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [x] Sidebar: no threads at all, and a filter with no match.
+- [x] Dock: no PR, no review yet, reviews running with an empty draft, and nothing to post with Approve on GitHub.
+- [x] Tabs: Findings running and none found, acceptance test writing its charter and all passed, guide being written, and a new item from "+ Add".
+- [x] A running empty state names the same step as the sidebar row.
+- [x] The visual baselines changed only for the views this ticket changes, on purpose.
 - [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+Notes (rc/t22):
+
+- Only the canvas criterion is open: this run has no write access to the claude.ai canvas.
+- One shared component: `thread_board::EmptyState` (dot in the `EmptyTone` color: gray `NotStarted` = placeholder, blue `Running` = info, green `Done` = success; title; 10.5 px text up to 320 px wide; at most two buttons) with `empty_state_primary` (Tinted Accent, 24.5 px) and `empty_state_secondary` (Outlined). The sidebar filter state, the sidebar with no threads, the dock and the empty review tabs all use it. The dock's old Start review view (magnifier icon) and the dashed "No pull request for this branch" card are gone.
+- Seam 1 (`review_state`): `dock_empty(state)` gives the dock body: "No PR to review", "No review of this PR yet" (Start review), "The reviews are running" (the agent review or the acceptance test row is not done and the draft has no item, also no untitled comment), "Nothing to post" (they are done and the draft is empty; the text counts the cases: "No High or Critical finding, and all 12 acceptance cases passed. Approve the PR, or add a comment of your own."). `dock_band` gives a gray band "Not started" / "No review of this PR yet" and "Not posted" / "Round 1 · nothing in the draft yet" (`BandTone::Idle`). `draft_footer` is None while the reviews run and before a review, and `approve_only` ("Approve on GitHub") after reviews that found nothing (none on your own PR). `empty_tab(state, ReviewTab)` gives the Findings, Acceptance test and Guide tabs: title, the 32 px status line and the empty state. A running status names the running (or waiting) step of the tab's sidebar row: "Agent review is running: Plan". Tests with `FixtureReview::with_reviews_running()`, `with_nothing_found()` (High findings removed, every case passed, no rounds; the fixture has 5 Medium and Low findings, not the board's 4) and a PanelState on master. `thread_board::status_filter`: the All text is the board's "Threads show here, grouped by worktree. …".
+- Seam 2: `panel::empty_state_tests`: after Start review the dock shows the running state with "+ Add" and no send controls, and a click on each review row opens its empty tab whose status names the step of the row; the empty Acceptance test tab turns into the cases tab when `results.json` comes (the panel swaps it on its poll, in place when it was the active tab); Approve on GitHub posts one review with event APPROVE; Show below the floor in the empty Findings tab opens the Below the floor section in the dock. `sidebar_tests::status_filters`: a sidebar with no threads gives the "No threads yet" state, a sidebar with threads none.
+- Each review tab now opens at once from its row, also while its review runs (`review_tab_empty::ReviewTabEmpty`, one per tab kind). Open thread opens the review's terminal; Open the diff runs `git::Diff`; Show the cases opens the Acceptance test tab.
+- The sidebar with no thread at all (filter All, no search) shows the empty state in place of the project headings, with New thread (dispatches `agent::NewThread`) and Open Work tab (`work_panel::ToggleFocus`, built by name: the sidebar does not depend on the Work panel). The dock with no PR has the header "n8n · master" / "No PR for this branch"; on a feature branch with no PR, Create PR (or its running thread) is the empty state's one action.
+- The new item tab from "+ Add" already matched `EmptyTabs` (ticket 16); its case `review_cycle_new_comment` is unchanged.
+- Visual: `review_cycle_dock_start` changed on purpose (dot, shorter text, gray "Not started" band). New cases with first baselines: `review_cycle_sidebar_no_threads`, `review_cycle_dock_no_pr`, `review_cycle_dock_running`, `review_cycle_dock_nothing_found`, `review_cycle_tab_findings_running`, `review_cycle_tab_acceptance_running`, `review_cycle_tab_guide_running`, `review_cycle_tab_findings_none`, `review_cycle_tab_acceptance_passed`. All 29 `review_cycle_*` cases pass. Screenshots: `fixtures/built/t22-*.png`.
+- Differences from EmptySidebar, EmptyDock and EmptyTabs left: the main buttons use `Tinted(Accent)`, as the other main buttons of the review views, not the solid accent fill; the gray bands are fainter than the board's; the draft line says "0 of 0 in draft", not "0 in draft"; the running Findings text has no "in about 10 minutes" (the skill writes no time estimate); the Guide status names the row's step ("Guided review is running: Guide"), not the board's "writing the guide", because the criterion asks for the sidebar row's step; the sidebar still shows Zed's "Threads found from other channels" import callout under the empty state when it applies; the fixture worktree HEAD is not the PR head, so the dock header shows the existing warning.
+
 
 ### 23: Spec review restyle
 

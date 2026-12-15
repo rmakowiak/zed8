@@ -16759,6 +16759,33 @@ mod status_filters {
     }
 
     #[gpui::test]
+    async fn a_sidebar_with_no_threads_says_so_with_new_thread_and_the_work_tab(
+        cx: &mut TestAppContext,
+    ) {
+        let (sidebar, _source, cx) = sidebar_with_rows(&[], cx).await;
+        let empty = sidebar.read_with(cx, |sidebar, cx| sidebar.no_threads_at_all(cx));
+        let empty = empty.expect("the empty state of a sidebar with no threads");
+        assert_eq!(empty.title, "No threads yet");
+        assert_eq!(
+            empty.text,
+            "Threads show here, grouped by worktree. Start work on an issue in the Work tab, or start a thread here."
+        );
+        assert_eq!(
+            sidebar.read_with(cx, |sidebar, cx| sidebar.status_filter_no_match(cx)),
+            None
+        );
+    }
+
+    #[gpui::test]
+    async fn a_sidebar_with_threads_has_no_empty_state(cx: &mut TestAppContext) {
+        let (sidebar, _source, cx) = sidebar_with_rows(&review_rows(), cx).await;
+        assert_eq!(
+            sidebar.read_with(cx, |sidebar, cx| sidebar.no_threads_at_all(cx)),
+            None
+        );
+    }
+
+    #[gpui::test]
     async fn a_filter_whose_rows_leave_says_so_and_show_all_brings_them_back(
         cx: &mut TestAppContext,
     ) {

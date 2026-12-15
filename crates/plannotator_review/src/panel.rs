@@ -6,6 +6,7 @@ use crate::{
     chapter_view::{ChapterDiffView, ChapterIntro, ChapterKey, ChapterNavEvent},
     guide_chapter::GuideChapterView,
     guide_view::GuideView,
+    review_tab_empty::ReviewTabEmpty,
     findings::{self, AnnotationsResponse},
     manual_test_view::{ManualTestEvent, ManualTestView, PrComment},
     guide,
@@ -195,6 +196,7 @@ impl ReviewPanel {
                     this.watch_draft_tabs(window, cx);
                     this.push_draft_keys(cx);
                     this.apply_pending_open(window, cx);
+                    this.refresh_empty_tabs(window, cx);
                 })
                 .log_err();
                 cx.background_executor().timer(POLL_INTERVAL).await;
@@ -932,19 +934,135 @@ impl ReviewPanel {
         let Some(target) = self.pending_open.take() else {
             return;
         };
+        use crate::review_state::ReviewTab;
         match target {
             crate::OpenReview::Findings => match self.findings_session(&self.claude_terminals(cx)) {
                 Some(session) => self.open_findings(session, window, cx),
-                None => self.open_saved_findings(window, cx),
+                None => {
+                    if !self.open_empty_tab(ReviewTab::Findings, window, cx) {
+                        self.open_saved_findings(window, cx)
+                    }
+                }
             },
-            crate::OpenReview::AcceptanceTest => self.open_results(window, cx),
-            crate::OpenReview::Guide => self.open_guide(window, cx),
+            crate::OpenReview::AcceptanceTest => {
+                if !self.open_empty_tab(ReviewTab::AcceptanceTest, window, cx) {
+                    self.open_results(window, cx)
+                }
+            }
+            crate::OpenReview::Guide => {
+                if !self.open_empty_tab(ReviewTab::Guide, window, cx) {
+                    self.open_guide(window, cx)
+                }
+            }
             crate::OpenReview::GuideChapter(chapter) => self.show_chapter(chapter, window, cx),
             crate::OpenReview::Draft => self.open_draft_tab(window, cx),
             crate::OpenReview::RunAgentReview => self.start_action(ReviewAction::AgentReview, window, cx),
             crate::OpenReview::RunManualTest => self.start_action(ReviewAction::ManualTest, window, cx),
             crate::OpenReview::RunAll => self.start_review(window, cx),
             crate::OpenReview::Panel => {}
+        }
+    }
+
+    fn empty_tab_views(&self, cx: &App) -> Vec<Entity<ReviewTabEmpty>> {
+        self.workspace
+            .upgrade()
+            .map(|workspace| workspace.read(cx).items_of_type::<ReviewTabEmpty>(cx).collect())
+            .unwrap_or_default()
+    }
+
+    /// Opens the tab of `tab` empty, while its review runs or when it found
+    /// nothing, or focuses it. False when the tab has content to show.
+    fn open_empty_tab(&mut self, tab: crate::review_state::ReviewTab, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let (Some(workspace), Some(content)) =
+            (self.workspace.upgrade(), crate::review_state::empty_tab(&self.state, tab))
+        else {
+            return false;
+        };
+        let existing = self.empty_tab_views(cx).into_iter().find(|view| view.read(cx).tab() == tab);
+        if let Some(view) = existing {
+            view.update(cx, |view, cx| view.set_content(content, cx));
+            workspace.update(cx, |workspace, cx| workspace.activate_item(&view, true, true, window, cx));
+            return true;
+        }
+        let panel = cx.weak_entity();
+        workspace.update(cx, |workspace, cx| {
+            let view = cx.new(|cx| ReviewTabEmpty::new(tab, content, panel, cx));
+            workspace.active_pane().update(cx, |pane, cx| {
+                pane.add_item(Box::new(view), true, true, None, window, cx);
+            });
+        });
+        true
+    }
+
+    /// Gives each empty review tab its state as it is now. When the result
+    /// of its review comes, the tab closes, and the result tab opens in its
+    /// place if it was the tab you looked at.
+    fn refresh_empty_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::review_state::ReviewTab;
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        for view in self.empty_tab_views(cx) {
+            let tab = view.read(cx).tab();
+            if let Some(content) = crate::review_state::empty_tab(&self.state, tab) {
+                view.update(cx, |view, cx| view.set_content(content, cx));
+                continue;
+            }
+            let was_active = workspace
+                .read(cx)
+                .active_item(cx)
+                .is_some_and(|item| item.item_id() == view.entity_id());
+            workspace.update(cx, |workspace, cx| crate::close_items(workspace, vec![view], window, cx));
+            if was_active {
+                match tab {
+                    ReviewTab::Findings => self.open_saved_findings(window, cx),
+                    ReviewTab::AcceptanceTest => self.open_results(window, cx),
+                    ReviewTab::Guide => self.open_guide(window, cx),
+                }
+            }
+        }
+    }
+
+    /// A button of an empty review tab.
+    pub(crate) fn run_empty_action(
+        &mut self,
+        action: crate::review_state::EmptyAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::review_state::{DraftSectionKind, EmptyAction, ReviewTab};
+        match action {
+            EmptyAction::StartReview => self.request_open(crate::OpenReview::RunAll, window, cx),
+            EmptyAction::OpenThread(action) => match self.state.actions.thread(action).map(str::to_string) {
+                Some(key) => self.open_agent_thread(&key, window, cx),
+                None => self.toast("Zed cannot find the agent thread.", cx),
+            },
+            EmptyAction::ShowBelowTheFloor => {
+                if !self.section_open(DraftSectionKind::BelowTheFloor) {
+                    self.toggle_draft_section(DraftSectionKind::BelowTheFloor, cx);
+                }
+                // Focusing the dock reads this panel, so it waits for this update to end.
+                let workspace = self.workspace.clone();
+                window.defer(cx, move |window, cx| {
+                    workspace
+                        .update(cx, |workspace, cx| workspace.focus_panel::<ReviewPanel>(window, cx))
+                        .log_err();
+                });
+            }
+            EmptyAction::ShowTheCases => {
+                let views: Vec<_> = self
+                    .empty_tab_views(cx)
+                    .into_iter()
+                    .filter(|view| view.read(cx).tab() == ReviewTab::AcceptanceTest)
+                    .collect();
+                if let Some(workspace) = self.workspace.upgrade() {
+                    workspace.update(cx, |workspace, cx| crate::close_items(workspace, views, window, cx));
+                }
+                self.open_results(window, cx);
+            }
+            EmptyAction::OpenTheDiff => {
+                window.dispatch_action(git_ui::project_diff::Diff.boxed_clone(), cx);
+            }
         }
     }
 
@@ -1157,16 +1275,14 @@ impl ReviewPanel {
         }
     }
 
-    /// Instead of the PR: the branch, and a Create PR button that starts a
-    /// Claude thread with that name.
-    fn render_no_pr(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let branch = self.state.branch.clone()?;
-        if self.state.pr.is_some() || matches!(branch.as_str(), "HEAD" | "main" | "master") {
+    /// The main action of the dock on a branch with no PR: Create PR, which
+    /// starts a Claude thread with that name, or that thread once it runs.
+    /// None on the main branch.
+    fn create_pr_action(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let branch = self.state.branch.as_deref()?;
+        if self.state.pr.is_some() || matches!(branch, "HEAD" | "main" | "master") {
             return None;
         }
-        let colors = cx.theme().colors().clone();
-        let (ahead, pushed) = self.state.branch_ahead.unwrap_or((0, false));
-        let ticket = actions::ticket_in_branch(&branch);
         let terminals = self.claude_terminals(cx);
         let thread = self.state.actions.threads.get(actions::CREATE_PR_KEY).and_then(|id| {
             terminals
@@ -1174,86 +1290,42 @@ impl ReviewPanel {
                 .find(|terminal| terminal.thread_id.is_some_and(|thread| thread.to_key_string() == *id))
                 .cloned()
         });
-        let mut meta = format!("{ahead} commits ahead of master");
-        meta.push_str(if pushed { " · pushed" } else { " · not pushed" });
-        if let Some(ticket) = &ticket {
-            meta.push_str(&format!(" · {ticket}"));
-        }
-        Some(
-            v_flex()
-                .m_3()
-                .p_3()
-                .gap_2()
-                .items_center()
-                .rounded_md()
-                .border_1()
-                .border_dashed()
-                .border_color(colors.border)
-                .child(Icon::new(IconName::GitBranch).size(IconSize::Medium).color(Color::Muted))
-                .child(Label::new("No pull request for this branch").weight(FontWeight::SEMIBOLD))
-                .child(
-                    Label::new("Agent review and Guided review need a PR on GitHub. Acceptance test runs on the local branch.")
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
-                )
-                .child(
-                    v_flex()
-                        .w_full()
-                        .p_1p5()
-                        .rounded_sm()
-                        .bg(colors.element_background)
-                        .child(Label::new(branch).size(LabelSize::Small).buffer_font(cx))
-                        .child(Label::new(meta).size(LabelSize::Small).color(Color::Muted)),
-                )
-                .map(|card| match thread {
-                    Some(thread) => card.child(Self::render_thread_label("create-pr-thread", Some(&thread), cx)),
-                    None => card.child(
-                        Button::new("create-pr", "Create PR")
-                            .style(ButtonStyle::Filled)
-                            .tooltip(Tooltip::text("Starts the Claude thread “Create PR”. It asks before it opens the PR."))
-                            .on_click(cx.listener(|this, _, window, cx| this.start_create_pr(window, cx))),
-                    ),
-                }),
-        )
+        Some(match thread {
+            Some(thread) => Self::render_thread_label("create-pr-thread", Some(&thread), cx).into_any_element(),
+            None => thread_board::empty_state_primary("create-pr", "Create PR")
+                .tooltip(Tooltip::text("Starts the Claude thread “Create PR”. It asks before it opens the PR."))
+                .on_click(cx.listener(|this, _, window, cx| this.start_create_pr(window, cx)))
+                .into_any_element(),
+        })
     }
 
-    /// The dock of a PR with no review yet: what Start review does, and its
-    /// button.
-    fn render_start_review(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
+    /// The dock with nothing to list: no PR, no review yet, reviews that run
+    /// with an empty draft, or reviews that found nothing.
+    fn render_dock_empty(&self, empty: crate::review_state::EmptyView, cx: &mut Context<Self>) -> AnyElement {
+        let no_pr = self.state.pr.is_none();
+        let mut state = thread_board::EmptyState::new("dock-empty", empty.tone, empty.title, empty.text);
+        for action in empty.actions {
+            if action == crate::review_state::EmptyAction::StartReview {
+                state = state.button(
+                    div().debug_selector(|| "dock-start-review".into()).child(
+                        thread_board::empty_state_primary("dock-start-review", action.label())
+                            .start_icon(Icon::new(IconName::PlayFilled).size(IconSize::XSmall))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.request_open(crate::OpenReview::RunAll, window, cx)
+                            })),
+                    ),
+                );
+            }
+        }
+        if no_pr && let Some(action) = self.create_pr_action(cx) {
+            state = state.button(action);
+        }
+        div()
+            .debug_selector(|| "dock-empty".into())
             .flex_1()
             .min_h_0()
-            .items_center()
-            .justify_center()
-            .gap(DynamicSpacing::Base12.rems(cx))
-            .px(DynamicSpacing::Base24.rems(cx))
-            .child(
-                Icon::new(IconName::MagnifyingGlass)
-                    .size(IconSize::Custom(rems(2.)))
-                    .color(Color::Placeholder),
-            )
-            .child(Label::new("No review of this PR yet").weight(FontWeight::MEDIUM))
-            .child(
-                div().text_center().child(
-                    Label::new(
-                        "Start review runs the agent review, the acceptance test and the guided review, \
-                         each in its own thread. Their rows show in the sidebar, and their results fill this draft.",
-                    )
-                    .size(LabelSize::Small)
-                    .color(Color::Muted),
-                ),
-            )
-            .child(
-                div().debug_selector(|| "dock-start-review".into()).child(
-                    Button::new("dock-start-review", "Start review")
-                        .style(ButtonStyle::Tinted(TintColor::Accent))
-                        .size(ButtonSize::Medium)
-                        .start_icon(Icon::new(IconName::PlayFilled).size(IconSize::XSmall))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.request_open(crate::OpenReview::RunAll, window, cx)
-                        })),
-                ),
-            )
+            .child(state)
+            .into_any_element()
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1261,23 +1333,26 @@ impl ReviewPanel {
         if let Some(header) = crate::review_state::dock_header(&self.state) {
             return header::DockHeaderBar::new(header).head_mismatch(mismatch).into_any_element();
         }
-        let branch = self.state.branch.clone().unwrap_or_default();
+        let repository = self
+            .state
+            .roots
+            .first()
+            .and_then(|root| root.file_name())
+            .map(|name| name.to_string_lossy().into_owned());
+        let title = match (repository, self.state.branch.clone()) {
+            (Some(repository), Some(branch)) => format!("{repository} · {branch}"),
+            (Some(name), None) | (None, Some(name)) => name,
+            (None, None) => "Review".to_string(),
+        };
         v_flex()
             .w_full()
             .flex_none()
-            .p_2()
-            .gap_1()
+            .p(px(7.))
+            .gap(px(3.5))
             .border_b_1()
             .border_color(cx.theme().colors().border_variant)
-            .child(Label::new("Review").weight(FontWeight::SEMIBOLD))
-            .when(!branch.is_empty(), |header| {
-                header.child(
-                    h_flex()
-                        .gap_1()
-                        .child(Icon::new(IconName::GitBranch).size(IconSize::XSmall).color(Color::Muted))
-                        .child(Label::new(branch).size(LabelSize::Small).color(Color::Muted)),
-                )
-            })
+            .child(Label::new(title).weight(FontWeight::SEMIBOLD))
+            .child(Label::new("No PR for this branch").size(LabelSize::Small).color(Color::Muted))
             .into_any_element()
     }
 
@@ -1303,22 +1378,32 @@ impl Render for ReviewPanel {
             .size_full()
             .bg(cx.theme().colors().panel_background)
             .child(self.render_header(cx));
-        if crate::review_state::shows_start_review(&self.state) {
-            return panel.child(self.render_start_review(cx));
-        }
         let composer = self.render_composer(window, cx);
-        panel
-            .child(
+        let body = match crate::review_state::dock_empty(&self.state) {
+            Some(empty) => {
+                // While the reviews run, and after they found nothing, "+ Add" works.
+                let draft_line = (empty.tone != thread_board::EmptyTone::NotStarted)
+                    .then(|| self.render_draft_line(cx));
+                let below_the_floor = (empty.tone == thread_board::EmptyTone::Done)
+                    .then(|| self.render_below_the_floor(cx))
+                    .flatten();
                 v_flex()
                     .id("plannotator-review-body")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .children(self.render_round_status().map(|line| div().px_2().py_1p5().child(line)))
-                    .children(self.render_draft_sections(cx))
-                    .children(self.render_no_pr(cx)),
-            )
-            .children(composer)
+                    .children(draft_line)
+                    .children(below_the_floor)
+                    .child(self.render_dock_empty(empty, cx))
+            }
+            None => v_flex()
+                .id("plannotator-review-body")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .children(self.render_round_status().map(|line| div().px_2().py_1p5().child(line)))
+                .children(self.render_draft_sections(cx)),
+        };
+        panel.child(body).children(composer)
     }
 }
 
@@ -1774,5 +1859,219 @@ mod start_review_tests {
         let _data = review.use_data();
         let (_dock, cx) = open_dock(&review, cx).await;
         assert!(start_review_button(cx).is_none());
+    }
+}
+
+#[cfg(test)]
+mod empty_state_tests {
+    use super::*;
+    use crate::{
+        github::GlobalGitHub,
+        review_state::ReviewTab,
+        start::GlobalAgentThreads,
+        test_support::{FakeAgentThreads, FakeGitHub, FixtureReview, GitHubCall, add_review_panel},
+    };
+    use agent_ui::TerminalId;
+    use fs::FakeFs;
+    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use project::Project;
+    use settings::SettingsStore;
+    use std::rc::Rc;
+    use thread_board::StepState;
+
+    struct Dock {
+        workspace: Entity<Workspace>,
+        panel: Entity<ReviewPanel>,
+        github: Arc<FakeGitHub>,
+    }
+
+    async fn open_dock<'a>(review: &FixtureReview, cx: &'a mut TestAppContext) -> (Dock, &'a mut VisualTestContext) {
+        let github = Arc::new(review.github());
+        let threads = Rc::new(FakeAgentThreads::default());
+        cx.update(|cx| {
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+            cx.set_global(GlobalGitHub(github.clone()));
+            cx.set_global(GlobalAgentThreads(threads));
+        });
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(&review.worktree, serde_json::json!({})).await;
+        let project = Project::test(fs, [review.worktree.as_path()], cx).await;
+        let (workspace, cx) = cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        let panel = workspace.update_in(cx, |workspace, window, cx| {
+            let panel = add_review_panel(workspace, window, cx);
+            workspace.open_panel::<ReviewPanel>(window, cx);
+            panel
+        });
+        cx.run_until_parked();
+        (Dock { workspace, panel, github }, cx)
+    }
+
+    fn poll(cx: &mut VisualTestContext) {
+        cx.executor().advance_clock(POLL_INTERVAL);
+        cx.run_until_parked();
+    }
+
+    fn click(selector: &'static str, cx: &mut VisualTestContext) {
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("no {selector} shows"));
+        cx.simulate_click(bounds.center(), Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    fn shows(selector: &'static str, cx: &mut VisualTestContext) -> bool {
+        cx.debug_bounds(selector).is_some()
+    }
+
+    /// The thread that the fake agent threads gave the review started
+    /// `index`th: 1 Acceptance test, 2 Guided review, 3 Agent review.
+    fn thread(index: usize) -> TerminalId {
+        TerminalId::from_key_string(&format!("fa4e0000-0000-4000-8000-{index:012}")).unwrap()
+    }
+
+    /// The tab and the status line of the active empty review tab.
+    fn active_empty_tab(dock: &Dock, cx: &mut VisualTestContext) -> Option<(ReviewTab, String)> {
+        dock.workspace.read_with(cx, |workspace, cx| {
+            let view = workspace.active_item(cx)?.downcast::<ReviewTabEmpty>()?;
+            let view = view.read(cx);
+            Some((view.tab(), view.content().status.line.clone()))
+        })
+    }
+
+    #[gpui::test]
+    async fn while_the_reviews_run_the_dock_says_so_and_each_row_opens_its_tab_naming_the_row_step(
+        cx: &mut TestAppContext,
+    ) {
+        let Some(review) = FixtureReview::load("pr-47233").unwrap() else {
+            eprintln!("skipped: zed8/review-cycle/fixtures is missing");
+            return;
+        };
+        let review = review.without_reviews().unwrap();
+        let _data = review.use_data();
+        let (dock, cx) = open_dock(&review, cx).await;
+        assert!(shows("dock-empty", cx), "the dock with no review says so");
+        click("dock-start-review", cx);
+        poll(cx);
+
+        assert!(shows("dock-empty", cx), "the reviews run with an empty draft");
+        assert!(shows("draft-add", cx), "+ Add works while the reviews run");
+        assert!(!shows("draft-send", cx), "nothing to send yet");
+
+        for (index, tab, title) in [
+            (3, ReviewTab::Findings, "Agent review"),
+            (1, ReviewTab::AcceptanceTest, "Acceptance test"),
+            (2, ReviewTab::Guide, "Guided review"),
+        ] {
+            let row = cx
+                .update(|_, cx| thread_board::review_row(thread(index), cx))
+                .expect("the row of the review");
+            let step = row
+                .steps
+                .iter()
+                .find(|step| step.state == StepState::Running)
+                .map(|step| step.label.to_string())
+                .expect("a running step");
+            dock.panel.update_in(cx, |panel, window, cx| {
+                panel.open_result(&thread(index).to_key_string(), window, cx)
+            });
+            cx.run_until_parked();
+            assert_eq!(
+                active_empty_tab(&dock, cx),
+                Some((tab, format!("{title} is running: {step}")))
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn the_empty_acceptance_test_tab_turns_into_the_cases_when_the_results_come(cx: &mut TestAppContext) {
+        let Some(review) = FixtureReview::load("pr-47233").unwrap() else {
+            eprintln!("skipped: zed8/review-cycle/fixtures is missing");
+            return;
+        };
+        let review = review.without_reviews().unwrap();
+        let _data = review.use_data();
+        let (dock, cx) = open_dock(&review, cx).await;
+        click("dock-start-review", cx);
+        poll(cx);
+        dock.panel.update_in(cx, |panel, window, cx| {
+            panel.open_result(&thread(1).to_key_string(), window, cx)
+        });
+        cx.run_until_parked();
+        assert!(matches!(active_empty_tab(&dock, cx), Some((ReviewTab::AcceptanceTest, _))));
+
+        let source = crate::test_support::fixtures_dir()
+            .unwrap()
+            .join("n8n-reviews/pr-47233/acceptance-test/results.json");
+        let target = review.review_dir().join("acceptance-test");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::copy(source, target.join("results.json")).unwrap();
+        poll(cx);
+
+        let active = dock.workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .active_item(cx)
+                .and_then(|item| item.downcast::<crate::manual_test_view::ManualTestView>())
+                .is_some()
+        });
+        assert!(active, "the Acceptance test tab with its cases opens in place of the empty tab");
+        let empty_tabs = dock
+            .workspace
+            .read_with(cx, |workspace, cx| workspace.items_of_type::<ReviewTabEmpty>(cx).count());
+        assert_eq!(empty_tabs, 0);
+    }
+
+    #[gpui::test]
+    async fn reviews_that_found_nothing_offer_approve_on_github_which_posts_an_approval(cx: &mut TestAppContext) {
+        let Some(review) = FixtureReview::load("pr-47233").unwrap() else {
+            eprintln!("skipped: zed8/review-cycle/fixtures is missing");
+            return;
+        };
+        let review = review.with_nothing_found().unwrap();
+        let _data = review.use_data();
+        let (dock, cx) = open_dock(&review, cx).await;
+        assert!(shows("dock-empty", cx), "Nothing to post");
+        assert!(!shows("draft-send", cx), "only Approve on GitHub");
+
+        click("draft-approve", cx);
+        let posts: Vec<_> = dock
+            .github
+            .calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                GitHubCall::Post { endpoint, body } => Some((endpoint, body)),
+                GitHubCall::Comment { .. } => None,
+            })
+            .collect();
+        assert_eq!(posts.len(), 1, "one review: {posts:?}");
+        assert_eq!(posts[0].0, "repos/{owner}/{repo}/pulls/47233/reviews");
+        assert_eq!(posts[0].1["event"], "APPROVE");
+        assert!(!shows("draft-approve", cx), "the approval went out");
+    }
+
+    #[gpui::test]
+    async fn the_findings_tab_with_nothing_above_the_floor_shows_below_the_floor_in_the_dock(
+        cx: &mut TestAppContext,
+    ) {
+        let Some(review) = FixtureReview::load("pr-47233").unwrap() else {
+            eprintln!("skipped: zed8/review-cycle/fixtures is missing");
+            return;
+        };
+        let review = review.with_nothing_found().unwrap();
+        let _data = review.use_data();
+        let (dock, cx) = open_dock(&review, cx).await;
+        dock.panel.update_in(cx, |panel, window, cx| {
+            panel.request_open(crate::OpenReview::Findings, window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            active_empty_tab(&dock, cx),
+            Some((ReviewTab::Findings, "Done: no High or Critical findings".to_string()))
+        );
+        assert!(!shows("draft-row-agent:gr-03", cx), "below the floor starts collapsed");
+        click("review-tab-empty-0", cx);
+        assert!(shows("draft-row-agent:gr-03", cx), "Show below the floor opens the section in the dock");
     }
 }
