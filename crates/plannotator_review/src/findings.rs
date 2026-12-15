@@ -76,22 +76,70 @@ pub fn failed_cases_by_file(
         let Some(file) = finding.file else {
             continue;
         };
-        let paths: Vec<String> = match finding.evidence {
-            serde_json::Value::String(text) => text.split(',').map(str::to_string).collect(),
-            serde_json::Value::Array(values) => values
-                .into_iter()
-                .filter_map(|value| value.as_str().map(str::to_string))
-                .collect(),
-            _ => Vec::new(),
-        };
-        let names = paths.iter().filter_map(|path| {
+        cases.entry(file).or_default().extend(evidence_cases(&finding.evidence));
+    }
+    Ok(cases)
+}
+
+/// A finding of the acceptance test: its lines and the cases behind it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AcceptanceFinding {
+    pub file: String,
+    pub line: u32,
+    pub end_line: u32,
+    pub what: String,
+    pub cases: Vec<String>,
+}
+
+/// The findings of the acceptance test that sit on lines of a file.
+pub fn acceptance_findings(json: &str) -> anyhow::Result<Vec<AcceptanceFinding>> {
+    #[derive(Deserialize)]
+    struct Raw {
+        file: Option<String>,
+        line: Option<u32>,
+        end_line: Option<u32>,
+        #[serde(default)]
+        what: String,
+        #[serde(default)]
+        evidence: serde_json::Value,
+    }
+    let raw: Vec<Raw> = serde_json::from_str(json)?;
+    Ok(raw
+        .into_iter()
+        .filter_map(|finding| {
+            let file = finding.file?;
+            let line = finding.line?;
+            let mut cases: Vec<String> = evidence_cases(&finding.evidence);
+            cases.dedup();
+            Some(AcceptanceFinding {
+                file,
+                line,
+                end_line: finding.end_line.unwrap_or(line).max(line),
+                what: finding.what,
+                cases,
+            })
+        })
+        .collect())
+}
+
+/// The case ids in the evidence file names, in their order.
+fn evidence_cases(evidence: &serde_json::Value) -> Vec<String> {
+    let paths: Vec<String> = match evidence {
+        serde_json::Value::String(text) => text.split(',').map(str::to_string).collect(),
+        serde_json::Value::Array(values) => values
+            .iter()
+            .filter_map(|value| value.as_str().map(str::to_string))
+            .collect(),
+        _ => Vec::new(),
+    };
+    paths
+        .iter()
+        .filter_map(|path| {
             let name = Path::new(path.trim()).file_stem()?.to_str()?;
             let case = name.split('-').next()?;
             (!case.is_empty()).then(|| case.to_string())
-        });
-        cases.entry(file).or_default().extend(names);
-    }
-    Ok(cases)
+        })
+        .collect()
 }
 
 /// A finding as an item of the review draft, with the agent's text.

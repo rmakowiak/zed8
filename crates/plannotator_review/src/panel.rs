@@ -4,6 +4,7 @@
 use crate::{
     actions::{self, ReviewAction},
     chapter_view::{ChapterDiffView, ChapterIntro, ChapterKey, ChapterNavEvent},
+    guide_chapter::GuideChapterView,
     guide_view::GuideView,
     findings::{self, AnnotationsResponse},
     manual_test_view::{ManualTestEvent, ManualTestView, PrComment},
@@ -13,7 +14,7 @@ use crate::{
     spec_view::SpecReviewView,
     start,
 };
-use editor::{EditorEvent, actions::SendReviewToAgent};
+use editor::EditorEvent;
 use gpui::{
     Action, App, Context, ElementId, Entity, EntityId, EventEmitter, FocusHandle, Focusable, FontWeight, Pixels,
     Render, Subscription, Task, WeakEntity, Window, actions, px,
@@ -82,12 +83,6 @@ impl GateKind {
     }
 }
 
-#[derive(Clone)]
-pub(crate) struct CodeSent {
-    pub message: String,
-    pub approved: bool,
-}
-
 pub struct ReviewPanel {
     workspace: WeakEntity<Workspace>,
     http: Arc<dyn HttpClient>,
@@ -100,10 +95,6 @@ pub struct ReviewPanel {
     /// Chapters that show their overview and files.
     expanded: HashSet<usize>,
 
-    /// Unsent inline comments in the open chapter tab.
-    comment_count: usize,
-    /// Code review feedback sent from Zed, until the next session starts.
-    code_sent: Option<CodeSent>,
     /// The review session picked in the panel, by pid. Without a pick, or
     /// after it ends, the newest session gets the feedback.
     chosen_session: Option<i32>,
@@ -115,7 +106,6 @@ pub struct ReviewPanel {
     /// The gates that already notified or opened.
     known_gates: HashSet<String>,
     handled_first_gates: bool,
-    _chapter_subscriptions: Vec<Subscription>,
     /// Post to PR of the open Acceptance test results tab.
     _results_subscription: Option<Subscription>,
     /// The files of the agent review's gate 2 session, with its findings.
@@ -140,15 +130,6 @@ struct AgentFiles {
 /// `agent-review` posts the findings a few seconds after its session starts,
 /// so the panel reads them again while gate 2 waits.
 const AGENT_FILES_RELOAD: Duration = Duration::from_secs(10);
-
-
-/// The state of the guided review session, for its Send feedback and
-/// Approve bar in the panel and in the chapter tab.
-pub(crate) struct GuidedStatus {
-    pub text: String,
-    pub color: Color,
-    pub has_session: bool,
-}
 
 impl ReviewPanel {
     pub fn new(workspace: &Workspace, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -188,9 +169,6 @@ impl ReviewPanel {
                     let reveal = !first_load
                         && ((guide_id(&state).is_some() && guide_id(&state) != guide_id(&this.state))
                             || (session_pid(&state).is_some() && session_pid(&state) != session_pid(&this.state)));
-                    if session_pid(&state).is_some() && session_pid(&state) != session_pid(&this.state) {
-                        this.code_sent = None;
-                    }
                     this.state = state;
                     // Also follows Claude's working state, which lives in a terminal title.
                     cx.notify();
@@ -241,13 +219,10 @@ impl ReviewPanel {
             state: PanelState::default(),
             selected: None,
             expanded: HashSet::default(),
-            comment_count: 0,
-            code_sent: None,
             chosen_session: None,
             chosen_thread: None,
             known_gates: HashSet::default(),
             handled_first_gates: false,
-            _chapter_subscriptions: Vec::new(),
             _results_subscription: None,
             agent_files: None,
             _agent_files_load: None,
@@ -256,6 +231,11 @@ impl ReviewPanel {
             _poll: poll,
             _open_result_requests: open_result_requests,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn state(&self) -> &PanelState {
+        &self.state
     }
 
     fn worktree_roots(&self, cx: &App) -> Vec<PathBuf> {
@@ -274,24 +254,8 @@ impl ReviewPanel {
             return;
         };
         *flag = !*flag;
-        let now_reviewed = *flag;
         guide.envelope.reviewed = reviewed.clone();
-        let guide_id = guide.id.clone();
         cx.notify();
-        if let Some(workspace) = self.workspace.upgrade() {
-            let views: Vec<Entity<ChapterDiffView>> = workspace
-                .read(cx)
-                .items_of_type::<ChapterDiffView>(cx)
-                .filter(|view| {
-                    let key = view.read(cx).key();
-                    key.guide_id == guide_id && key.chapter == chapter
-                })
-                .collect();
-            for view in views {
-                view.update(cx, |view, cx| view.set_reviewed(now_reviewed, cx));
-            }
-        }
-
         let path = guide.path.clone();
         let id = guide.id.clone();
         let session_url = self.session().map(|session| session.url.clone());
@@ -308,105 +272,113 @@ impl ReviewPanel {
             }
         })
         .detach_and_log_err(cx);
+        // The sidebar ticks the chapter step at once, before the next poll.
+        let progress = self.state.progress.get(&ReviewAction::GuidedReview);
+        let waits = progress.is_some_and(|progress| progress.waits(None));
+        if let Some(row) = crate::review_state::guided_review_row(self.state.guide.as_ref(), progress, waits) {
+            self.state.review_rows.insert(ReviewAction::GuidedReview, row);
+        }
+        self.report_review_rows(cx);
         self.refresh_guide_tab(cx);
     }
 
-    fn approve(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(session) = self.session().cloned() else {
+    /// Opens chapter `chapter` (from 0) in the chapter tab, or switches the
+    /// open chapter tab to it. The Guide tab stays open beside it.
+    fn show_chapter(&mut self, chapter: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(workspace), Some(tab)) =
+            (self.workspace.upgrade(), crate::chapter_state::chapter_tab(&self.state, chapter))
+        else {
             return;
         };
-        let http = self.http.clone();
-        let workspace = self.workspace.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            let body = serde_json::json!({ "approved": true, "feedback": "", "annotations": [] });
-            let result =
-                crate::client::send_json(&http, Method::POST, &format!("{}/api/feedback", session.url), &body).await;
-            let message = match &result {
-                Ok(()) => "Approved. Plannotator told Claude.".to_string(),
-                Err(error) => format!("Approve failed: {error}"),
-            };
-            if result.is_ok() {
-                this.update(cx, |this, cx| {
-                    let at = chrono::Local::now().format("%H:%M");
-                    this.mark_code_sent(CodeSent { message: format!("Approved at {at}"), approved: true }, cx)
-                })
-                .log_err();
-            }
-            workspace
-                .update(cx, |workspace, cx| crate::show_toast(workspace, message, cx))
-                .log_err();
-        })
-        .detach();
+        self.selected = Some(chapter);
+        self.expanded.insert(chapter);
+        let existing = workspace.read(cx).items_of_type::<GuideChapterView>(cx).next();
+        if let Some(view) = existing {
+            view.update(cx, |view, cx| view.set_tab(tab, cx));
+            workspace.update(cx, |workspace, cx| workspace.activate_item(&view, true, true, window, cx));
+            return;
+        }
+        let pr = self.state.pr.as_ref().map(|pr| pr.number);
+        let panel = cx.weak_entity();
+        workspace.update(cx, |workspace, cx| {
+            let view = cx.new(|cx| GuideChapterView::new(tab, pr, panel, window, cx));
+            workspace.active_pane().update(cx, |pane, cx| {
+                pane.add_item(Box::new(view), true, true, None, window, cx);
+            });
+        });
     }
 
-    /// Opens the chapter's diff tab, or switches to it, and scrolls to `file`.
-    fn show_chapter(
+    /// The main button of a chapter tab: marks the chapter read, then opens
+    /// the next chapter or the Guide tab.
+    pub(crate) fn finish_chapter(
         &mut self,
         chapter: usize,
-        file: Option<String>,
+        next: crate::chapter_state::ChapterNext,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (Some(guide), Some(root)) = (self.state.guide.as_ref(), self.state.roots.first()) else {
-            return;
-        };
-        let Some(section) = guide.envelope.guide.sections.get(chapter) else {
-            return;
-        };
-        let key = ChapterKey {
-            guide_id: guide.id.clone(),
-            chapter,
-        };
-        let title = format!("{}. {}", chapter + 1, section.title);
-        let intro = ChapterIntro {
-            index: chapter,
-            count: guide.envelope.guide.sections.len(),
-            title: section.title.clone(),
-            overview: section.overview.clone(),
-            reviewed: guide.is_reviewed(chapter),
-        };
-        let diffs = section.diffs.clone();
-        let base = guide
-            .envelope
-            .review
-            .as_ref()
-            .and_then(|review| review.base.clone())
-            .unwrap_or_else(|| "origin/master".to_string());
-        let root = root.clone();
-        self.selected = Some(chapter);
-        self.expanded.insert(chapter);
-        let panel = cx.weak_entity();
-        let reused = self
-            .workspace
-            .update(cx, |workspace, cx| {
-                let existing = workspace
-                    .items_of_type::<ChapterDiffView>(cx)
-                    .find(|view| view.read(cx).key() == &key);
-                if let Some(view) = existing {
-                    workspace.activate_item(&view, true, true, window, cx);
-                    if let Some(file) = file {
-                        view.update(cx, |view, cx| view.scroll_to_file(&file, window, cx));
-                    }
-                    return Some(view);
-                }
-                let open = ChapterDiffView::open(key, title, intro, root, base, diffs, workspace, window, cx);
-                cx.spawn_in(window, async move |_, cx| {
-                    let view = open.await?;
-                    panel.update_in(cx, |panel, window, cx| panel.watch_chapter(&view, window, cx))?;
-                    if let Some(file) = file {
-                        view.update_in(cx, |view, window, cx| view.scroll_to_file(&file, window, cx))?;
-                    }
-                    anyhow::Ok(())
-                })
-                .detach_and_log_err(cx);
-                None
-            })
-            .log_err()
-            .flatten();
-        // Outside the workspace update: this panel is already being updated here.
-        if let Some(view) = reused {
-            self.watch_chapter(&view, window, cx);
+        if self.state.guide.as_ref().is_some_and(|guide| !guide.is_reviewed(chapter)) {
+            self.toggle_reviewed(chapter, cx);
         }
+        match next {
+            crate::chapter_state::ChapterNext::Chapter(next) => self.show_chapter(next, window, cx),
+            crate::chapter_state::ChapterNext::Guide => self.open_guide(window, cx),
+        }
+    }
+
+    /// Your note on a chapter: a general comment of yours in the review draft.
+    pub(crate) fn add_chapter_note(&mut self, chapter: usize, text: String, cx: &mut Context<Self>) {
+        let Some(section) = self
+            .state
+            .guide
+            .as_ref()
+            .and_then(|guide| guide.envelope.guide.sections.get(chapter))
+        else {
+            return;
+        };
+        let title = crate::chapter_state::note_title(chapter, &section.title);
+        self.edit_draft(cx, |round| {
+            let item = crate::review_round::new_comment(round, None);
+            let key = item.key.clone();
+            round.items.push(item);
+            round.set_comment_text(&key, title, text);
+        });
+    }
+
+    /// Shows the diff of file `file` of the open chapter tab, as its
+    /// "Open the diff" button does.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn open_chapter_diff(&mut self, chapter: usize, file: usize, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let Some(path) = crate::chapter_state::chapter_tab(&self.state, chapter)
+            .and_then(|tab| tab.files.get(file).map(|file| file.path.clone()))
+        else {
+            return;
+        };
+        let diff_file = self.chapter_diff_file(&path);
+        let views: Vec<Entity<GuideChapterView>> = workspace.read(cx).items_of_type::<GuideChapterView>(cx).collect();
+        for view in views {
+            view.update(cx, |view, cx| view.open_diff(path.clone(), diff_file.clone(), cx));
+        }
+    }
+
+    /// The new side of `path` for the diff of a chapter.
+    pub(crate) fn chapter_diff_file(&self, path: &str) -> Option<crate::guide_diff::DiffFile> {
+        let dir = self.state.review_dir.as_deref()?;
+        crate::guide_diff::load_diff_file(dir, self.state.roots.first().map(PathBuf::as_path), path)
+    }
+
+    pub(crate) fn chapter_diff(
+        &self,
+        chapter: usize,
+        path: &str,
+        file: &crate::guide_diff::DiffFile,
+        show: crate::chapter_state::DiffShow,
+        opened: &[std::ops::RangeInclusive<u32>],
+    ) -> Option<crate::chapter_state::ChapterDiff> {
+        crate::chapter_state::chapter_diff(&self.state, chapter, path, file, show, opened)
     }
 
     /// Opens the spec review tab of `spec`, or activates it if it is open.
@@ -448,12 +420,6 @@ impl ReviewPanel {
                 crate::close_items(workspace, earlier_rounds, window, cx);
             })
             .log_err();
-    }
-
-    /// Code review feedback left Zed. The panel shows it until a new session.
-    pub(crate) fn mark_code_sent(&mut self, sent: CodeSent, cx: &mut Context<Self>) {
-        self.code_sent = Some(sent);
-        cx.notify();
     }
 
     /// The review session that gets Send feedback and Approve.
@@ -512,31 +478,6 @@ impl ReviewPanel {
             })
             .on_click(cx.listener(move |this, _, window, cx| this.open_thread(&owner, window, cx)))
             .into_any_element()
-    }
-
-    /// Keeps the Send feedback count in step with the open chapter tab, and
-    /// follows its Previous, Next and Mark reviewed buttons.
-    fn watch_chapter(&mut self, view: &Entity<ChapterDiffView>, window: &mut Window, cx: &mut Context<Self>) {
-        self.comment_count = view.read(cx).review_comment_count(cx);
-        self._chapter_subscriptions = vec![
-            cx.subscribe(view, |this, _, event: &EditorEvent, cx| {
-                if let EditorEvent::ReviewCommentsChanged { total_count } = event {
-                    this.comment_count = *total_count;
-                    cx.notify();
-                }
-            }),
-            cx.subscribe_in(view, window, |this, _, event: &ChapterNavEvent, window, cx| match event {
-                ChapterNavEvent::Show(chapter) => this.show_chapter(*chapter, None, window, cx),
-                ChapterNavEvent::ToggleReviewed(chapter) => this.toggle_reviewed(*chapter, cx),
-                ChapterNavEvent::SendFeedback => window.dispatch_action(SendReviewToAgent.boxed_clone(), cx),
-                ChapterNavEvent::Approve => this.approve(window, cx),
-                // Every tab's draft events go through `watch_draft_tabs`.
-                ChapterNavEvent::Draft(_) => {}
-            }),
-        ];
-        let panel = cx.entity();
-        view.update(cx, |view, cx| view.follow_panel(&panel, cx));
-        cx.notify();
     }
 
     /// Tells the threads sidebar the row of each review thread and the PR of the worktree.
@@ -998,7 +939,7 @@ impl ReviewPanel {
             },
             crate::OpenReview::AcceptanceTest => self.open_results(window, cx),
             crate::OpenReview::Guide => self.open_guide(window, cx),
-            crate::OpenReview::GuideChapter(chapter) => self.show_chapter(chapter, None, window, cx),
+            crate::OpenReview::GuideChapter(chapter) => self.show_chapter(chapter, window, cx),
             crate::OpenReview::Draft => self.open_draft_tab(window, cx),
             crate::OpenReview::RunAgentReview => self.start_action(ReviewAction::AgentReview, window, cx),
             crate::OpenReview::RunManualTest => self.start_action(ReviewAction::ManualTest, window, cx),
@@ -1031,12 +972,20 @@ impl ReviewPanel {
         });
     }
 
-    /// Gives an open Guide tab the guide as it is now: its read chapters,
-    /// your notes and the findings on its parts.
-    fn refresh_guide_tab(&self, cx: &mut Context<Self>) {
+    /// Gives an open Guide tab and chapter tab the guide as it is now: its
+    /// read chapters, your notes and the findings on its parts.
+    pub(crate) fn refresh_guide_tab(&self, cx: &mut Context<Self>) {
         let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
+        let chapters: Vec<Entity<GuideChapterView>> =
+            workspace.read(cx).items_of_type::<GuideChapterView>(cx).collect();
+        for view in chapters {
+            let chapter = view.read(cx).chapter();
+            if let Some(tab) = crate::chapter_state::chapter_tab(&self.state, chapter) {
+                view.update(cx, |view, cx| view.set_tab(tab, cx));
+            }
+        }
         let views: Vec<Entity<GuideView>> = workspace.read(cx).items_of_type::<GuideView>(cx).collect();
         if views.is_empty() {
             return;
@@ -1339,25 +1288,6 @@ impl ReviewPanel {
         (&pr.head_ref_oid != head).then(|| pr.head_ref_oid.clone())
     }
 
-    /// The guided review session and what was sent to it.
-    pub(crate) fn guided_status(&self, cx: &App) -> GuidedStatus {
-        let terminals = self.claude_terminals(cx);
-        let session = self.session();
-        let busy = session
-            .and_then(|session| terminals.iter().find(|terminal| terminal.owns(session)))
-            .or_else(|| start::pick_terminal(&terminals, None, self.chosen_thread))
-            .is_some_and(|thread| thread.busy);
-        let code_sent = self.code_sent.as_ref().filter(|_| session.is_none());
-        let (color, text) = match (code_sent, session) {
-            (Some(sent), _) if sent.approved => (Color::Success, sent.message.clone()),
-            (Some(sent), _) if busy => (Color::Accent, format!("{}. Claude is working on it.", sent.message)),
-            (Some(sent), _) => (Color::Accent, format!("{}. Claude has it.", sent.message)),
-            (None, Some(_)) => (Color::Warning, "Waits on you".to_string()),
-            (None, None) => (Color::Muted, "No review session".to_string()),
-        };
-        GuidedStatus { text, color, has_session: session.is_some() }
-    }
-
 }
 
 /// `text` as one single-quoted shell word.
@@ -1485,6 +1415,9 @@ mod result_tab_tests {
             }
             if item.downcast::<crate::guide_view::GuideView>().is_some() {
                 return Some(Tab::Guide);
+            }
+            if let Some(chapter) = item.downcast::<GuideChapterView>() {
+                return Some(Tab::Chapter(chapter.read(cx).chapter()));
             }
             let Some(chapter) = item.downcast::<ChapterDiffView>() else {
                 return Some(Tab::Other);

@@ -3757,6 +3757,7 @@ const REVIEW_CYCLE_CASES: &[&str] = &[
     "review_cycle_acceptance_screens",
     "review_cycle_guide",
     "review_cycle_guide_chapter",
+    "review_cycle_guide_diff",
     "review_cycle_draft",
     "review_cycle_finding_tab",
     "review_cycle_spec",
@@ -4460,7 +4461,9 @@ fn run_review_cycle_workspace_cases(
         ("review_cycle_acceptance_test", ReviewView::AcceptanceTest),
         // Chapter 2 pointed at, as the GuidedReview board shows it.
         ("review_cycle_guide", ReviewView::Guide(Some(2))),
-        ("review_cycle_guide_chapter", ReviewView::GuideChapter(0)),
+        // Chapter 2 and its diff, as the GuideChapter and GuideDiff boards show them.
+        ("review_cycle_guide_chapter", ReviewView::GuideChapter(1)),
+        ("review_cycle_guide_diff", ReviewView::GuideChapterDiff(1)),
         ("review_cycle_draft", ReviewView::Draft),
         ("review_cycle_finding_tab", ReviewView::Item("agent:br-01")),
     ];

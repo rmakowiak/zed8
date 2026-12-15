@@ -100,6 +100,22 @@ pub struct GuideSection {
     pub overview: String,
     #[serde(default)]
     pub diffs: Vec<GuideDiff>,
+    /// The places of the chapter's files that the diff shows by default.
+    #[serde(default)]
+    pub picks: Vec<GuidePick>,
+}
+
+/// One of the guide's picks: lines of a file, with why to look there.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct GuidePick {
+    pub file: String,
+    pub line_start: u32,
+    pub line_end: u32,
+    #[serde(default)]
+    pub heading: String,
+    #[serde(default)]
+    pub reason: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
