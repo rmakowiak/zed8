@@ -59,6 +59,9 @@ pub struct Guide {
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct Diagram {
+    /// The one sentence above the map that says where the change lives.
+    #[serde(default)]
+    pub summary: Option<String>,
     #[serde(default)]
     pub parts: Vec<DiagramPart>,
     #[serde(default)]
@@ -71,9 +74,17 @@ pub struct DiagramPart {
     pub label: String,
     #[serde(default)]
     pub detail: Option<String>,
-    /// `new`, `changed`, `existing` or `later`.
+    /// `new`, `changed`, `removed`, `affected` or `used`. The older
+    /// `existing` reads as `used` and `later` as `new`.
     #[serde(default)]
     pub kind: String,
+    /// The layer row: `repo-tooling`, `editor-ui`, `api`, `services`,
+    /// `engine` or `database`. Without it, the first file gives the row.
+    #[serde(default)]
+    pub layer: Option<String>,
+    /// The short path that the box shows.
+    #[serde(default)]
+    pub path: Option<String>,
     #[serde(default)]
     pub files: Vec<String>,
     /// The chapter that explains the part, from 1.
@@ -88,6 +99,9 @@ pub struct DiagramLink {
     pub to: String,
     #[serde(default)]
     pub label: Option<String>,
+    /// `flow` (the default) or `affects`.
+    #[serde(default)]
+    pub kind: Option<String>,
     /// Routes of `to` that `from` depends on and that are not a public contract.
     #[serde(default)]
     pub internal_routes: Vec<String>,

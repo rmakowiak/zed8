@@ -4591,8 +4591,9 @@ fn run_review_cycle_workspace_cases(
         ("review_cycle_acceptance_test", ReviewView::AcceptanceTest),
         // Chapter 2 pointed at, as the GuidedReview board shows it.
         ("review_cycle_guide", ReviewView::Guide(Some(2))),
-        // Chapter 2 and its diff, as the GuideChapter and GuideDiff boards show them.
-        ("review_cycle_guide_chapter", ReviewView::GuideChapter(1)),
+        // Chapter 1, as the B3dNoMap board shows it, and the diff of chapter 2,
+        // as the GuideDiff board shows it.
+        ("review_cycle_guide_chapter", ReviewView::GuideChapter(0)),
         ("review_cycle_guide_diff", ReviewView::GuideChapterDiff(1)),
         ("review_cycle_draft", ReviewView::Draft),
         ("review_cycle_finding_tab", ReviewView::Item("agent:br-01")),

@@ -641,16 +641,26 @@ Notes (rc/a1-case):
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] The chapter tab shows no small map and no chapter path strip. The chapter bar stays.
-- [ ] The tags (failed cases, file count, added lines) sit under the chapter title.
-- [ ] Each file card shows the guide's picks for it, with their line ranges, headings, reasons and tags, and "Open the diff".
-- [ ] A `sequenceDiagram` block draws participants, lifelines and one arrow for each message.
-- [ ] An `erDiagram` block draws one box for each entity with its fields, and the relations with their labels.
-- [ ] Any other mermaid block is not drawn and does not show in the text. A chapter with no diagram shows the quiet "No diagram" line.
-- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [x] The chapter tab shows no small map and no chapter path strip. The chapter bar stays.
+- [x] The tags (failed cases, file count, added lines) sit under the chapter title.
+- [x] Each file card shows the guide's picks for it, with their line ranges, headings, reasons and tags, and "Open the diff".
+- [x] A `sequenceDiagram` block draws participants, lifelines and one arrow for each message.
+- [x] An `erDiagram` block draws one box for each entity with its fields, and the relations with their labels.
+- [x] Any other mermaid block is not drawn and does not show in the text. A chapter with no diagram shows the quiet "No diagram" line.
+- [x] The visual baselines changed only for the views this ticket changes, on purpose.
 - [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+Notes (rc/a1-guide):
+
+- Seam 1 (`chapter_state.rs`): `ChapterTab` lost `visual` and `lit_parts`; it has `tags` (`ChapterTag`: "1 failed case: AT3" as a problem, "2 files", "+94"). Each `ChapterFile` has `picks` (`ChapterPick`: "32-41", heading, reason, and tags: "2 High findings" for the findings above the floor on its lines, then the failed cases of the acceptance findings on its lines, such as "AT5"). The file problem now reads "Failed case AT3" / "Failed cases AT5, AT8, AT9, X1", as the board.
+- `parse_diagram` gives a `DiagramBody`: `Sequence` (participants with `participant X as Name` and `actor` aliases, messages in order, `-->>` is a reply, orange when the message calls an internal route) or `DataModel` (entities with `{ type name PK }` fields, the comment after a field is not a key; relations such as `A ||--o{ B : label` with their cardinality). Every other kind (`graph`, `flowchart`, `classDiagram`, `stateDiagram`) gives no diagram, and the block and its title line leave the text. Tests with inline text, including an erDiagram.
+- View (`guide_chapter.rs`): one centered column of 720 px. No "Where you are" map; `guide_view::mini_visual` is gone. Title, tags, text, the diagram (sequence: participant boxes, dashed lifelines, one arrow per message, dashed replies; data model: one box per entity in rows of three with its fields, and a labeled line per relation, dashed for `..`) or the dashed "No diagram for this chapter" line, the file cards with their picks and "Open the diff", the concepts, your notes.
+- Seam 2: the note test makes the window tall, because the note field now sits under the files.
+- Visual: `review_cycle_guide_chapter` now renders chapter 1, as the board, baseline updated on purpose. Screenshots: `fixtures/built/a1-26-guide-chapter.png`, and `a1-26-guide-chapter-2-diagram.png` (chapter 2 with its sequence diagram, not a case).
+- Differences from B3dNoMap.dc.html left: AT3 sits on lines 74 to 75 of SKILL.md, so no pick of chapter 1 carries the AT3 tag (the board puts it on 32-41); the pick reasons are the guide's full reasons; the concept has no bold "Shared skills" lead (the guide writes none); inline code has the code background but the UI font (a highlight cannot change the font family); the no-diagram icon is `ListTree`; the case shows "0 of 3 read".
+- Not done: the "Built" board on the claude.ai canvas.
 
 ### 27: Change map on fixed layer rows
 
@@ -658,16 +668,29 @@ Notes (rc/a1-case):
 
 **Blocked by:** None (can start immediately). S3 gives real guides the new fields; until then Zed8 finds the rows from the file paths.
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] The six rows show in the fixed order, with the dashed "packages/ · the product" line under Repo tooling.
-- [ ] A row with no area folds to one line with its paths and "not touched".
-- [ ] Each area box shows its name, path, detail, chapter, mark tag, and its findings and failed cases.
-- [ ] Removed areas are struck through with a dashed red border. Affected areas are yellow, Used areas are gray.
-- [ ] Solid flow links, dashed yellow "affects" links and orange dashed internal-route links are drawn.
-- [ ] The summary sentence sits above the map, and the legend under it shows only the marks and links in use.
-- [ ] A part with no `layer` gets its row from its first file. Old kinds (`existing`, `later`) still load.
-- [ ] Pointing at a chapter lights its areas blue, and a click on an area opens its chapter.
-- [ ] The fixture guide of PR 47233 has the new fields, as on board B4a. A test guide shows all five marks (board B4c).
-- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [x] The six rows show in the fixed order, with the dashed "packages/ · the product" line under Repo tooling.
+- [x] A row with no area folds to one line with its paths and "not touched".
+- [x] Each area box shows its name, path, detail, chapter, mark tag, and its findings and failed cases.
+- [x] Removed areas are struck through with a dashed red border. Affected areas are yellow, Used areas are gray.
+- [x] Solid flow links, dashed yellow "affects" links and orange dashed internal-route links are drawn.
+- [x] The summary sentence sits above the map, and the legend under it shows only the marks and links in use.
+- [x] A part with no `layer` gets its row from its first file. Old kinds (`existing`, `later`) still load.
+- [x] Pointing at a chapter lights its areas blue, and a click on an area opens its chapter.
+- [x] The fixture guide of PR 47233 has the new fields, as on board B4a. A test guide shows all five marks (board B4c).
+- [x] The visual baselines changed only for the views this ticket changes, on purpose.
 - [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+Notes (rc/a1-guide):
+
+- Data (`guide.rs`): `Diagram.summary`, `DiagramPart.layer` and `.path`, `DiagramLink.kind`, all optional.
+- Seam 1 (`review_state.rs`): `Layer` holds the six rows, their names and header paths, and `Layer::of_path`. The rules apply in the order of `sdlc:guided-review`, first match wins: repo tooling (outside `packages/`), database (`@n8n/db/`, `cli/src/databases/`, a `migrations` folder), API (`*.controller.ts`, `controllers/`, `public-api/`, `@n8n/api-types/`, `*.dto.ts`, `dto/`, `modules/mcp/tools/`), editor UI (`packages/frontend/`), engine (`core`, `workflow`, `nodes-base`, `@n8n/nodes-langchain`, `@n8n/task-runner`), then services. Tests for every rule and for overlaps (a migration under `cli/src/databases`, a DTO folder in the frontend, a controller in `packages/core`).
+- `PartKind` is now New, Changed, Removed, Affected, Used (`existing` reads as Used, `later` as New, unknown as Used). `GuidePart` has `layer` (its own, else from its first file, else Services) and `path` (its own, else the folder of its first file without `packages/`). `LinkKind`: Flow, Affects, InternalRoute (any link with internal routes). `GuideVisual` lost `columns`; it has `summary`, `rows` (all six, the parts in the guide's order; an empty row folds) and `legend` (only the marks and link kinds in use, in a fixed order), and `product_unchanged()` for the dashed line's "no file in it changes in this PR".
+- A test guide like board B4c (in test code) covers all five marks, the old kinds, both link kinds and the internal route, a part with no file and no layer, a link to a missing part, the folded rows and the legend.
+- The "Look closely" fact now has one sentence per part that calls internal routes: "harness.mjs calls 5 internal routes of Owner setup, MCP settings and key and OAuth consent that are not a public contract."
+- View (`guide_view.rs`): "Where the change lives" with "fixed n8n layer map · only the layers around the change · 4 files · +697", the summary, the six rows (row header with name and paths; boxes four to a line with name, mark tag, short path, detail and "Ch N", problem chips; a folded row is one line with "not touched"), the dashed "packages/ · the product" line under Repo tooling, then the legend. Each box records its bounds in prepaint; a canvas over the rows draws the links from them (solid, dashed yellow, dashed orange, blue when the chapter is pointed), with their labels. A narrow pane scrolls the map sideways. Pointing at a chapter row or a box lights its boxes; a click on a box opens its chapter (the panel test still passes).
+- Fixture: `guide.diagram` of the PR 47233 guide now matches B4a (the four New parts in Repo tooling, four Used parts in API and controllers, two in Services, the six links of the board with the routes split over the three orange links, the summary). The same change went into the dev copy in `~/workspace/zed-dev-data/review-data/plannotator-guides/` (its `reviewed` kept). The `.orig.json` is untouched.
+- Visual: `review_cycle_guide` and `review_cycle_open_guided_review` baselines updated on purpose. Screenshots: `fixtures/built/a1-27-guide.png`, `a1-27-open-guided-review.png`.
+- Differences from B4aLayerRows.dc.html left: boxes sit left to right in the guide's order, so the Services boxes do not line up under the boxes that call them; the legend shows "Change flows into", because the map has solid links (the board leaves it out), and leaves out Changed, Removed and Affected, which this map does not use; the problem chips are the part's problems ("3 High findings", "4 failed cases", "1 failed case"), and the Used route boxes carry no finding chips (the board shows "gr-02: 400" and "br-01" there, but those findings sit on harness.mjs); the orange is the theme's warning color blended half way to its error color (the theme has no orange); the row and box text sizes follow the theme, so the map is taller than the board; the window is 1280 px wide. B4c is covered by the seam 1 test, not by a visual case.
+- Not done: the "Built" board on the claude.ai canvas.

@@ -11,7 +11,7 @@ use crate::{
     },
     panel_state::PanelState,
     review_round::{Item, Source},
-    review_state::{GuideVisual, above_the_floor, file_name, finding_edit, guide_visual, plural},
+    review_state::{above_the_floor, file_name, finding_edit, plural},
 };
 use std::{collections::BTreeSet, ops::RangeInclusive};
 
@@ -23,23 +23,78 @@ pub struct ChapterParagraph {
     pub warns: bool,
 }
 
-/// One arrow of a chapter diagram, between two of its lanes.
+/// One message of a sequence diagram, between two of its participants.
 #[derive(Clone, Debug, PartialEq)]
-pub struct DiagramStep {
+pub struct SequenceMessage {
     pub from: usize,
     pub to: usize,
     pub text: String,
-    /// The step calls a route that is not a public contract.
+    /// A `-->>` reply, drawn dashed.
+    pub reply: bool,
+    /// The message calls a route that is not a public contract.
     pub warns: bool,
 }
 
-/// The mermaid diagram of a chapter as lanes and arrows: a sequence diagram
-/// keeps its participants, and a flowchart has one lane for each node.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EntityField {
+    pub kind: String,
+    pub name: String,
+    /// `PK`, `FK` or `UK`.
+    pub key: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entity {
+    pub name: String,
+    pub fields: Vec<EntityField>,
+}
+
+/// A relation of a data model, such as `USER ||--o{ PROJECT : owns`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Relation {
+    pub from: usize,
+    pub to: usize,
+    /// The mermaid cardinality, such as `||--o{`.
+    pub cardinality: String,
+    pub label: String,
+}
+
+/// The two kinds of chapter diagram that help to review code: a call order
+/// and a data model.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DiagramBody {
+    Sequence {
+        participants: Vec<String>,
+        messages: Vec<SequenceMessage>,
+    },
+    DataModel {
+        entities: Vec<Entity>,
+        relations: Vec<Relation>,
+    },
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChapterDiagram {
     pub title: String,
-    pub lanes: Vec<String>,
-    pub steps: Vec<DiagramStep>,
+    pub body: DiagramBody,
+}
+
+/// A tag under the chapter title. A problem tag (a failed case) shows red.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChapterTag {
+    pub text: String,
+    pub problem: bool,
+}
+
+/// One of the guide's picks on a file of the chapter.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChapterPick {
+    /// "32-41", or "1" for one line.
+    pub lines: String,
+    pub heading: String,
+    pub reason: String,
+    /// The findings and the failed cases on its lines: "2 High findings", "AT5".
+    pub tags: Vec<String>,
 }
 
 /// A file of the chapter, with the problems that the other reviews found on it.
@@ -51,8 +106,9 @@ pub struct ChapterFile {
     pub dir: String,
     pub added: Option<u32>,
     pub summary: String,
-    /// "3 High findings: lines 97, 99, 161" and "Failed cases: AT5, AT8".
+    /// "3 High findings: lines 97, 99, 161" and "Failed cases AT5, AT8".
     pub problems: Vec<String>,
+    pub picks: Vec<ChapterPick>,
 }
 
 /// What the main button of the chapter tab opens after it marks the chapter read.
@@ -74,8 +130,8 @@ pub struct ChapterTab {
     /// The chapter before and after, from 0, with "1 · The skill and its plugin link".
     pub previous: Option<(usize, String)>,
     pub next: Option<(usize, String)>,
-    /// The visual of the whole PR. The parts of this chapter are lit.
-    pub visual: Option<GuideVisual>,
+    /// "1 failed case: AT3", "2 files", "+94".
+    pub tags: Vec<ChapterTag>,
     pub paragraphs: Vec<ChapterParagraph>,
     pub diagram: Option<ChapterDiagram>,
     pub concepts: Vec<String>,
@@ -88,16 +144,6 @@ pub struct ChapterTab {
     /// "Mark as read, go to chapter 3".
     pub main_button: String,
     pub main_next: ChapterNext,
-}
-
-impl ChapterTab {
-    /// The parts of the visual that this chapter explains.
-    pub fn lit_parts(&self) -> Vec<usize> {
-        self.visual
-            .as_ref()
-            .map(|visual| visual.parts_of_chapter(self.chapter + 1))
-            .unwrap_or_default()
-    }
 }
 
 /// The title of your note on a chapter in the review draft.
@@ -139,101 +185,160 @@ fn step_calls(text: &str, route: &str) -> bool {
     !parts.is_empty() && parts.iter().all(|part| words.contains(part))
 }
 
-fn lane(lanes: &mut Vec<String>, name: &str) -> usize {
-    match lanes.iter().position(|existing| existing == name) {
+fn index_of(names: &mut Vec<String>, name: &str) -> usize {
+    match names.iter().position(|existing| existing == name) {
         Some(ix) => ix,
         None => {
-            lanes.push(name.to_string());
-            lanes.len() - 1
+            names.push(name.to_string());
+            names.len() - 1
         }
     }
 }
 
-/// A mermaid sequence diagram or flowchart as lanes and steps.
-fn parse_mermaid(source: &str, routes: &[String]) -> Option<(Vec<String>, Vec<DiagramStep>)> {
+fn parse_sequence<'a>(
+    lines: impl Iterator<Item = &'a str>,
+    routes: &[String],
+) -> Option<DiagramBody> {
+    let mut participants: Vec<String> = Vec::new();
+    let mut aliases: Vec<(String, String)> = Vec::new();
+    let mut messages = Vec::new();
+    for line in lines {
+        if let Some(rest) = line
+            .strip_prefix("participant ")
+            .or_else(|| line.strip_prefix("actor "))
+        {
+            let (id, name) = match rest.split_once(" as ") {
+                Some((id, name)) => (id.trim(), name.trim()),
+                None => (rest.trim(), rest.trim()),
+            };
+            aliases.push((id.to_string(), name.to_string()));
+            index_of(&mut participants, name);
+            continue;
+        }
+        let Some((arrow, text)) = line.split_once(':') else {
+            continue;
+        };
+        let Some(arrow_at) = arrow.find(['-', '=']) else {
+            continue;
+        };
+        let from = arrow[..arrow_at].trim();
+        let link = &arrow[arrow_at..];
+        let to = link
+            .trim_start_matches(['-', '>', 'x', ')', '=', '+'])
+            .trim();
+        if from.is_empty() || to.is_empty() {
+            continue;
+        }
+        let name = |id: &str| {
+            aliases
+                .iter()
+                .find(|(alias, _)| alias == id)
+                .map_or(id.to_string(), |(_, name)| name.clone())
+        };
+        let from = index_of(&mut participants, &name(from));
+        let to = index_of(&mut participants, &name(to));
+        let text = text.trim().to_string();
+        messages.push(SequenceMessage {
+            from,
+            to,
+            reply: link.starts_with("--"),
+            warns: routes.iter().any(|route| step_calls(&text, route)),
+            text,
+        });
+    }
+    (!messages.is_empty()).then_some(DiagramBody::Sequence {
+        participants,
+        messages,
+    })
+}
+
+fn entity_index(entities: &mut Vec<Entity>, name: &str) -> usize {
+    match entities.iter().position(|entity| entity.name == name) {
+        Some(ix) => ix,
+        None => {
+            entities.push(Entity {
+                name: name.to_string(),
+                fields: Vec::new(),
+            });
+            entities.len() - 1
+        }
+    }
+}
+
+fn parse_data_model<'a>(lines: impl Iterator<Item = &'a str>) -> Option<DiagramBody> {
+    let mut entities: Vec<Entity> = Vec::new();
+    let mut relations = Vec::new();
+    let mut open: Option<usize> = None;
+    for line in lines {
+        if let Some(entity) = open {
+            if line.starts_with('}') {
+                open = None;
+                continue;
+            }
+            let mut tokens = line.split_whitespace();
+            let (Some(kind), Some(name)) = (tokens.next(), tokens.next()) else {
+                continue;
+            };
+            let key = tokens
+                .next()
+                .filter(|token| !token.starts_with('"'))
+                .map(str::to_string);
+            if let Some(entity) = entities.get_mut(entity) {
+                entity.fields.push(EntityField {
+                    kind: kind.to_string(),
+                    name: name.to_string(),
+                    key,
+                });
+            }
+            continue;
+        }
+        if let Some(name) = line.strip_suffix('{') {
+            let name = name.trim();
+            if !name.is_empty() && !name.contains(char::is_whitespace) {
+                open = Some(entity_index(&mut entities, name));
+            }
+            continue;
+        }
+        let (relation, label) = match line.split_once(':') {
+            Some((relation, label)) => (relation, label.trim().trim_matches('"').trim()),
+            None => (line, ""),
+        };
+        let tokens: Vec<&str> = relation.split_whitespace().collect();
+        let [from, cardinality, to] = tokens.as_slice() else {
+            continue;
+        };
+        if !cardinality.contains("--") && !cardinality.contains("..") {
+            continue;
+        }
+        let from = entity_index(&mut entities, from);
+        let to = entity_index(&mut entities, to);
+        relations.push(Relation {
+            from,
+            to,
+            cardinality: cardinality.to_string(),
+            label: label.to_string(),
+        });
+    }
+    (!entities.is_empty()).then_some(DiagramBody::DataModel {
+        entities,
+        relations,
+    })
+}
+
+/// A mermaid `sequenceDiagram` or `erDiagram`. Any other kind draws nothing.
+pub(crate) fn parse_diagram(source: &str, routes: &[String]) -> Option<DiagramBody> {
     let mut lines = source
         .lines()
         .map(str::trim)
-        .filter(|line| !line.is_empty());
+        .filter(|line| !line.is_empty() && !line.starts_with("%%"));
     let kind = lines.next()?;
-    let mut lanes: Vec<String> = Vec::new();
-    let mut steps = Vec::new();
-    let warns = |text: &str| routes.iter().any(|route| step_calls(text, route));
     if kind.starts_with("sequenceDiagram") {
-        let mut aliases: Vec<(String, String)> = Vec::new();
-        for line in lines {
-            if let Some(rest) = line
-                .strip_prefix("participant ")
-                .or_else(|| line.strip_prefix("actor "))
-            {
-                let (id, name) = match rest.split_once(" as ") {
-                    Some((id, name)) => (id.trim(), name.trim()),
-                    None => (rest.trim(), rest.trim()),
-                };
-                aliases.push((id.to_string(), name.to_string()));
-                lane(&mut lanes, name);
-                continue;
-            }
-            let Some((arrow, text)) = line.split_once(':') else {
-                continue;
-            };
-            let Some(arrow_at) = arrow.find(['-', '=']) else {
-                continue;
-            };
-            let from = arrow[..arrow_at].trim();
-            let to = arrow[arrow_at..]
-                .trim_start_matches(['-', '>', 'x', ')', '=', '+'])
-                .trim();
-            if from.is_empty() || to.is_empty() {
-                continue;
-            }
-            let name = |id: &str| {
-                aliases
-                    .iter()
-                    .find(|(alias, _)| alias == id)
-                    .map_or(id.to_string(), |(_, name)| name.clone())
-            };
-            let from = lane(&mut lanes, &name(from));
-            let to = lane(&mut lanes, &name(to));
-            let text = text.trim().to_string();
-            steps.push(DiagramStep {
-                from,
-                to,
-                warns: warns(&text),
-                text,
-            });
-        }
-    } else if kind.starts_with("graph") || kind.starts_with("flowchart") {
-        for line in lines {
-            let tokens: Vec<&str> = line.split_whitespace().collect();
-            if tokens.len() < 3 {
-                continue;
-            }
-            let (Some(from), Some(to)) = (tokens.first(), tokens.last()) else {
-                continue;
-            };
-            let middle = tokens[1..tokens.len() - 1].join(" ");
-            if !middle.contains("--") && !middle.contains("==") && !middle.contains(".-") {
-                continue;
-            }
-            let text = middle
-                .split('|')
-                .nth(1)
-                .map(|label| label.trim().to_string())
-                .unwrap_or_default();
-            let from = lane(&mut lanes, from);
-            let to = lane(&mut lanes, to);
-            steps.push(DiagramStep {
-                from,
-                to,
-                warns: warns(&text),
-                text,
-            });
-        }
+        parse_sequence(lines, routes)
+    } else if kind.starts_with("erDiagram") {
+        parse_data_model(lines)
     } else {
-        return None;
+        None
     }
-    (!steps.is_empty()).then_some((lanes, steps))
 }
 
 /// The chapter overview split into its text, its diagram and its concepts.
@@ -283,7 +388,7 @@ fn split_overview(
         if let Some(body) = trimmed.strip_prefix("```mermaid") {
             let body = body.trim_end().trim_end_matches("```");
             if diagram.is_none()
-                && let Some((lanes, steps)) = parse_mermaid(body, routes)
+                && let Some(body) = parse_diagram(body, routes)
             {
                 let title = ix
                     .checked_sub(1)
@@ -291,12 +396,11 @@ fn split_overview(
                     .map(|before| before.trim())
                     .filter(|before| before.ends_with(':') && !before.contains('\n'))
                     .map(|before| before.trim_end_matches(':').to_string())
-                    .unwrap_or_else(|| "How the parts connect".to_string());
-                diagram = Some(ChapterDiagram {
-                    title,
-                    lanes,
-                    steps,
-                });
+                    .unwrap_or_else(|| match body {
+                        DiagramBody::Sequence { .. } => "The call order".to_string(),
+                        DiagramBody::DataModel { .. } => "The data model".to_string(),
+                    });
+                diagram = Some(ChapterDiagram { title, body });
             }
             continue;
         }
@@ -397,9 +501,117 @@ fn file_problems(state: &PanelState, path: &str) -> Vec<String> {
         .filter(|case| failed.contains(case))
         .collect();
     if !cases.is_empty() {
-        problems.push(format!("Failed cases: {}", cases.join(", ")));
+        let name = if cases.len() == 1 {
+            "Failed case"
+        } else {
+            "Failed cases"
+        };
+        problems.push(format!("{name} {}", cases.join(", ")));
     }
     problems
+}
+
+/// The findings above the floor and the failed cases on lines `first` to `last` of `path`.
+fn pick_tags(state: &PanelState, path: &str, first: u32, last: u32) -> Vec<String> {
+    let overlaps = |start: u32, end: u32| start <= last && end >= first;
+    let mut tags = Vec::new();
+    if let Some(saved) = &state.agent_saved {
+        let on_lines: Vec<_> = above_the_floor(&saved.findings)
+            .into_iter()
+            .filter(|finding| finding.file_path.as_deref() == Some(path))
+            .filter(|finding| {
+                finding.line_start.is_some_and(|start| {
+                    overlaps(start, finding.line_end.unwrap_or(start).max(start))
+                })
+            })
+            .collect();
+        for severity in ["Critical", "High"] {
+            let count = on_lines
+                .iter()
+                .filter(|finding| finding.severity.as_deref() == Some(severity))
+                .count();
+            if count > 0 {
+                tags.push(plural(
+                    count,
+                    &format!("{severity} finding"),
+                    &format!("{severity} findings"),
+                ));
+            }
+        }
+    }
+    let failed = failed_cases(state);
+    let mut cases: Vec<&str> = state
+        .acceptance_finding_lines
+        .iter()
+        .filter(|finding| finding.file == path && overlaps(finding.line, finding.end_line))
+        .flat_map(|finding| finding.cases.iter().map(String::as_str))
+        .filter(|case| failed.contains(case))
+        .collect();
+    cases.sort_unstable();
+    cases.dedup();
+    tags.extend(cases.into_iter().map(str::to_string));
+    tags
+}
+
+fn file_picks(state: &PanelState, section: &GuideSection, path: &str) -> Vec<ChapterPick> {
+    section
+        .picks
+        .iter()
+        .filter(|pick| pick.file == path)
+        .map(|pick| {
+            let last = pick.line_end.max(pick.line_start);
+            ChapterPick {
+                lines: if last == pick.line_start {
+                    pick.line_start.to_string()
+                } else {
+                    format!("{}-{last}", pick.line_start)
+                },
+                heading: pick.heading.clone(),
+                reason: pick.reason.replace('`', ""),
+                tags: pick_tags(state, path, pick.line_start, last),
+            }
+        })
+        .collect()
+}
+
+/// "1 failed case: AT3", "2 files" and "+94".
+fn chapter_tags(state: &PanelState, section: &GuideSection) -> Vec<ChapterTag> {
+    let failed = failed_cases(state);
+    let mut cases: Vec<&str> = section
+        .diffs
+        .iter()
+        .filter_map(|diff| state.acceptance_findings.get(&diff.file))
+        .flatten()
+        .map(String::as_str)
+        .filter(|case| failed.contains(case))
+        .collect();
+    cases.sort_unstable();
+    cases.dedup();
+    let mut tags = Vec::new();
+    if !cases.is_empty() {
+        tags.push(ChapterTag {
+            text: format!(
+                "{}: {}",
+                plural(cases.len(), "failed case", "failed cases"),
+                cases.join(", ")
+            ),
+            problem: true,
+        });
+    }
+    tags.push(ChapterTag {
+        text: plural(section.diffs.len(), "file", "files"),
+        problem: false,
+    });
+    let added: Option<u32> = section
+        .diffs
+        .iter()
+        .filter_map(|diff| state.file_stats.get(&diff.file).map(|stat| stat.added))
+        .reduce(|total, added| total + added);
+    tags.extend(added.map(|added| ChapterTag {
+        text: format!("+{added}"),
+        problem: false,
+    }));
+    tags
 }
 
 /// Your notes on chapter `chapter` in the open round of the draft.
@@ -447,6 +659,7 @@ pub fn chapter_tab(state: &PanelState, chapter: usize) -> Option<ChapterTab> {
                 added: state.file_stats.get(&diff.file).map(|stat| stat.added),
                 summary: diff.summary.replace('`', ""),
                 problems: file_problems(state, &diff.file),
+                picks: file_picks(state, section, &diff.file),
             }
         })
         .collect();
@@ -480,10 +693,7 @@ pub fn chapter_tab(state: &PanelState, chapter: usize) -> Option<ChapterTab> {
             .sections
             .get(chapter + 1)
             .map(|after| (chapter + 1, chapter_name(chapter + 1, after))),
-        visual: guide
-            .diagram
-            .as_ref()
-            .map(|diagram| guide_visual(state, diagram)),
+        tags: chapter_tags(state, section),
         paragraphs,
         diagram,
         concepts,
@@ -725,6 +935,10 @@ mod tests {
 
     const HARNESS: &str = ".agents/skills/context-mcp-qa/scripts/harness.mjs";
 
+    fn tag_texts(tab: &ChapterTab) -> Vec<&str> {
+        tab.tags.iter().map(|tag| tag.text.as_str()).collect()
+    }
+
     fn state_of(target: &str) -> Option<(FixtureReview, PanelState)> {
         let Some(review) = FixtureReview::load(target).expect("load the fixture") else {
             eprintln!("skipped: zed8/review-cycle/fixtures is missing");
@@ -764,9 +978,15 @@ mod tests {
 
         let diagram = tab.diagram.as_ref().expect("the sequence diagram");
         assert_eq!(diagram.title, "The instance lifecycle");
-        assert_eq!(diagram.lanes, vec!["harness", "n8n"]);
-        let steps: Vec<(&str, usize, usize, bool)> = diagram
-            .steps
+        let DiagramBody::Sequence {
+            participants,
+            messages,
+        } = &diagram.body
+        else {
+            panic!("a sequence diagram, not {:?}", diagram.body);
+        };
+        assert_eq!(participants, &vec!["harness", "n8n"]);
+        let steps: Vec<(&str, usize, usize, bool)> = messages
             .iter()
             .map(|step| (step.text.as_str(), step.from, step.to, step.warns))
             .collect();
@@ -786,7 +1006,56 @@ mod tests {
         assert!(tab.concepts[0].starts_with("`availableInMCP` is a workflow setting."));
 
         assert_eq!(
-            tab.files,
+            tag_texts(&tab),
+            vec!["4 failed cases: AT5, AT8, AT9, X1", "1 file", "+480"]
+        );
+        assert!(tab.tags[0].problem && !tab.tags[1].problem);
+        let picks: Vec<(&str, &str, Vec<String>)> = tab.files[0]
+            .picks
+            .iter()
+            .map(|pick| {
+                (
+                    pick.lines.as_str(),
+                    pick.heading.as_str(),
+                    pick.tags.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            picks,
+            vec![
+                (
+                    "94-99",
+                    "How n8n starts",
+                    vec![
+                        "2 High findings".to_string(),
+                        "AT5".to_string(),
+                        "AT9".to_string()
+                    ]
+                ),
+                (
+                    "156-164",
+                    "MCP access",
+                    vec!["1 High finding".to_string(), "X1".to_string()]
+                ),
+                ("182-194", "Owner setup", vec![]),
+            ]
+        );
+        assert_eq!(
+            tab.files[0].picks[1].reason,
+            "Reads the API key on every call."
+        );
+        let files_without_picks: Vec<ChapterFile> = tab
+            .files
+            .iter()
+            .cloned()
+            .map(|file| ChapterFile {
+                picks: Vec::new(),
+                ..file
+            })
+            .collect();
+        assert_eq!(
+            files_without_picks,
             vec![ChapterFile {
                 path: HARNESS.to_string(),
                 name: "harness.mjs".to_string(),
@@ -795,8 +1064,9 @@ mod tests {
                 summary: "New harness module with eight exports for scenario scripts.".to_string(),
                 problems: vec![
                     "3 High findings: lines 97, 99, 161".to_string(),
-                    "Failed cases: AT5, AT8, AT9, X1".to_string(),
+                    "Failed cases AT5, AT8, AT9, X1".to_string(),
                 ],
+                picks: Vec::new(),
             }]
         );
         assert_eq!(tab.read_line, "0 of 3 read");
@@ -806,49 +1076,40 @@ mod tests {
     }
 
     #[test]
-    fn chapter_2_sits_on_the_harness_of_the_small_visual() {
-        let Some((_review, state)) = state_of("pr-47233") else {
-            return;
-        };
-        let tab = chapter_tab(&state, 1).expect("chapter 2");
-        let visual = tab.visual.as_ref().expect("the visual");
-        let lit: Vec<&str> = tab
-            .lit_parts()
-            .into_iter()
-            .map(|ix| visual.parts[ix].id.as_str())
-            .collect();
-        assert_eq!(lit, vec!["harness"]);
-    }
-
-    #[test]
-    fn a_flowchart_has_one_lane_per_node_and_the_last_chapter_goes_back_to_the_guide() {
+    fn chapter_1_has_its_tags_and_picks_and_draws_no_flowchart() {
         let Some((_review, mut state)) = state_of("pr-47233") else {
             return;
         };
         let tab = chapter_tab(&state, 0).expect("chapter 1");
-        let diagram = tab.diagram.as_ref().expect("the flowchart");
-        assert_eq!(
-            diagram.lanes,
-            vec![
-                "SKILL.md",
-                "smoke.mjs",
-                "scenario",
-                "harness.mjs",
-                "n8n",
-                "cli_deps"
-            ]
+        assert_eq!(tab.diagram, None, "a flowchart is not drawn");
+        assert!(
+            tab.paragraphs
+                .iter()
+                .all(|paragraph| !paragraph.text.contains("graph LR")
+                    && !paragraph.text.contains("```")),
+            "the flowchart block is not in the text"
         );
-        assert_eq!(diagram.steps.len(), 6);
         assert_eq!(
-            (
-                diagram.steps[0].from,
-                diagram.steps[0].to,
-                diagram.steps[0].text.as_str()
-            ),
-            (0, 1, "new")
+            tag_texts(&tab),
+            vec!["1 failed case: AT3", "2 files", "+94"]
         );
         assert_eq!(tab.previous, None);
         assert_eq!(tab.files.len(), 2);
+        assert_eq!(tab.files[0].problems, vec!["Failed case AT3"]);
+        let picks: Vec<(&str, &str)> = tab.files[0]
+            .picks
+            .iter()
+            .map(|pick| (pick.lines.as_str(), pick.heading.as_str()))
+            .collect();
+        assert_eq!(
+            picks,
+            vec![
+                ("32-41", "The harness exports"),
+                ("43-46", "Client or bare request"),
+                ("62-68", "Where the scenario script lives"),
+            ]
+        );
+        assert_eq!(tab.files[1].picks[0].lines, "1");
         assert!(
             tab.paragraphs
                 .iter()
@@ -864,6 +1125,124 @@ mod tests {
         assert_eq!(last.main_button, "Mark as read, back to the guide");
         assert_eq!(last.main_next, ChapterNext::Guide);
         assert_eq!(chapter_tab(&state, 3), None);
+    }
+
+    #[test]
+    fn a_sequence_diagram_keeps_its_aliases_replies_and_internal_routes() {
+        let body = parse_diagram(
+            "sequenceDiagram\n  participant E as Editor UI\n  participant C as Controller\n  actor U\n  U->>E: open the canvas\n  E->>C: POST owner setup\n  C-->>E: 200 with the owner\n",
+            &["/rest/owner/setup".to_string()],
+        );
+        assert_eq!(
+            body,
+            Some(DiagramBody::Sequence {
+                participants: vec![
+                    "Editor UI".to_string(),
+                    "Controller".to_string(),
+                    "U".to_string()
+                ],
+                messages: vec![
+                    SequenceMessage {
+                        from: 2,
+                        to: 0,
+                        text: "open the canvas".to_string(),
+                        reply: false,
+                        warns: false,
+                    },
+                    SequenceMessage {
+                        from: 0,
+                        to: 1,
+                        text: "POST owner setup".to_string(),
+                        reply: false,
+                        warns: true,
+                    },
+                    SequenceMessage {
+                        from: 1,
+                        to: 0,
+                        text: "200 with the owner".to_string(),
+                        reply: true,
+                        warns: false,
+                    },
+                ],
+            })
+        );
+    }
+
+    #[test]
+    fn a_data_model_has_its_entities_fields_and_relations() {
+        let body = parse_diagram(
+            "erDiagram\n    USER ||--o{ PROJECT_RELATION : \"has\"\n    PROJECT ||--o{ PROJECT_RELATION : grants\n    USER {\n        string id PK\n        string email\n    }\n    PROJECT {\n        string id PK\n        string name \"shown in the sidebar\"\n    }\n    PROJECT_RELATION {\n        string userId FK\n        string projectId FK\n        string role\n    }\n",
+            &[],
+        );
+        let Some(DiagramBody::DataModel {
+            entities,
+            relations,
+        }) = body
+        else {
+            panic!("a data model, not {body:?}");
+        };
+        let names: Vec<&str> = entities.iter().map(|entity| entity.name.as_str()).collect();
+        assert_eq!(names, vec!["USER", "PROJECT_RELATION", "PROJECT"]);
+        assert_eq!(
+            entities[0].fields,
+            vec![
+                EntityField {
+                    kind: "string".to_string(),
+                    name: "id".to_string(),
+                    key: Some("PK".to_string()),
+                },
+                EntityField {
+                    kind: "string".to_string(),
+                    name: "email".to_string(),
+                    key: None,
+                },
+            ]
+        );
+        assert_eq!(entities[2].fields[1].key, None, "a comment is not a key");
+        assert_eq!(entities[1].fields.len(), 3);
+        assert_eq!(
+            relations,
+            vec![
+                Relation {
+                    from: 0,
+                    to: 1,
+                    cardinality: "||--o{".to_string(),
+                    label: "has".to_string(),
+                },
+                Relation {
+                    from: 2,
+                    to: 1,
+                    cardinality: "||--o{".to_string(),
+                    label: "grants".to_string(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn other_mermaid_kinds_draw_nothing_and_leave_the_text() {
+        assert_eq!(parse_diagram("graph LR\nA --> B\n", &[]), None);
+        assert_eq!(parse_diagram("flowchart TD\nA --> B\n", &[]), None);
+        assert_eq!(parse_diagram("classDiagram\nA <|-- B\n", &[]), None);
+        assert_eq!(parse_diagram("sequenceDiagram\n", &[]), None);
+
+        let (paragraphs, diagram, _) = split_overview(
+            "Before.\n\nThe states:\n\n```mermaid\nstateDiagram-v2\n[*] --> Open\n```\n\nAfter.",
+            &[],
+        );
+        assert_eq!(diagram, None);
+        let texts: Vec<&str> = paragraphs
+            .iter()
+            .map(|paragraph| paragraph.text.as_str())
+            .collect();
+        assert_eq!(texts, vec!["Before.", "After."]);
+
+        let (_, diagram, _) = split_overview(
+            "The tables:\n\n```mermaid\nerDiagram\nA ||--|{ B : holds\n```",
+            &[],
+        );
+        let diagram = diagram.expect("the data model");
+        assert_eq!(diagram.title, "The tables");
     }
 
     fn harness_file(review: &FixtureReview) -> DiffFile {

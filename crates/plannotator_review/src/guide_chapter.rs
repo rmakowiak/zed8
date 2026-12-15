@@ -1,20 +1,24 @@
-//! A chapter of the guided review in its own tab: where it sits on a small
-//! copy of the visual, its text, its diagram drawn natively, its concepts
-//! and files, and a note field that writes to the review draft. "Open the
+//! A chapter of the guided review in its own tab, as one reading column:
+//! its text, its sequence or data model diagram drawn natively, its files
+//! with the guide's picks, its concepts, and a note field that writes to the
+//! review draft. "Open the
 //! diff" shows a file of the chapter with the guide's picks, the folds, the
 //! internal route bars and the finding cards.
 
 use crate::{
-    chapter_state::{ChapterDiagram, ChapterFile, ChapterNext, ChapterTab, DiffShow},
+    chapter_state::{
+        ChapterDiagram, ChapterFile, ChapterNext, ChapterPick, ChapterTab, DiagramBody, DiffShow,
+        Entity as DataEntity, Relation, SequenceMessage,
+    },
     guide_diff::{DiffFile, GuideDiff},
-    guide_view::{code_spans, mini_visual},
+    guide_view::code_spans,
     panel::ReviewPanel,
 };
 use editor::Editor;
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, IntoElement, PathBuilder, Pixels, Render, SharedString, StyledText,
-    TextAlign, TextRun, WeakEntity, Window, canvas, point, px,
+    Focusable, FontWeight, HighlightStyle, IntoElement, PathBuilder, Pixels, Render, SharedString,
+    StyledText, TextAlign, TextRun, WeakEntity, Window, canvas, point, px,
 };
 use std::ops::RangeInclusive;
 use ui::{TintColor, prelude::*};
@@ -24,9 +28,15 @@ use workspace::{
     item::{ItemEvent, TabContentParams},
 };
 
-const DIAGRAM_HEADER: f32 = 26.;
-const DIAGRAM_STEP: f32 = 26.;
+const CHAPTER_COLUMN: f32 = 720.;
+const SEQUENCE_HEADER: f32 = 30.;
+const SEQUENCE_STEP: f32 = 26.;
 const DIAGRAM_PADDING_X: f32 = 14.;
+const ENTITY_WIDTH: f32 = 190.;
+const ENTITY_HEADER: f32 = 24.;
+const ENTITY_FIELD: f32 = 18.;
+const ENTITY_GAP_Y: f32 = 36.;
+const ENTITIES_PER_ROW: usize = 3;
 
 /// The file of the chapter that the diff shows, and how.
 struct DiffMode {
@@ -225,147 +235,146 @@ impl GuideChapterView {
             ))
     }
 
-    fn section_label(text: &'static str) -> impl IntoElement {
-        Label::new(text.to_uppercase())
+    fn section_label(text: impl Into<SharedString>) -> impl IntoElement {
+        Label::new(text)
             .size(LabelSize::XSmall)
-            .color(Color::Placeholder)
+            .weight(FontWeight::MEDIUM)
+            .color(Color::Muted)
+    }
+
+    fn tag(text: String, problem: bool, cx: &App) -> impl IntoElement {
+        let colors = cx.theme().colors();
+        let status = cx.theme().status();
+        div()
+            .flex_none()
+            .px(px(3.5))
+            .rounded(px(3.5))
+            .border_1()
+            .map(|this| {
+                if problem {
+                    this.border_color(status.error.opacity(0.33))
+                } else {
+                    this.border_color(colors.border_variant)
+                        .bg(colors.element_background)
+                }
+            })
+            .child(
+                Label::new(text)
+                    .size(LabelSize::XSmall)
+                    .color(if problem { Color::Error } else { Color::Muted })
+                    .single_line(),
+            )
     }
 
     fn render_text(text: &str, cx: &App) -> impl IntoElement {
         let (plain, highlights) = code_spans(text, cx.theme().colors().element_background);
         div()
-            .text_size(rems(0.875))
-            .line_height(px(20.))
+            .text_size(px(13.))
+            .line_height(px(21.))
             .text_color(cx.theme().colors().text)
             .child(StyledText::new(plain).with_highlights(highlights))
     }
 
-    fn render_diagram(diagram: &ChapterDiagram, cx: &App) -> AnyElement {
+    fn render_no_diagram(cx: &App) -> AnyElement {
         let colors = cx.theme().colors();
-        let status = cx.theme().status();
-        let line_color = colors.text_placeholder;
-        let lane_color = colors.border;
-        let label_color = colors.text_muted;
-        let name_color = colors.text;
-        let warn_color = status.warning;
-        let font = theme::theme_settings(cx).ui_font(cx).clone();
-        let height = DIAGRAM_HEADER + diagram.steps.len() as f32 * DIAGRAM_STEP + 8.;
-        let diagram = diagram.clone();
-        let painted = canvas(
-            |_, _, _| {},
-            move |bounds: Bounds<Pixels>, _, window, cx| {
-                let lanes = diagram.lanes.len().max(1);
-                let inner = f32::from(bounds.size.width) - 2. * DIAGRAM_PADDING_X;
-                // Each lane sits in the middle of its share of the width.
-                let lane_x = |lane: usize| {
-                    bounds.left()
-                        + px(DIAGRAM_PADDING_X + inner * (lane as f32 + 0.5) / lanes as f32)
-                };
-                let shape = |text: &str, size: Pixels, color, window: &mut Window| {
-                    let run = TextRun {
-                        len: text.len(),
-                        font: font.clone(),
-                        color,
-                        background_color: None,
-                        underline: None,
-                        strikethrough: None,
-                    };
-                    window
-                        .text_system()
-                        .shape_line(text.to_string().into(), size, &[run], None)
-                };
-                for (ix, name) in diagram.lanes.iter().enumerate() {
-                    let x = lane_x(ix);
-                    let shaped = shape(name, px(12.), name_color, window);
-                    shaped
-                        .paint(
-                            point(x - shaped.width / 2., bounds.top() + px(4.)),
-                            px(16.),
-                            TextAlign::Left,
-                            None,
-                            window,
-                            cx,
-                        )
-                        .log_err();
-                    let mut y = bounds.top() + px(DIAGRAM_HEADER);
-                    while y < bounds.bottom() - px(4.) {
-                        window.paint_quad(gpui::fill(
-                            Bounds {
-                                origin: point(x, y),
-                                size: gpui::size(px(1.), px(3.)),
-                            },
-                            lane_color,
-                        ));
-                        y += px(6.);
-                    }
-                }
-                for (ix, step) in diagram.steps.iter().enumerate() {
-                    let top = bounds.top() + px(DIAGRAM_HEADER + ix as f32 * DIAGRAM_STEP);
-                    let line_y = top + px(DIAGRAM_STEP - 5.);
-                    let (start, end) = (lane_x(step.from), lane_x(step.to));
-                    let color = if step.warns { warn_color } else { line_color };
-                    let forward = end >= start;
-                    let mut stroke = PathBuilder::stroke(px(1.3));
-                    stroke.move_to(point(start, line_y));
-                    stroke.line_to(point(end, line_y));
-                    if let Ok(path) = stroke.build() {
-                        window.paint_path(path, color);
-                    }
-                    let back = if forward { px(-7.) } else { px(7.) };
-                    let mut head = PathBuilder::fill();
-                    head.add_polygon(
-                        &[
-                            point(end, line_y),
-                            point(end + back, line_y - px(4.)),
-                            point(end + back, line_y + px(4.)),
-                        ],
-                        true,
-                    );
-                    if let Ok(path) = head.build() {
-                        window.paint_path(path, color);
-                    }
-                    if !step.text.is_empty() {
-                        let shaped = shape(
-                            &step.text,
-                            px(10.5),
-                            if step.warns { warn_color } else { label_color },
-                            window,
-                        );
-                        let middle = (start + end) / 2.;
-                        shaped
-                            .paint(
-                                point(middle - shaped.width / 2., top + px(2.)),
-                                px(13.),
-                                TextAlign::Left,
-                                None,
-                                window,
-                                cx,
-                            )
-                            .log_err();
-                    }
-                }
-            },
-        )
-        .w_full()
-        .h(px(height));
-        div()
+        h_flex()
             .w_full()
-            .py(px(10.5))
+            .gap(px(8.))
+            .px(px(10.))
+            .py(px(7.))
             .rounded(px(5.25))
             .border_1()
-            .border_color(colors.border_variant)
-            .bg(colors.surface_background)
-            .child(painted)
+            .border_dashed()
+            .border_color(colors.border)
+            .child(
+                Icon::new(IconName::ListTree)
+                    .size(IconSize::XSmall)
+                    .color(Color::Muted),
+            )
+            .child(
+                Label::new(
+                    "No diagram for this chapter: it has no call order and no data model to check.",
+                )
+                .size(LabelSize::Small)
+                .color(Color::Muted),
+            )
             .into_any_element()
+    }
+
+    fn render_diagram(diagram: &ChapterDiagram, cx: &App) -> AnyElement {
+        let colors = cx.theme().colors();
+        let painted = match &diagram.body {
+            DiagramBody::Sequence {
+                participants,
+                messages,
+            } => sequence_canvas(participants.clone(), messages.clone(), cx),
+            DiagramBody::DataModel {
+                entities,
+                relations,
+            } => data_model_canvas(entities.clone(), relations.clone(), cx),
+        };
+        v_flex()
+            .w_full()
+            .gap(px(5.25))
+            .child(Self::section_label(diagram.title.clone()))
+            .child(
+                div()
+                    .w_full()
+                    .py(px(10.5))
+                    .rounded(px(5.25))
+                    .border_1()
+                    .border_color(colors.border_variant)
+                    .bg(colors.surface_background)
+                    .child(painted),
+            )
+            .into_any_element()
+    }
+
+    fn render_pick(pick: &ChapterPick, cx: &App) -> impl IntoElement {
+        let colors = cx.theme().colors();
+        h_flex()
+            .w_full()
+            .items_start()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(54.))
+                    .font_buffer(cx)
+                    .text_size(px(10.5))
+                    .line_height(px(17.))
+                    .text_color(colors.text_accent)
+                    .child(pick.lines.clone()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(12.25))
+                    .line_height(px(17.))
+                    .child(
+                        StyledText::new(format!("{} · {}", pick.heading, pick.reason))
+                            .with_highlights([(
+                                0..pick.heading.len(),
+                                HighlightStyle {
+                                    font_weight: Some(FontWeight::MEDIUM),
+                                    color: Some(colors.text),
+                                    ..Default::default()
+                                },
+                            )]),
+                    )
+                    .text_color(colors.text_muted),
+            )
+            .children(pick.tags.iter().map(|tag| Self::tag(tag.clone(), true, cx)))
     }
 
     fn render_file(&self, ix: usize, file: &ChapterFile, cx: &Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors();
         let status = cx.theme().status();
         let path = file.path.clone();
-        h_flex()
+        v_flex()
             .w_full()
-            .gap(px(10.5))
+            .gap(px(5.))
             .px(px(10.5))
             .py(px(9.))
             .rounded(px(5.25))
@@ -373,72 +382,79 @@ impl GuideChapterView {
             .border_color(colors.border_variant)
             .bg(colors.surface_background)
             .child(
-                Icon::new(IconName::File)
-                    .size(IconSize::Small)
-                    .color(Color::Warning),
-            )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(2.))
+                h_flex()
+                    .gap(px(5.25))
                     .child(
-                        h_flex()
-                            .gap(px(5.25))
-                            .child(
-                                div()
-                                    .font_buffer(cx)
-                                    .text_size(rems(0.857))
-                                    .child(file.name.clone()),
-                            )
-                            .child(
-                                Label::new(file.dir.clone())
-                                    .size(LabelSize::Small)
-                                    .color(Color::Muted)
-                                    .truncate(),
-                            )
-                            .when_some(file.added, |this, added| {
-                                this.child(
-                                    div()
-                                        .font_buffer(cx)
-                                        .text_size(rems(0.785))
-                                        .text_color(status.created)
-                                        .child(format!("+{added}")),
-                                )
-                            }),
+                        Icon::new(IconName::File)
+                            .size(IconSize::XSmall)
+                            .color(Color::Muted),
                     )
-                    .when(!file.summary.is_empty(), |this| {
-                        this.child(Label::new(file.summary.clone()).color(Color::Muted))
-                    })
-                    .when(!file.problems.is_empty(), |this| {
-                        this.child(h_flex().pt(px(2.)).gap(px(3.5)).children(
-                            file.problems.iter().map(|problem| {
-                                div()
-                                    .px(px(3.5))
-                                    .rounded(px(3.5))
-                                    .border_1()
-                                    .border_color(status.error.opacity(0.33))
-                                    .child(
-                                        Label::new(problem.clone())
-                                            .size(LabelSize::Small)
-                                            .color(Color::Error),
-                                    )
-                            }),
-                        ))
-                    }),
-            )
-            .child(
-                div()
-                    .debug_selector(move || format!("chapter-open-diff-{ix}"))
                     .child(
-                        Button::new(("chapter-open-diff", ix), "Open the diff")
-                            .style(ButtonStyle::Filled)
-                            .size(ButtonSize::Large)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.request_diff(path.clone(), cx)
-                            })),
+                        div()
+                            .flex_none()
+                            .font_buffer(cx)
+                            .text_size(px(11.4))
+                            .font_weight(FontWeight::BOLD)
+                            .child(file.name.clone()),
+                    )
+                    .child(
+                        div().min_w_0().child(
+                            Label::new(file.dir.clone())
+                                .size(LabelSize::XSmall)
+                                .color(Color::Muted)
+                                .truncate(),
+                        ),
+                    )
+                    .when_some(file.added, |this, added| {
+                        this.child(
+                            div()
+                                .flex_none()
+                                .font_buffer(cx)
+                                .text_size(px(10.5))
+                                .text_color(status.created)
+                                .child(format!("+{added}")),
+                        )
+                    })
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .debug_selector(move || format!("chapter-open-diff-{ix}"))
+                            .child(
+                                Button::new(("chapter-open-diff", ix), "Open the diff")
+                                    .style(ButtonStyle::Outlined)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.request_diff(path.clone(), cx)
+                                    })),
+                            ),
                     ),
             )
+            .when(!file.summary.is_empty(), |this| {
+                this.child(
+                    div()
+                        .pl(px(18.))
+                        .text_size(px(12.25))
+                        .line_height(px(17.))
+                        .child(file.summary.clone()),
+                )
+            })
+            .when(!file.problems.is_empty(), |this| {
+                this.child(
+                    h_flex().pl(px(18.)).gap(px(3.5)).children(
+                        file.problems
+                            .iter()
+                            .map(|problem| Self::tag(problem.clone(), true, cx)),
+                    ),
+                )
+            })
+            .when(!file.picks.is_empty(), |this| {
+                this.child(
+                    v_flex()
+                        .pl(px(18.))
+                        .pt(px(2.))
+                        .gap(px(3.))
+                        .children(file.picks.iter().map(|pick| Self::render_pick(pick, cx))),
+                )
+            })
     }
 
     fn render_text_mode(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -446,94 +462,50 @@ impl GuideChapterView {
         let status = cx.theme().status().clone();
         let tab = &self.tab;
         let has_note = !self.note.read(cx).text(cx).trim().is_empty();
-        v_flex()
-            .id("chapter-scroll")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .p(px(14.))
+        let column = v_flex()
+            .w_full()
+            .max_w(px(CHAPTER_COLUMN))
             .gap(px(14.))
             .child(
-                h_flex()
-                    .items_start()
-                    .gap(px(21.))
+                v_flex()
+                    .gap(px(5.))
                     .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(7.))
-                            .child(Headline::new(tab.title.clone()).size(HeadlineSize::Small))
-                            .children(tab.paragraphs.iter().map(|paragraph| {
-                                div()
-                                    .when(paragraph.warns, |this| {
-                                        this.px(px(9.))
-                                            .py(px(5.25))
-                                            .rounded(px(3.5))
-                                            .bg(status.warning.opacity(0.1))
-                                            .border_1()
-                                            .border_color(status.warning.opacity(0.25))
-                                    })
-                                    .child(Self::render_text(&paragraph.text, cx))
-                            })),
+                        div()
+                            .text_size(px(17.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(colors.text)
+                            .child(tab.title.clone()),
                     )
-                    .when_some(tab.visual.as_ref(), |this, visual| {
-                        this.child(
-                            v_flex()
-                                .flex_none()
-                                .w(px(350.))
-                                .gap(px(3.5))
-                                .child(Self::section_label("Where you are"))
-                                .child(
-                                    div()
-                                        .id("chapter-mini-visual")
-                                        .w(px(350.))
-                                        .h(px(145.))
-                                        .rounded(px(5.25))
-                                        .border_1()
-                                        .border_color(colors.border_variant)
-                                        .bg(colors.editor_background)
-                                        .overflow_hidden()
-                                        .child(mini_visual(visual, tab.lit_parts(), cx)),
-                                ),
-                        )
-                    }),
+                    .child(
+                        h_flex().gap(px(3.5)).children(
+                            tab.tags
+                                .iter()
+                                .map(|tag| Self::tag(tag.text.clone(), tag.problem, cx)),
+                        ),
+                    ),
             )
-            .when(tab.diagram.is_some() || !tab.concepts.is_empty(), |this| {
-                this.child(
-                    h_flex()
-                        .items_start()
-                        .gap(px(21.))
-                        .child(v_flex().flex_1().min_w_0().gap(px(5.25)).when_some(
-                            tab.diagram.as_ref(),
-                            |this, diagram| {
-                                this.child(
-                                    Label::new(diagram.title.to_uppercase())
-                                        .size(LabelSize::XSmall)
-                                        .color(Color::Placeholder),
-                                )
-                                .child(Self::render_diagram(diagram, cx))
-                            },
-                        ))
-                        .when(!tab.concepts.is_empty(), |this| {
-                            this.child(
-                                v_flex()
-                                    .flex_none()
-                                    .w(px(350.))
-                                    .gap(px(7.))
-                                    .child(Self::section_label("Concepts"))
-                                    .children(
-                                        tab.concepts
-                                            .iter()
-                                            .map(|concept| Self::render_text(concept, cx)),
-                                    ),
-                            )
-                        }),
-                )
+            .children(tab.paragraphs.iter().map(|paragraph| {
+                div()
+                    .when(paragraph.warns, |this| {
+                        this.px(px(9.))
+                            .py(px(5.25))
+                            .rounded(px(3.5))
+                            .bg(status.warning.opacity(0.1))
+                            .border_1()
+                            .border_color(status.warning.opacity(0.25))
+                    })
+                    .child(Self::render_text(&paragraph.text, cx))
+            }))
+            .child(match tab.diagram.as_ref() {
+                Some(diagram) => Self::render_diagram(diagram, cx),
+                None => Self::render_no_diagram(cx),
             })
             .child(
                 v_flex()
                     .gap(px(5.25))
-                    .child(Self::section_label("Files in this chapter"))
+                    .child(Self::section_label(
+                        "Files in this chapter, with the lines to look at",
+                    ))
                     .children(
                         tab.files
                             .iter()
@@ -541,6 +513,18 @@ impl GuideChapterView {
                             .map(|(ix, file)| self.render_file(ix, file, cx)),
                     ),
             )
+            .when(!tab.concepts.is_empty(), |this| {
+                this.child(
+                    v_flex()
+                        .gap(px(5.25))
+                        .child(Self::section_label("Concepts"))
+                        .children(
+                            tab.concepts
+                                .iter()
+                                .map(|concept| Self::render_text(concept, cx)),
+                        ),
+                )
+            })
             .child(
                 v_flex()
                     .gap(px(5.25))
@@ -557,7 +541,7 @@ impl GuideChapterView {
                     .child(
                         div()
                             .id("chapter-note")
-                            .min_h(px(56.))
+                            .min_h(px(44.))
                             .px(px(9.))
                             .py(px(7.))
                             .rounded(px(5.25))
@@ -569,6 +553,8 @@ impl GuideChapterView {
                         h_flex().justify_end().child(
                             div().debug_selector(|| "chapter-add-note".into()).child(
                                 Button::new("chapter-add-note", "Add to the review draft")
+                                    .style(ButtonStyle::Outlined)
+                                    .start_icon(Icon::new(IconName::Plus).size(IconSize::XSmall))
                                     .disabled(!has_note)
                                     .on_click(
                                         cx.listener(|this, _, window, cx| {
@@ -578,6 +564,20 @@ impl GuideChapterView {
                             ),
                         ),
                     ),
+            );
+        div()
+            .id("chapter-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(
+                h_flex()
+                    .w_full()
+                    .justify_center()
+                    .px(px(14.))
+                    .pt(px(14.))
+                    .pb(px(28.))
+                    .child(column),
             )
             .into_any_element()
     }
@@ -771,6 +771,371 @@ impl GuideChapterView {
             )
             .into_any_element()
     }
+}
+
+fn shape_text(
+    text: &str,
+    font: &gpui::Font,
+    size: Pixels,
+    color: gpui::Hsla,
+    window: &mut Window,
+) -> gpui::ShapedLine {
+    let run = TextRun {
+        len: text.len(),
+        font: font.clone(),
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window
+        .text_system()
+        .shape_line(text.to_string().into(), size, &[run], None)
+}
+
+fn paint_arrow_head(
+    tip: gpui::Point<Pixels>,
+    from: gpui::Point<Pixels>,
+    color: gpui::Hsla,
+    window: &mut Window,
+) {
+    let dx = f32::from(tip.x - from.x);
+    let dy = f32::from(tip.y - from.y);
+    let length = (dx * dx + dy * dy).sqrt();
+    if length < 1. {
+        return;
+    }
+    let (ux, uy) = (dx / length, dy / length);
+    let back = point(tip.x - px(ux * 7.), tip.y - px(uy * 7.));
+    let mut head = PathBuilder::fill();
+    head.add_polygon(
+        &[
+            tip,
+            point(back.x - px(uy * 4.), back.y + px(ux * 4.)),
+            point(back.x + px(uy * 4.), back.y - px(ux * 4.)),
+        ],
+        true,
+    );
+    if let Ok(path) = head.build() {
+        window.paint_path(path, color);
+    }
+}
+
+/// Participants in boxes at the top, a dashed lifeline under each, and one
+/// arrow for each message, in order.
+fn sequence_canvas(
+    participants: Vec<String>,
+    messages: Vec<SequenceMessage>,
+    cx: &App,
+) -> AnyElement {
+    let colors = cx.theme().colors();
+    let line_color = colors.text_muted;
+    let lifeline_color = colors.border;
+    let box_border = colors.border;
+    let box_background = colors.element_background;
+    let label_color = colors.text_muted;
+    let name_color = colors.text;
+    let warn_color = cx.theme().status().warning;
+    let font = theme::theme_settings(cx).ui_font(cx).clone();
+    let height = SEQUENCE_HEADER + messages.len() as f32 * SEQUENCE_STEP + 6.;
+    canvas(
+        |_, _, _| {},
+        move |bounds: Bounds<Pixels>, _, window, cx| {
+            let count = participants.len().max(1);
+            let inner = f32::from(bounds.size.width) - 2. * DIAGRAM_PADDING_X;
+            let lane_x = |lane: usize| {
+                bounds.left() + px(DIAGRAM_PADDING_X + inner * (lane as f32 + 0.5) / count as f32)
+            };
+            for (ix, name) in participants.iter().enumerate() {
+                let x = lane_x(ix);
+                let shaped = shape_text(name, &font, px(12.), name_color, window);
+                let box_width = shaped.width + px(16.);
+                window.paint_quad(
+                    gpui::fill(
+                        Bounds {
+                            origin: point(x - box_width / 2., bounds.top()),
+                            size: gpui::size(box_width, px(22.)),
+                        },
+                        box_background,
+                    )
+                    .corner_radii(px(3.5))
+                    .border_widths(px(1.))
+                    .border_color(box_border),
+                );
+                shaped
+                    .paint(
+                        point(x - shaped.width / 2., bounds.top() + px(3.)),
+                        px(16.),
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    )
+                    .log_err();
+                let mut lifeline = PathBuilder::stroke(px(1.)).dash_array(&[px(3.), px(3.)]);
+                lifeline.move_to(point(x, bounds.top() + px(22.)));
+                lifeline.line_to(point(x, bounds.bottom()));
+                if let Ok(path) = lifeline.build() {
+                    window.paint_path(path, lifeline_color);
+                }
+            }
+            for (ix, message) in messages.iter().enumerate() {
+                let top = bounds.top() + px(SEQUENCE_HEADER + ix as f32 * SEQUENCE_STEP);
+                let line_y = top + px(SEQUENCE_STEP - 6.);
+                let color = if message.warns {
+                    warn_color
+                } else {
+                    line_color
+                };
+                let (start, end) = (lane_x(message.from), lane_x(message.to));
+                if message.from == message.to {
+                    let mut stroke = PathBuilder::stroke(px(1.2));
+                    stroke.move_to(point(start, line_y - px(6.)));
+                    stroke.line_to(point(start + px(18.), line_y - px(6.)));
+                    stroke.line_to(point(start + px(18.), line_y));
+                    stroke.line_to(point(start + px(2.), line_y));
+                    if let Ok(path) = stroke.build() {
+                        window.paint_path(path, color);
+                    }
+                } else {
+                    let mut stroke = PathBuilder::stroke(px(1.2));
+                    if message.reply {
+                        stroke = stroke.dash_array(&[px(4.), px(3.)]);
+                    }
+                    stroke.move_to(point(start, line_y));
+                    stroke.line_to(point(end, line_y));
+                    if let Ok(path) = stroke.build() {
+                        window.paint_path(path, color);
+                    }
+                    paint_arrow_head(point(end, line_y), point(start, line_y), color, window);
+                }
+                if !message.text.is_empty() {
+                    let shaped = shape_text(
+                        &message.text,
+                        &font,
+                        px(10.5),
+                        if message.warns {
+                            warn_color
+                        } else {
+                            label_color
+                        },
+                        window,
+                    );
+                    let middle = if message.from == message.to {
+                        start + px(24.) + shaped.width / 2.
+                    } else {
+                        (start + end) / 2.
+                    };
+                    shaped
+                        .paint(
+                            point(middle - shaped.width / 2., top + px(2.)),
+                            px(13.),
+                            TextAlign::Left,
+                            None,
+                            window,
+                            cx,
+                        )
+                        .log_err();
+                }
+            }
+        },
+    )
+    .w_full()
+    .h(px(height))
+    .into_any_element()
+}
+
+/// Where each entity box of a data model sits, in rows of up to three.
+fn entity_boxes(entities: &[DataEntity], bounds: Bounds<Pixels>) -> Vec<Bounds<Pixels>> {
+    let inner = f32::from(bounds.size.width) - 2. * DIAGRAM_PADDING_X;
+    let mut boxes = Vec::with_capacity(entities.len());
+    let mut top = 0.;
+    for row in entities.chunks(ENTITIES_PER_ROW) {
+        let row_height = row
+            .iter()
+            .map(|entity| ENTITY_HEADER + entity.fields.len() as f32 * ENTITY_FIELD + 4.)
+            .fold(0., f32::max);
+        let share = inner / row.len() as f32;
+        for (ix, entity) in row.iter().enumerate() {
+            let width = ENTITY_WIDTH.min(share - 24.);
+            let center = DIAGRAM_PADDING_X + share * (ix as f32 + 0.5);
+            boxes.push(Bounds {
+                origin: point(
+                    bounds.left() + px(center - width / 2.),
+                    bounds.top() + px(top),
+                ),
+                size: gpui::size(
+                    px(width),
+                    px(ENTITY_HEADER + entity.fields.len() as f32 * ENTITY_FIELD + 4.),
+                ),
+            });
+        }
+        top += row_height + ENTITY_GAP_Y;
+    }
+    boxes
+}
+
+fn data_model_height(entities: &[DataEntity]) -> f32 {
+    let rows: Vec<f32> = entities
+        .chunks(ENTITIES_PER_ROW)
+        .map(|row| {
+            row.iter()
+                .map(|entity| ENTITY_HEADER + entity.fields.len() as f32 * ENTITY_FIELD + 4.)
+                .fold(0., f32::max)
+        })
+        .collect();
+    rows.iter().sum::<f32>() + rows.len().saturating_sub(1) as f32 * ENTITY_GAP_Y
+}
+
+/// The point on the edge of `from` where a line toward `to` leaves it.
+fn box_edge(from: Bounds<Pixels>, to: Bounds<Pixels>) -> gpui::Point<Pixels> {
+    let (from_center, to_center) = (from.center(), to.center());
+    if (f32::from(from_center.y - to_center.y)).abs() < 1. {
+        if to_center.x > from_center.x {
+            point(from.right(), from.top() + px(ENTITY_HEADER / 2.))
+        } else {
+            point(from.left(), from.top() + px(ENTITY_HEADER / 2.))
+        }
+    } else if to_center.y > from_center.y {
+        point(from_center.x, from.bottom())
+    } else {
+        point(from_center.x, from.top())
+    }
+}
+
+/// One box for each entity with its fields, and a labeled line for each relation.
+fn data_model_canvas(entities: Vec<DataEntity>, relations: Vec<Relation>, cx: &App) -> AnyElement {
+    let colors = cx.theme().colors();
+    let line_color = colors.text_muted;
+    let box_border = colors.border;
+    let box_background = colors.editor_background;
+    let header_background = colors.element_background;
+    let label_background = colors.surface_background;
+    let name_color = colors.text;
+    let field_color = colors.text_muted;
+    let key_color = colors.text_accent;
+    let font = theme::theme_settings(cx).ui_font(cx).clone();
+    let code_font = theme::theme_settings(cx).buffer_font(cx).clone();
+    let height = data_model_height(&entities);
+    canvas(
+        |_, _, _| {},
+        move |bounds: Bounds<Pixels>, _, window, cx| {
+            let boxes = entity_boxes(&entities, bounds);
+            let mut labels = Vec::new();
+            for relation in &relations {
+                let (Some(from), Some(to)) = (boxes.get(relation.from), boxes.get(relation.to))
+                else {
+                    continue;
+                };
+                let (start, end) = (box_edge(*from, *to), box_edge(*to, *from));
+                let mut stroke = PathBuilder::stroke(px(1.2));
+                if relation.cardinality.contains("..") {
+                    stroke = stroke.dash_array(&[px(4.), px(3.)]);
+                }
+                stroke.move_to(start);
+                stroke.line_to(end);
+                if let Ok(path) = stroke.build() {
+                    window.paint_path(path, line_color);
+                }
+                let middle = point((start.x + end.x) / 2., (start.y + end.y) / 2.);
+                labels.push((middle, relation.label.clone(), relation.cardinality.clone()));
+            }
+            for (entity, entity_box) in entities.iter().zip(boxes.iter()) {
+                window.paint_quad(
+                    gpui::fill(*entity_box, box_background)
+                        .corner_radii(px(3.5))
+                        .border_widths(px(1.))
+                        .border_color(box_border),
+                );
+                window.paint_quad(
+                    gpui::fill(
+                        Bounds {
+                            origin: entity_box.origin + point(px(1.), px(1.)),
+                            size: gpui::size(
+                                entity_box.size.width - px(2.),
+                                px(ENTITY_HEADER - 1.),
+                            ),
+                        },
+                        header_background,
+                    )
+                    .corner_radii(gpui::Corners {
+                        top_left: px(3.),
+                        top_right: px(3.),
+                        bottom_left: px(0.),
+                        bottom_right: px(0.),
+                    }),
+                );
+                let name = shape_text(&entity.name, &font, px(12.), name_color, window);
+                name.paint(
+                    point(entity_box.left() + px(8.), entity_box.top() + px(4.)),
+                    px(16.),
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                )
+                .log_err();
+                for (ix, field) in entity.fields.iter().enumerate() {
+                    let y = entity_box.top() + px(ENTITY_HEADER + 2. + ix as f32 * ENTITY_FIELD);
+                    let name = shape_text(&field.name, &code_font, px(11.), name_color, window);
+                    name.paint(
+                        point(entity_box.left() + px(8.), y),
+                        px(ENTITY_FIELD),
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    )
+                    .log_err();
+                    let detail = match &field.key {
+                        Some(key) => format!("{} {key}", field.kind),
+                        None => field.kind.clone(),
+                    };
+                    let color = if field.key.is_some() {
+                        key_color
+                    } else {
+                        field_color
+                    };
+                    let detail = shape_text(&detail, &code_font, px(10.5), color, window);
+                    detail
+                        .paint(
+                            point(entity_box.right() - px(8.) - detail.width, y),
+                            px(ENTITY_FIELD),
+                            TextAlign::Left,
+                            None,
+                            window,
+                            cx,
+                        )
+                        .log_err();
+                }
+            }
+            for (middle, label, cardinality) in labels {
+                let text = if label.is_empty() {
+                    cardinality
+                } else {
+                    format!("{label} {cardinality}")
+                };
+                let shaped = shape_text(&text, &font, px(10.5), field_color, window);
+                let origin = point(middle.x - shaped.width / 2., middle.y - px(7.));
+                window.paint_quad(
+                    gpui::fill(
+                        Bounds {
+                            origin: origin - point(px(3.), px(0.)),
+                            size: gpui::size(shaped.width + px(6.), px(14.)),
+                        },
+                        label_background,
+                    )
+                    .corner_radii(px(3.)),
+                );
+                shaped
+                    .paint(origin, px(14.), TextAlign::Left, None, window, cx)
+                    .log_err();
+            }
+        },
+    )
+    .w_full()
+    .h(px(height))
+    .into_any_element()
 }
 
 impl EventEmitter<ItemEvent> for GuideChapterView {}
@@ -1008,6 +1373,8 @@ mod tests {
                 cx,
             )
         });
+        // The note field sits under the files: a tall window shows it.
+        cx.simulate_resize(gpui::size(px(1280.), px(2000.)));
         cx.run_until_parked();
         click("chapter-add-note", cx);
 
