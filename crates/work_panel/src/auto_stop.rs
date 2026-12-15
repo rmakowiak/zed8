@@ -157,7 +157,7 @@ fn cool_background_projects(state: &mut AutoStop, now: SystemTime, cx: &mut App)
 
     let mut recent: Vec<(EntityId, SystemTime)> =
         state.project_focus.iter().map(|(id, time)| (*id, *time)).collect();
-    recent.sort_by(|left, right| right.1.cmp(&left.1));
+    recent.sort_by_key(|entry| std::cmp::Reverse(entry.1));
     let warm: HashSet<EntityId> = recent.iter().take(WARM_PROJECTS).map(|(id, _)| *id).collect();
 
     for project in projects {

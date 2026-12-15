@@ -759,7 +759,7 @@ impl Render for ProjectPreview {
                                                         .size(LabelSize::Small)
                                                         .color(Color::Muted),
                                                 )
-                                                .child(MarkdownElement::new(body, style.clone()))
+                                                .child(MarkdownElement::new(body, style))
                                                 .into_any_element(),
                                             None => Label::new("No update yet.")
                                                 .color(Color::Muted)

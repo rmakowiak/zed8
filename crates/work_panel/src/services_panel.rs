@@ -559,7 +559,7 @@ impl ServicesPanel {
             command_label: command.line(),
             command: Some(command.program.clone()),
             args: command.args.clone(),
-            cwd: command.cwd.clone(),
+            cwd: command.cwd,
             use_new_terminal: true,
             allow_concurrent_runs: true,
             reveal: RevealStrategy::Never,

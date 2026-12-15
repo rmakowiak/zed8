@@ -184,7 +184,7 @@ fn confirm_start(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let key = row.issue.identifier.clone();
+    let key = row.issue.identifier;
     toast(&workspace, format!("Creating the worktree for {key}…"), cx);
     window
         .spawn(cx, async move |cx| {
@@ -248,7 +248,7 @@ fn open_worktree_now(
     };
     let opened = multi_workspace.update(cx, |multi_workspace, cx| {
         multi_workspace.find_or_create_local_workspace(
-            PathList::new(&[checkout.clone()]),
+            PathList::new(std::slice::from_ref(&checkout)),
             None,
             None,
             OpenMode::Activate,
@@ -274,7 +274,7 @@ fn open_worktree_now(
                 let has_thread = cx.update(|_, cx| {
                     agent_ui::terminal_thread_metadata_store::TerminalThreadMetadataStore::try_global(cx)
                         .is_some_and(|store| {
-                            let paths = PathList::new(&[checkout.clone()]);
+                            let paths = PathList::new(std::slice::from_ref(&checkout));
                             let store = store.read(cx);
                             store.entries_for_path(&paths, None).next().is_some()
                                 || store.entries_for_main_worktree_path(&paths, None).next().is_some()
