@@ -381,3 +381,38 @@ Feedback from the first real reviews with Amendment 1.
 - A guided review whose guide is written is Waiting: "Waits on you · N of M chapters read". The first unread chapter is the current step, and the next action is "Read the guide". When you read every chapter, it is Done.
 - The guide is written when its progress is on the last step (Feedback), or when the guide file is newer than the last progress. Plannotator starts the guide's file name with the time it was saved, in milliseconds. A skill that stops at "Chapters" therefore does not keep the row Running.
 - The large screenshot of a case takes the full width of the case and the height of its own shape. The case body scrolls.
+
+## Amendment 3 (2026-12-15): start buttons and loading
+
+Feedback after Amendment 2, and the loading boards on the canvas page "Loading and worktree build" (boards Loading 1 and Loading 2). For Q4, Roman took the recommended option: panel 4 of Loading 2.
+
+### User stories
+
+151. As a reviewer, I want a button for each review (Agent review, Acceptance test, Guided review) under the Review dock header, so that I can start a review that did not start, or run a review again.
+152. As a developer, I want a worktree that I create to show in the threads sidebar at the click, as its group with a Setup row, so that I see at once that Zed builds it.
+153. As a developer, I want the Setup row to show the six setup steps, the current step and its time, so that I see how far the build is.
+154. As a developer, I want every building worktree to show its own Setup row, so that I see all the worktrees that Zed builds at the same time.
+155. As a developer, I want a failed setup to show the failed step in red, the error and "Retry setup", so that I can fix it from the sidebar.
+156. As a developer, I want a click on the Setup row to open the setup terminal, so that I can read the full log.
+157. As a developer, I want the Setup row to keep one height in every state, so that the sidebar does not jump while a worktree builds.
+158. As a developer, I want the Work panel to show placeholder rows and a line that names the current call on the first start, so that I see what Zed loads.
+159. As a developer, I want the Work panel to show the last data at once on later starts, and to swap in the new data in one step, so that rows do not jump.
+160. As a developer, I want the sidebar group of a worktree to show its saved PR title at once, so that the title does not change after the panels load.
+
+### Implementation decisions
+
+- Story 151. The dock shows one button for each review once any review of the worktree started. A worktree with no review keeps "Start review". The button says the review's title. Its icon is a play icon for a review with no thread and no result, and a run-again icon for any other review. A click starts a new run, the same as before. The button stays on while a review runs, because a thread that died before it wrote progress also shows as running. The tooltip says that the new run replaces the last one.
+- The setup has six steps in the sidebar: Checkout, Containers, Postgres, Install, Build and Badge. Checkout covers the git checkout and the manager's `files` step. The other steps are `compose_up`, `wait_postgres`, `install`, `build` and `badge_build`.
+- The worktree manager writes the start time of the setup, the start time of the current step and the end time of the setup into `meta.json`. The Setup row shows the time of the current step while it runs, and the total time when the setup is done.
+- At the click on Create worktree, Zed adds a pending worktree to the sidebar before the checkout exists. Its group shows the issue key and title, and the line "Creating checkout…". The pending group goes away when the real worktree group opens, and the real group shows the same Setup row in the same place.
+- The Setup row has three lines in every state: the title line, the status line and the step bar. Running: the current step is blue, and the line is "Install · 2m 10s". Failed: the failed step is red, the line is the error, and "Retry setup" takes the place of the time. Ready: all steps are green, and the line is "Ready · built in 6m 42s". The row shows until you open the worktree, or until a thread starts in it.
+- A building worktree counts as Running in the status filter. A failed setup counts as Stuck.
+- A click on the Setup row opens the worktree's setup terminal. "Retry setup" runs `n8n-worktree-manager provision <name>` again, which starts from the failed step.
+- The Create worktree toast goes away. An error before the checkout exists still shows a toast, and the pending group goes away.
+- First start of the Work panel, with no cache: every section shows two placeholder rows of the same height as a real row. One line under the filter names the call that runs now: "Loading your issues from Linear…", then "Loading your reviews from GitHub…". A section fills when its call returns.
+- Later starts: the panel shows the cached data at once, with a small "Syncing" mark in the panel header. When all calls are done, the new data replaces the old in one step. The row order stays. A new row goes to the end of its section, and a changed row flashes once. A row that changed status leaves its section in the same step.
+- The worktree manager saves the PR number and title of each worktree in `meta.json` when a Review panel finds the PR. The sidebar group shows the saved title at once, and changes it only when the PR title on GitHub changes.
+
+### Testing
+
+The harness of "Testing Decisions" applies. The Setup row states come from a pure function of the worktree meta and the time, with a unit test for each state. The Work panel's swap is a pure function of the old and the new entries, with tests for order, new rows and rows that changed status. The visual runner gets cases for the Setup row (running, failed, ready) and for the Work panel (first start, syncing).
