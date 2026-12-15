@@ -426,6 +426,13 @@ pub struct SentInfo {
     /// The terminal title of the fix thread.
     #[serde(default)]
     pub thread: String,
+    /// The thread key of the fix thread, to open it from the dock.
+    #[serde(default)]
+    pub thread_id: String,
+    /// The PR head when the round went out. The posted draft stays read
+    /// only until the PR moves past it.
+    #[serde(default)]
+    pub head: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]

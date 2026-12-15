@@ -75,12 +75,31 @@ impl ReviewPanel {
             .log_err();
     }
 
+    /// After the round went out the draft is read only: says so and
+    /// returns true.
+    pub(crate) fn refuse_posted_edit(&self, cx: &mut Context<Self>) -> bool {
+        let Some(round) = crate::review_state::posted_round(&self.state) else {
+            return false;
+        };
+        let message = match round.destination {
+            Some(Destination::Agent) if round.sent.decision.is_none() => {
+                format!("Round {} went to the coding agent. The draft is read only.", round.number)
+            }
+            _ => format!("Round {} is posted. The draft is read only.", round.number),
+        };
+        self.toast(message, cx);
+        true
+    }
+
     /// Changes the open round, or starts the next one, and saves it.
     pub(crate) fn edit_draft(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Round)) -> bool {
         let (Some(pr), Some(dir)) = (self.state.pr.clone(), self.state.review_dir.clone()) else {
             self.toast("The review draft needs a PR.", cx);
             return false;
         };
+        if self.refuse_posted_edit(cx) {
+            return false;
+        }
         match self.state.rounds.last() {
             Some(round) if round.is_open() => {}
             Some(round) if round.state != RoundState::Sent => {
@@ -272,6 +291,7 @@ impl ReviewPanel {
         round.state = RoundState::Sending;
         self.replace_round(round.clone(), cx);
         let head = pr.head_ref_oid.clone();
+        let sent_head = head.clone();
         let base = pr.base_ref_name;
         let github = self.github.clone();
         self.draft.sending = Some(cx.spawn(async move |this, cx| {
@@ -298,6 +318,7 @@ impl ReviewPanel {
                 };
                 // The PR info is old now: GitHub dropped your review request.
                 this.state.pr_checked_at = None;
+                let result = this.keep_sent_head(result, &sent_head);
                 this.replace_round(result, cx);
                 this.toast(message, cx);
             })
@@ -321,6 +342,8 @@ impl ReviewPanel {
             round.error.clear();
             round.sent.at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
             round.sent.thread = ReviewAction::Fix.title().to_string();
+            round.sent.thread_id = self.state.actions.thread(ReviewAction::Fix).unwrap_or_default().to_string();
+            round.sent.head = self.state.pr.as_ref().map(|pr| pr.head_ref_oid.clone()).unwrap_or_default();
         } else {
             round.state = RoundState::Failed;
             round.error = "Zed cannot open a Claude thread for the fix.".to_string();
@@ -336,6 +359,7 @@ impl ReviewPanel {
             return;
         };
         let github = self.github.clone();
+        let sent_head = self.state.pr.as_ref().map(|pr| pr.head_ref_oid.clone()).unwrap_or_default();
         self.draft.sending = Some(cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
@@ -349,10 +373,92 @@ impl ReviewPanel {
             this.update(cx, |this, cx| {
                 this.draft.sending = None;
                 this.state.pr_checked_at = None;
+                let result = this.keep_sent_head(result, &sent_head);
                 this.replace_round(result, cx);
             })
             .log_err();
         }));
+    }
+
+    /// Keeps the PR head of a round that went out, so the dock shows it read
+    /// only until the PR moves.
+    fn keep_sent_head(&self, mut round: Round, head: &str) -> Round {
+        if round.state == RoundState::Sent && round.sent.head.is_empty() {
+            round.sent.head = head.to_string();
+            if let Some(dir) = &self.state.review_dir {
+                review_send::save_round(dir, &round).log_err();
+            }
+        }
+        round
+    }
+
+    /// Opens the fix thread of a round sent to the coding agent.
+    fn open_agent_thread(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let terminal_id = match agent_ui::TerminalId::from_key_string(key) {
+            Ok(terminal_id) => terminal_id,
+            Err(error) => {
+                log::warn!("plannotator: bad thread key {key}: {error:#}");
+                self.toast("Zed cannot find the agent thread.", cx);
+                return;
+            }
+        };
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let opened = workspace.update(cx, |workspace, cx| {
+            let agent_panel = workspace.panel::<agent_ui::AgentPanel>(cx)?;
+            agent_panel.update(cx, |panel, cx| panel.activate_terminal(terminal_id, true, window, cx));
+            workspace.focus_panel::<agent_ui::AgentPanel>(window, cx);
+            Some(())
+        });
+        if opened.is_none() {
+            self.toast("Zed cannot find the agent thread.", cx);
+        }
+    }
+
+    /// The band above the footer: yellow until the review goes out, green
+    /// after, with a link to the review or the agent thread.
+    fn render_band(&self, band: crate::review_state::DockBand, cx: &mut Context<Self>) -> AnyElement {
+        let color = match band.tone {
+            crate::review_state::BandTone::Attention => Color::Warning,
+            crate::review_state::BandTone::Done => Color::Success,
+        };
+        let tint = color.color(cx);
+        let link = band.link.map(|link| {
+            div().flex_none().debug_selector(|| "dock-band-link".into()).child(
+                Button::new("dock-band-link", link.label())
+                    .style(ButtonStyle::Outlined)
+                    .size(ButtonSize::Compact)
+                    .label_size(LabelSize::Small)
+                    .end_icon(Icon::new(IconName::ArrowUpRight).size(IconSize::XSmall))
+                    .on_click(cx.listener(move |this, _, window, cx| match &link {
+                        crate::review_state::BandLink::GitHubReview(url) => cx.open_url(url),
+                        crate::review_state::BandLink::AgentThread(key) => this.open_agent_thread(key, window, cx),
+                    })),
+            )
+        });
+        h_flex()
+            .debug_selector(|| "dock-band".into())
+            .w_full()
+            .gap(px(7.))
+            .px(px(7.))
+            .py(px(5.25))
+            .rounded_sm()
+            .border_1()
+            .border_color(tint.opacity(0.33))
+            .bg(tint.opacity(0.1))
+            .child(div().flex_none().size(px(7.)).rounded_full().bg(tint))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(1.75))
+                    .child(Label::new(band.title).weight(FontWeight::MEDIUM).color(color))
+                    // Wraps rather than cut off the count and the time beside the link.
+                    .child(Label::new(band.line).size(LabelSize::Small).color(Color::Muted)),
+            )
+            .children(link)
+            .into_any_element()
     }
 
     /// Starts Fix in its own thread, with the round file.
@@ -511,8 +617,24 @@ impl ReviewPanel {
     /// buttons.
     pub(crate) fn render_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let pr = self.state.pr.clone()?;
-        let footer = crate::review_state::draft_footer(&self.state, self.draft.sending.is_some())?;
         let colors = cx.theme().colors().clone();
+        let band = crate::review_state::dock_band(&self.state, &chrono::Local::now().fixed_offset().timezone())
+            .map(|band| self.render_band(band, cx));
+        let footer_frame = v_flex()
+            .w_full()
+            .flex_none()
+            .px_3()
+            .pt_2()
+            .pb_3()
+            .gap_2()
+            .border_t_1()
+            .border_color(colors.border)
+            .bg(colors.title_bar_background)
+            .children(band);
+        let Some(footer) = crate::review_state::draft_footer(&self.state, self.draft.sending.is_some()) else {
+            // The round went out: only the band shows.
+            return Some(footer_frame.into_any_element());
+        };
         let round = self.open_round().cloned();
         let state = round.as_ref().map_or(RoundState::Draft, |round| round.state);
         let sending = footer.primary == "Sending…";
@@ -618,16 +740,7 @@ impl ReviewPanel {
         };
 
         Some(
-            v_flex()
-                .w_full()
-                .flex_none()
-                .px_3()
-                .pt_2()
-                .pb_3()
-                .gap_2()
-                .border_t_1()
-                .border_color(colors.border)
-                .bg(colors.title_bar_background)
+            footer_frame
                 .when(moved, |footer_element| {
                     footer_element.child(
                         Label::new(format!(
@@ -898,6 +1011,67 @@ mod tests {
         assert_eq!(round.state, RoundState::Sent);
         assert_eq!(round.destination, Some(Destination::Agent));
         assert_eq!(round.included().count(), 5);
+    }
+
+    fn band(dock: &Dock, cx: &mut VisualTestContext) -> crate::review_state::DockBand {
+        dock.panel
+            .read_with(cx, |panel, _| crate::review_state::dock_band(&panel.state, &chrono::FixedOffset::east_opt(0).unwrap()))
+            .expect("the dock band")
+    }
+
+    #[gpui::test]
+    async fn after_you_post_the_band_turns_green_and_the_draft_is_read_only(cx: &mut TestAppContext) {
+        let Some((dock, cx)) = open_dock("reviewer", cx).await else {
+            return;
+        };
+        let before = band(&dock, cx);
+        assert_eq!(before.tone, crate::review_state::BandTone::Attention);
+        assert_eq!(before.line, "Not posted · round 1 · 5 of 8 in draft");
+        assert!(shows("dock-band", cx));
+
+        click("draft-send", cx);
+        let after = band(&dock, cx);
+        assert_eq!(after.tone, crate::review_state::BandTone::Done);
+        assert_eq!(after.title, "Posted to GitHub");
+        assert!(after.line.starts_with("Request changes · round 1 · 5 items · "), "{}", after.line);
+        assert!(matches!(after.link, Some(crate::review_state::BandLink::GitHubReview(_))));
+        assert!(shows("dock-band-link", cx));
+        assert!(!shows("draft-send", cx), "nothing more to send");
+        assert!(!shows("send-to-github", cx));
+        assert!(!shows("draft-add", cx), "no new items");
+
+        let posts_before = posts(&dock).len();
+        let saved_before = saved_round(&dock);
+        click("draft-tick-agent:gr-01", cx);
+        dock.panel.update(cx, |panel, cx| {
+            panel.tick_draft_item("agent:br-01", true, cx);
+            panel.tick_draft_item("manual:AT3", false, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(saved_round(&dock), saved_before, "the posted round does not change");
+        assert_eq!(dock.panel.read_with(cx, |panel, _| panel.state.rounds.len()), 1, "no new round");
+        let draft = dock.panel.read_with(cx, |panel, _| crate::review_state::draft_sections(&panel.state));
+        assert!(draft.read_only);
+        assert_eq!(draft.count, "5 of 8 posted");
+        assert_eq!(posts(&dock).len(), posts_before);
+    }
+
+    #[gpui::test]
+    async fn after_you_send_to_the_agent_the_band_links_the_agent_thread(cx: &mut TestAppContext) {
+        let Some((dock, cx)) = open_dock("reviewer", cx).await else {
+            return;
+        };
+        click("send-to-agent", cx);
+        click("draft-send", cx);
+        let key = "fa4e0000-0000-4000-8000-000000000001".to_string();
+        let after = band(&dock, cx);
+        assert_eq!(after.title, "Sent to coding agent");
+        assert!(after.line.starts_with("Round 1 · 5 items · "), "{}", after.line);
+        assert_eq!(after.link, Some(crate::review_state::BandLink::AgentThread(key.clone())));
+        assert_eq!(saved_round(&dock).sent.thread_id, key);
+        assert!(!shows("draft-send", cx));
+        let draft = dock.panel.read_with(cx, |panel, _| crate::review_state::draft_sections(&panel.state));
+        assert_eq!(draft.count, "5 of 8 sent");
     }
 
     #[gpui::test]

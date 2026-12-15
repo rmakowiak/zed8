@@ -102,6 +102,9 @@ impl ReviewPanel {
                 .any(|case| case.id == case_id && case.is_yours())
         });
         if own {
+            if self.refuse_posted_edit(cx) {
+                return;
+            }
             self.set_your_case_field(case_id, field, text, cx);
             return;
         }
@@ -195,6 +198,9 @@ impl ReviewPanel {
         let (Some(pr), Some(dir)) = (self.state.pr.clone(), self.state.review_dir.clone()) else {
             return;
         };
+        if self.refuse_posted_edit(cx) {
+            return;
+        }
         let Some((path, results)) = self.state.manual_results.as_mut() else {
             return;
         };

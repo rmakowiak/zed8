@@ -3750,6 +3750,8 @@ fn run_sidebar_duplicate_project_names_visual_tests(
 const REVIEW_CYCLE_CASES: &[&str] = &[
     "review_cycle_dock",
     "review_cycle_dock_start",
+    "review_cycle_dock_posted",
+    "review_cycle_dock_agent",
     "review_cycle_findings",
     "review_cycle_acceptance_test",
     "review_cycle_acceptance_screens",
@@ -3902,6 +3904,19 @@ fn run_review_cycle_visual_tests(
     if selector.selected("review_cycle_dock_start") {
         let result = run_review_cycle_dock_start_case(app_state.clone(), cx, update_baseline);
         counts.record("review_cycle_dock_start", result);
+    }
+    let sent_cases = [
+        ("review_cycle_dock_posted", plannotator_review::test_support::SentTo::GitHub),
+        ("review_cycle_dock_agent", plannotator_review::test_support::SentTo::Agent),
+    ];
+    for (name, destination) in sent_cases {
+        if selector.selected(name) {
+            let result = plannotator_review::test_support::FixtureReview::load("pr-47233")
+                .and_then(|fixture| fixture.context("no review fixtures"))
+                .and_then(|fixture| fixture.sent_at_3_12_pm(destination))
+                .and_then(|fixture| run_review_cycle_dock_window_case(name, fixture, app_state.clone(), cx, update_baseline));
+            counts.record(name, result);
+        }
     }
     if selector.selected("review_cycle_case_tab") {
         let result = run_review_cycle_case_tab_case(app_state.clone(), cx, update_baseline);
@@ -4146,11 +4161,23 @@ fn run_review_cycle_dock_start_case(
     cx: &mut VisualTestAppContext,
     update_baseline: bool,
 ) -> Result<TestResult> {
-    use plannotator_review::{ReviewPanel, test_support::add_review_panel};
-
     let fixture = plannotator_review::test_support::FixtureReview::load("pr-47233")?
         .context("no review fixtures")?
         .without_reviews()?;
+    run_review_cycle_dock_window_case("review_cycle_dock_start", fixture, app_state, cx, update_baseline)
+}
+
+/// The Review dock of `fixture` in a window of its own.
+#[cfg(target_os = "macos")]
+fn run_review_cycle_dock_window_case(
+    name: &str,
+    fixture: plannotator_review::test_support::FixtureReview,
+    app_state: Arc<AppState>,
+    cx: &mut VisualTestAppContext,
+    update_baseline: bool,
+) -> Result<TestResult> {
+    use plannotator_review::{ReviewPanel, test_support::add_review_panel};
+
     let _data = fixture.use_data();
     cx.update(|cx| {
         cx.set_global(plannotator_review::github::GlobalGitHub(Arc::new(
@@ -4192,8 +4219,8 @@ fn run_review_cycle_dock_start_case(
     })?;
     settle(cx);
     let result = run_visual_test_with_baseline(
-        "review_cycle_dock_start",
-        review_cycle_baseline("review_cycle_dock_start"),
+        name,
+        review_cycle_baseline(name),
         window.into(),
         cx,
         update_baseline,
