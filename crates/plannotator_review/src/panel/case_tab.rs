@@ -283,6 +283,7 @@ mod tests {
         review: FixtureReview,
         panel: Entity<ReviewPanel>,
         workspace: Entity<Workspace>,
+        fs: Arc<FakeFs>,
         _data: crate::paths::DataRootGuard,
     }
 
@@ -305,7 +306,7 @@ mod tests {
         let fs = FakeFs::new(cx.executor());
         fs.insert_tree(&review.worktree, serde_json::json!({}))
             .await;
-        let project = Project::test(fs, [review.worktree.as_path()], cx).await;
+        let project = Project::test(fs.clone(), [review.worktree.as_path()], cx).await;
         let (workspace, cx) =
             cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
         let panel = workspace.update_in(cx, |workspace, window, cx| {
@@ -319,6 +320,7 @@ mod tests {
                 review,
                 panel,
                 workspace,
+                fs,
                 _data: data,
             },
             cx,
@@ -530,5 +532,81 @@ mod tests {
             .find(|item| item.key == "manual:AT5")
             .unwrap();
         assert_eq!(item.attachments.len(), 2, "the renamed screenshot goes too");
+    }
+
+    /// The test project reads a fake file system: put the evidence file
+    /// there, so that the editor tab can open it.
+    async fn fake_evidence_file(dock: &Dock, name: &str, cx: &mut VisualTestContext) -> std::path::PathBuf {
+        let folder = dock.review.review_dir().join("acceptance-test").join("evidence");
+        let path = folder.join(name);
+        let text = std::fs::read_to_string(&path).unwrap();
+        dock.fs.insert_tree(&folder, serde_json::json!({ name: text })).await;
+        cx.run_until_parked();
+        path
+    }
+
+    fn active_editor_path(dock: &Dock, cx: &mut VisualTestContext) -> Option<std::path::PathBuf> {
+        dock.workspace.read_with(cx, |workspace, cx| {
+            let editor = workspace.active_item(cx)?.downcast::<editor::Editor>()?;
+            let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
+            let file = buffer.read(cx).file()?;
+            Some(file.as_local()?.abs_path(cx))
+        })
+    }
+
+    #[gpui::test]
+    async fn the_case_tab_shows_the_proof_and_a_file_opens_in_its_own_tab(cx: &mut TestAppContext) {
+        let Some((dock, cx)) = open_dock("pr-47233", cx).await else {
+            return;
+        };
+        let path = fake_evidence_file(&dock, "AT3.txt", cx).await;
+        open_tab(&dock, "AT3", cx);
+        assert!(cx.debug_bounds("case-proof").is_some());
+        assert!(cx.debug_bounds("case-failing-lines").is_some());
+        assert!(cx.debug_bounds("case-evidence-AT3-run2.txt").is_some());
+
+        click("case-evidence-AT3.txt", cx);
+        assert_eq!(active_editor_path(&dock, cx), Some(path));
+    }
+
+    #[gpui::test]
+    async fn the_footer_tick_takes_the_case_out_of_the_draft(cx: &mut TestAppContext) {
+        let Some((dock, cx)) = open_dock("pr-47233", cx).await else {
+            return;
+        };
+        open_tab(&dock, "AT3", cx);
+        click("case-tab-draft-tick", cx);
+        assert!(!dock_row(&dock, "manual:AT3", cx).ticked);
+        assert!(!saved_round(&dock).included().any(|item| item.key == "manual:AT3"));
+    }
+
+    fn open_acceptance_tab(dock: &Dock, cx: &mut VisualTestContext) {
+        dock.panel.update_in(cx, |panel, window, cx| {
+            panel.request_open(crate::OpenReview::AcceptanceTest, window, cx)
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn the_acceptance_case_reads_in_one_column_with_one_evidence_row(cx: &mut TestAppContext) {
+        let Some((dock, cx)) = open_dock("pr-47233", cx).await else {
+            return;
+        };
+        let path = fake_evidence_file(&dock, "AT3.txt", cx).await;
+        open_acceptance_tab(&dock, cx);
+        assert!(cx.debug_bounds("case-reason").is_some(), "the tab opens on AT3");
+        assert!(cx.debug_bounds("case-small-facts").is_some());
+        assert!(cx.debug_bounds("evidence-row").is_some());
+        assert!(cx.debug_bounds("evidence-failing-lines").is_none(), "the row starts closed");
+
+        assert!(cx.debug_bounds("case-more-steps").is_some(), "AT3 has nine steps");
+        click("case-more-steps", cx);
+        assert!(cx.debug_bounds("case-more-steps").is_none());
+
+        click("evidence-row", cx);
+        assert!(cx.debug_bounds("evidence-failing-lines").is_some());
+
+        click("evidence-file-AT3.txt", cx);
+        assert_eq!(active_editor_path(&dock, cx), Some(path));
     }
 }

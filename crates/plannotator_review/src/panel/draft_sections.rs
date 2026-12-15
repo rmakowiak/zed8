@@ -1056,8 +1056,7 @@ mod tests {
         };
         open_acceptance_tab(&dock, cx);
         click("case-row-AT2", cx);
-        assert!(cx.debug_bounds("evidence-tab-Screenshots").is_some());
-        assert!(cx.debug_bounds("evidence-tab-AT2.txt").is_some());
+        assert!(cx.debug_bounds("evidence-file-AT2.txt").is_some());
         assert!(cx.debug_bounds("screenshot-large-1").is_some(), "the first screenshot is large");
         for ix in 1..=4 {
             let selector: &'static str = Box::leak(format!("screenshot-thumb-{ix}").into_boxed_str());
@@ -1068,9 +1067,9 @@ mod tests {
         assert!(cx.debug_bounds("screenshot-large-2").is_some());
         assert!(cx.debug_bounds("screenshot-large-1").is_none());
 
-        click("evidence-tab-AT2.txt", cx);
-        assert!(cx.debug_bounds("evidence-text").is_some());
-        assert!(cx.debug_bounds("screenshot-large-2").is_none());
+        click("evidence-row", cx);
+        assert!(cx.debug_bounds("evidence-failing-lines").is_some());
+        assert!(cx.debug_bounds("screenshot-large-2").is_some(), "the screenshots stay on the page");
     }
 
     fn case_views(dock: &Dock, cx: &mut VisualTestContext) -> Vec<Entity<CaseView>> {

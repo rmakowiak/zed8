@@ -10,10 +10,12 @@ use gpui::{
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use crate::review_state::{AcceptanceOverview, CaseDetail, CaseTone, EvidenceTab, acceptance_overview, case_detail};
+use crate::review_state::{
+    AcceptanceOverview, CaseDetail, CaseTone, FIRST_STEPS, acceptance_overview, case_detail, read_failing_lines,
+};
 use std::collections::HashSet;
 use theme::ThemeColors;
-use ui::{Checkbox, ContextMenu, PopoverMenu, ToggleState, Tooltip, prelude::*};
+use ui::{Checkbox, ContextMenu, Disclosure, PopoverMenu, ToggleState, Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::item::{Item, ItemEvent};
 
@@ -379,69 +381,6 @@ pub(crate) fn is_image(path: &Path) -> bool {
     )
 }
 
-#[derive(Debug, PartialEq)]
-enum EvidenceBlock {
-    Text(String),
-    Code(String),
-}
-
-/// Splits an evidence file into runs of prose and runs of code or log lines.
-/// The acceptance test writes its transcripts as notes ("# AT3 on …",
-/// "Run 1: open …") mixed with JSON, requests and command output. Notes read
-/// better in the UI font; only the code and logs keep the buffer font.
-/// Scripts and data files are code as a whole.
-fn evidence_blocks(path: &Path, text: &str) -> Vec<EvidenceBlock> {
-    let prose_file = matches!(
-        path.extension().and_then(|ext| ext.to_str()).map(|ext| ext.to_ascii_lowercase()).as_deref(),
-        Some("txt" | "md") | None
-    );
-    if !prose_file {
-        return vec![EvidenceBlock::Code(text.trim_end().to_string())];
-    }
-    let mut blocks: Vec<EvidenceBlock> = Vec::new();
-    for line in text.trim_end().lines() {
-        let code = if line.trim().is_empty() {
-            // A blank line stays with the run before it.
-            matches!(blocks.last(), Some(EvidenceBlock::Code(_)))
-        } else {
-            is_code_line(line)
-        };
-        match (blocks.last_mut(), code) {
-            (Some(EvidenceBlock::Code(run)), true) | (Some(EvidenceBlock::Text(run)), false) => {
-                run.push('\n');
-                run.push_str(line);
-            }
-            (_, true) => blocks.push(EvidenceBlock::Code(line.to_string())),
-            (_, false) => blocks.push(EvidenceBlock::Text(line.to_string())),
-        }
-    }
-    for block in &mut blocks {
-        let (EvidenceBlock::Code(run) | EvidenceBlock::Text(run)) = block;
-        let trimmed_length = run.trim_end().len();
-        run.truncate(trimmed_length);
-    }
-    blocks
-}
-
-fn is_code_line(line: &str) -> bool {
-    if line.starts_with(char::is_whitespace) {
-        return true;
-    }
-    let line = line.trim_end();
-    if line.starts_with('#') {
-        return false;
-    }
-    if line.starts_with(['{', '}', '[', ']', '"', '\'', '<', '>', '$', '|', '`']) {
-        return true;
-    }
-    let first_word = line.split_whitespace().next().unwrap_or_default();
-    if matches!(first_word, "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS") {
-        return true;
-    }
-    // A single token, such as a status code, or a table or log row.
-    !line.contains(' ') || line.contains(" | ")
-}
-
 fn is_frame(path: &str) -> bool {
     path.contains("-frame-")
 }
@@ -451,6 +390,8 @@ fn is_frame(path: &str) -> bool {
 pub enum ManualTestEvent {
     Post(PrComment),
     Tick { case_id: String, include: bool },
+    /// Open an evidence file in its own editor tab.
+    OpenFile(PathBuf),
 }
 
 enum PostState {
@@ -463,8 +404,10 @@ pub struct ManualTestView {
     path: PathBuf,
     results: ManualTestResults,
     selected: usize,
-    /// The evidence tab of the open case, by its index.
-    evidence_tab: usize,
+    /// The open case shows all its steps, not only the first five.
+    all_steps: bool,
+    /// The Evidence row of the open case is open on its failing lines.
+    evidence_open: bool,
     /// The large screenshot of the Screenshots tab, by its index.
     shot: usize,
     /// The case groups that you closed, by title.
@@ -541,7 +484,8 @@ impl ManualTestView {
             path,
             results,
             selected,
-            evidence_tab: 0,
+            all_steps: false,
+            evidence_open: false,
             shot: 0,
             collapsed: HashSet::new(),
             editing: false,
@@ -627,7 +571,8 @@ impl ManualTestView {
         self.results.cases.push(case);
         self.preview = false;
         self.selected = self.results.cases.len() - 1;
-        self.evidence_tab = 0;
+        self.all_steps = false;
+        self.evidence_open = false;
         self.shot = 0;
         self.load_note(window, cx);
         window.focus(&self.fields.title.focus_handle(cx), cx);
@@ -857,7 +802,8 @@ impl ManualTestView {
     fn select(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.save_note(cx);
         self.selected = ix;
-        self.evidence_tab = 0;
+        self.all_steps = false;
+        self.evidence_open = false;
         self.shot = 0;
         self.editing = false;
         self.load_note(window, cx);
@@ -1176,120 +1122,161 @@ impl ManualTestView {
     fn render_field(label: &str, body: impl IntoElement) -> impl IntoElement {
         v_flex()
             .min_w_0()
-            .child(Label::new(label.to_uppercase()).size(LabelSize::Small).color(Color::Muted))
+            .gap(px(3.5))
+            .child(Label::new(label.to_string()).size(LabelSize::Small).color(Color::Muted))
             .child(body)
     }
 
-    fn render_steps(&self, detail: &CaseDetail, selected_step: Option<usize>) -> impl IntoElement {
-        v_flex().children(detail.steps.iter().enumerate().map(|(ix, step)| {
-            let number = ix + 1;
-            h_flex()
-                .items_start()
-                .gap(px(7.))
-                .child(div().w(px(12.)).flex_none().child(Label::new(number.to_string()).color(Color::Muted)))
-                .child(div().flex_1().min_w_0().child(Label::new(step.text.clone())))
-                .when_some(step.evidence.clone(), |line, evidence| {
-                    line.child(Label::new(evidence).size(LabelSize::Small).color(
-                        if selected_step == Some(number) { Color::Accent } else { Color::Muted },
-                    ))
-                })
-        }))
-    }
-
-    fn render_facts(&self, case: &TestCase, detail: &CaseDetail, selected_step: Option<usize>) -> AnyElement {
-        let text = |text: &str| Label::new(text.to_string()).into_any_element();
-        let mut cells: Vec<(&'static str, AnyElement, bool)> = Vec::new();
-        if !case.precondition.is_empty() {
-            cells.push(("Precondition", text(&case.precondition), false));
-        }
-        if detail.screenshots.is_empty() {
-            if !detail.steps.is_empty() {
-                cells.push(("Steps", self.render_steps(detail, selected_step).into_any_element(), false));
-            }
-            if !case.expected.is_empty() {
-                cells.push(("Expected", text(&case.expected), false));
-            }
-            if !case.observed.is_empty() {
-                cells.push(("Observed", text(&case.observed), false));
-            }
-            if !case.covers.is_empty() {
-                cells.push(("Covers", text(&case.covers.join(", ")), false));
-            }
-            if !case.telemetry.is_empty() {
-                cells.push(("Telemetry", text(&case.telemetry), false));
-            }
-        } else {
-            let mut covers = case.covers.join(", ");
-            if !case.telemetry.is_empty() {
-                covers = format!("{covers} · telemetry: {}", case.telemetry);
-            }
-            cells.push(("Covers", text(&covers), false));
-            if !case.expected.is_empty() {
-                cells.push(("Expected", text(&case.expected), true));
-            }
-            if case.failed() && !case.observed.is_empty() {
-                cells.push(("Observed", text(&case.observed), true));
-            }
-        }
-        let grid = div()
-            .grid()
-            .grid_cols(2)
-            .gap_x(px(21.))
-            .gap_y(px(7.))
-            .children(cells.into_iter().map(|(label, body, full)| {
-                div().min_w_0().when(full, |cell| cell.col_span(2)).child(Self::render_field(label, body))
-            }));
+    fn render_steps(&self, detail: &CaseDetail, selected_step: Option<usize>, cx: &mut Context<Self>) -> impl IntoElement {
+        let shown = if self.all_steps { detail.steps.len() } else { FIRST_STEPS };
         v_flex()
-            .id("case-facts")
-            .flex_none()
-            .max_h(relative(0.45))
-            .overflow_y_scroll()
-            .px(px(14.))
-            .pb(px(7.))
-            .gap(px(7.))
-            .child(grid)
-            .when(!detail.screenshots.is_empty() && !detail.steps.is_empty(), |facts| {
-                facts.child(Self::render_field("Steps", self.render_steps(detail, selected_step)))
+            .children(detail.steps.iter().take(shown).enumerate().map(|(ix, step)| {
+                let number = ix + 1;
+                h_flex()
+                    .items_start()
+                    .gap(px(7.))
+                    .child(
+                        div()
+                            .w(px(14.))
+                            .flex_none()
+                            .child(Label::new(number.to_string()).color(Color::Muted)),
+                    )
+                    .child(div().flex_1().min_w_0().child(Label::new(step.text.clone())))
+                    .when_some(step.evidence.clone(), |line, evidence| {
+                        line.child(Label::new(evidence).size(LabelSize::Small).color(
+                            if selected_step == Some(number) { Color::Accent } else { Color::Muted },
+                        ))
+                    })
+            }))
+            .when(detail.more_steps > 0 && !self.all_steps, |steps| {
+                steps.child(
+                    div().pl(px(21.)).debug_selector(|| "case-more-steps".into()).child(
+                        Button::new("case-more-steps", detail.more_steps_label())
+                            .style(ButtonStyle::Transparent)
+                            .color(Color::Accent)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.all_steps = true;
+                                cx.notify();
+                            })),
+                    ),
+                )
             })
-            .into_any_element()
     }
 
-    fn render_evidence_tabs(&self, detail: &CaseDetail, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Precondition and Covers in one small line under the steps.
+    fn render_small_facts(case: &TestCase, detail: &CaseDetail) -> Option<AnyElement> {
+        let fact = |label: &str, text: String| {
+            div().flex_1().min_w_0().child(
+                Label::new(format!("{label}: {text}")).size(LabelSize::Small).color(Color::Muted),
+            )
+        };
+        let mut covers = detail.covers_line.clone();
+        if !case.telemetry.is_empty() && case.telemetry != "none" {
+            covers = format!("{covers} · telemetry: {}", case.telemetry);
+        }
+        if case.precondition.is_empty() && covers.is_empty() {
+            return None;
+        }
+        Some(
+            h_flex()
+                .debug_selector(|| "case-small-facts".into())
+                .items_start()
+                .gap(px(21.))
+                .when(!case.precondition.is_empty(), |line| line.child(fact("Precondition", case.precondition.clone())))
+                .when(!covers.is_empty(), |line| line.child(fact("Covers", covers)))
+                .into_any_element(),
+        )
+    }
+
+    /// One collapsed row with the evidence files. Open, it shows the failing
+    /// lines of the first file; a file name opens the file in its own tab.
+    fn render_evidence_row(&self, detail: &CaseDetail, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if detail.evidence.is_empty() {
+            return None;
+        }
         let colors = cx.theme().colors().clone();
-        let accent = colors.text_accent;
-        let tabs = detail.tabs.iter().enumerate().map(|(ix, tab)| {
-            let active = ix == self.evidence_tab;
-            let selector = format!("evidence-tab-{}", tab.label());
+        let folder = self.folder();
+        let open = self.evidence_open;
+        let files = detail.evidence.iter().map(|file| {
+            let path = folder.join(&file.path);
+            let selector = format!("evidence-file-{}", file.name);
             h_flex()
                 .id(SharedString::from(selector.clone()))
                 .debug_selector(move || selector)
-                .h_full()
-                .px(px(10.5))
-                .gap(px(5.25))
+                .flex_none()
+                .gap(px(3.5))
                 .cursor_pointer()
-                .when(active, |tab| tab.border_b_1().border_color(accent))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.evidence_tab = ix;
-                    cx.notify();
+                .tooltip(Tooltip::text(format!("Open {} in a tab", file.name)))
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(ManualTestEvent::OpenFile(path.clone()));
                 }))
-                .child(Label::new(tab.label()).color(if active { Color::Default } else { Color::Muted }))
-                .when_some(
-                    match tab {
-                        EvidenceTab::Screenshots(count) => Some(*count),
-                        EvidenceTab::File(_) => None,
-                    },
-                    |tab, count| tab.child(Label::new(count.to_string()).size(LabelSize::Small).color(Color::Muted)),
-                )
+                .child(Icon::new(IconName::File).size(IconSize::XSmall).color(Color::Muted))
+                .child(Label::new(file.name.clone()).size(LabelSize::Small).buffer_font(cx))
         });
-        h_flex()
-            .h(px(28.))
-            .flex_none()
-            .pl(px(7.))
-            .border_t_1()
-            .border_b_1()
-            .border_color(colors.border_variant)
-            .bg(colors.tab_bar_background)
-            .children(tabs)
+        let failing = open.then(|| read_failing_lines(&folder, &detail.evidence));
+        Some(
+            v_flex()
+                .flex_none()
+                .rounded_sm()
+                .border_1()
+                .border_color(colors.border_variant)
+                .child(
+                    h_flex()
+                        .id("evidence-row")
+                        .debug_selector(|| "evidence-row".into())
+                        .px(px(7.))
+                        .py(px(5.25))
+                        .gap(px(7.))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.evidence_open = !this.evidence_open;
+                            cx.notify();
+                        }))
+                        .child(Disclosure::new("evidence-disclosure", open).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.evidence_open = !this.evidence_open;
+                                cx.notify();
+                            },
+                        )))
+                        .child(Label::new("Evidence").weight(FontWeight::MEDIUM))
+                        .child(Label::new(detail.evidence_summary.clone()).size(LabelSize::Small).color(Color::Muted))
+                        .child(h_flex().min_w_0().flex_wrap().gap(px(10.5)).children(files)),
+                )
+                .when_some(failing, |row, failing| {
+                    let first = detail.evidence.first().map(|file| file.name.clone()).unwrap_or_default();
+                    row.child(
+                        v_flex()
+                            .debug_selector(|| "evidence-failing-lines".into())
+                            .px(px(10.5))
+                            .py(px(7.))
+                            .gap(px(3.5))
+                            .border_t_1()
+                            .border_color(colors.border_variant)
+                            .child(match failing {
+                                Some(failing) => v_flex()
+                                    .px(px(7.))
+                                    .py(px(5.25))
+                                    .rounded_sm()
+                                    .bg(colors.editor_subheader_background)
+                                    .children(failing.lines.into_iter().map(|line| {
+                                        let color = if line.starts_with("FAIL") { Color::Error } else { Color::Default };
+                                        Label::new(line).size(LabelSize::Small).buffer_font(cx).color(color)
+                                    }))
+                                    .into_any_element(),
+                                None => Label::new(format!("{first} has no FAIL line."))
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted)
+                                    .into_any_element(),
+                            })
+                            .child(
+                                Label::new(format!("From {first}. The full transcript opens in a tab."))
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted),
+                            ),
+                    )
+                })
+                .into_any_element(),
+        )
     }
 
     fn render_screenshots(&self, detail: &CaseDetail, cx: &mut Context<Self>) -> AnyElement {
@@ -1347,8 +1334,6 @@ impl ManualTestView {
             .min_h_0()
             .items_start()
             .gap(px(10.5))
-            .px(px(14.))
-            .py(px(10.5))
             .child(
                 v_flex()
                     .flex_1()
@@ -1398,42 +1383,6 @@ impl ManualTestView {
             .into_any_element()
     }
 
-    fn render_evidence_body(&self, detail: &CaseDetail, cx: &mut Context<Self>) -> AnyElement {
-        let tab = detail.tabs.get(self.evidence_tab.min(detail.tabs.len().saturating_sub(1)));
-        match tab {
-            Some(EvidenceTab::Screenshots(_)) => self.render_screenshots(detail, cx),
-            Some(EvidenceTab::File(path)) => {
-                let text = std::fs::read_to_string(self.folder().join(path))
-                    .map(|text| text.chars().take(20_000).collect::<String>())
-                    .unwrap_or_else(|error| format!("Cannot read {path}: {error}"));
-                let blocks = evidence_blocks(Path::new(path), &text);
-                v_flex()
-                    .id("evidence-text")
-                    .debug_selector(|| "evidence-text".into())
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px(px(14.))
-                    .py(px(7.))
-                    .gap(px(3.5))
-                    .children(blocks.into_iter().map(|block| match block {
-                        EvidenceBlock::Text(text) => Label::new(text).size(LabelSize::Small).into_any_element(),
-                        EvidenceBlock::Code(text) => {
-                            Label::new(text).size(LabelSize::Small).buffer_font(cx).into_any_element()
-                        }
-                    }))
-                    .into_any_element()
-            }
-            None => div()
-                .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(Label::new("This case has no evidence file.").color(Color::Muted))
-                .into_any_element(),
-        }
-    }
-
     fn render_detail(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(case) = self.results.cases.get(self.selected).cloned() else {
             return v_flex()
@@ -1454,49 +1403,28 @@ impl ManualTestView {
         let colors = cx.theme().colors().clone();
         let detail = case_detail(&case);
         let (status, color) = Self::status_label(&case.status);
-        let selected_step = matches!(detail.tabs.get(self.evidence_tab), Some(EvidenceTab::Screenshots(_)))
-            .then(|| detail.screenshots.get(self.shot).and_then(|shot| shot.step))
-            .flatten();
+        let selected_step = detail.screenshots.get(self.shot).and_then(|shot| shot.step);
         let band_color = if case.status == "blocked" { cx.theme().status().warning } else { cx.theme().status().error };
-        v_flex()
+        let text = |text: &str| Label::new(text.to_string());
+        let screenshots = if detail.screenshots.is_empty() {
+            Label::new("No screenshots: this case ran on the CLI.").color(Color::Muted).into_any_element()
+        } else {
+            div().h(px(320.)).flex().child(self.render_screenshots(&detail, cx)).into_any_element()
+        };
+        let body = v_flex()
+            .id("case-body")
+            .debug_selector(|| "case-body".into())
             .flex_1()
-            .min_w_0()
-            .h_full()
-            .child(
-                h_flex()
-                    .flex_none()
-                    .pt(px(10.5))
-                    .pb(px(7.))
-                    .px(px(14.))
-                    .gap(px(7.))
-                    .child(Label::new(case.id.clone()).color(Color::Muted))
-                    .child(
-                        div().min_w_0().child(
-                            Label::new(case.title.clone())
-                                .size(LabelSize::Large)
-                                .weight(FontWeight::SEMIBOLD)
-                                .truncate(),
-                        ),
-                    )
-                    .child(Self::status_chip(status, color, cx))
-                    .when(!detail.meta.is_empty(), |header| {
-                        header.child(Label::new(detail.meta.clone()).size(LabelSize::Small).color(Color::Muted))
-                    })
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("copy-repro", "Copy repro steps")
-                            .style(ButtonStyle::Subtle)
-                            .color(Color::Muted)
-                            .on_click(cx.listener(|this, _, _, cx| this.copy_repro(cx))),
-                    ),
-            )
-            .when_some(detail.reason.clone(), |pane, reason| {
-                pane.child(
+            .min_h_0()
+            .overflow_y_scroll()
+            .px(px(14.))
+            .pb(px(10.5))
+            .gap(px(10.5))
+            .when_some(detail.reason.clone(), |body, reason| {
+                body.child(
                     div()
                         .debug_selector(|| "case-reason".into())
                         .flex_none()
-                        .mx(px(14.))
-                        .mb(px(10.5))
                         .px(px(10.5))
                         .py(px(7.))
                         .rounded_sm()
@@ -1506,9 +1434,44 @@ impl ManualTestView {
                         .child(Label::new(reason)),
                 )
             })
-            .child(self.render_facts(&case, &detail, selected_step))
-            .child(self.render_evidence_tabs(&detail, cx))
-            .child(self.render_evidence_body(&detail, cx))
+            .when(!case.expected.is_empty(), |body| body.child(Self::render_field("Expected", text(&case.expected))))
+            .when(!case.observed.is_empty(), |body| body.child(Self::render_field("Observed", text(&case.observed))))
+            .when(!detail.steps.is_empty(), |body| {
+                body.child(Self::render_field("Steps", self.render_steps(&detail, selected_step, cx)))
+            })
+            .children(Self::render_small_facts(&case, &detail))
+            .child(Self::render_field("Screenshots", screenshots))
+            .children(self.render_evidence_row(&detail, cx));
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(
+                h_flex()
+                    .flex_none()
+                    .pt(px(10.5))
+                    .px(px(14.))
+                    .gap(px(7.))
+                    .child(Label::new(case.id.clone()).color(Color::Muted))
+                    .child(Self::status_chip(status, color, cx))
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Label::new(detail.meta.clone()).size(LabelSize::Small).color(Color::Muted).truncate(),
+                        ),
+                    )
+                    .child(
+                        Button::new("copy-repro", "Copy repro steps")
+                            .style(ButtonStyle::Subtle)
+                            .color(Color::Muted)
+                            .on_click(cx.listener(|this, _, _, cx| this.copy_repro(cx))),
+                    ),
+            )
+            .child(
+                div().flex_none().px(px(14.)).pt(px(3.5)).pb(px(10.5)).child(
+                    Label::new(case.title.clone()).size(LabelSize::Large).weight(FontWeight::SEMIBOLD),
+                ),
+            )
+            .child(body)
             .child(self.render_draft_card(&case, &colors, cx))
             .into_any_element()
     }
@@ -2052,23 +2015,6 @@ impl Render for ManualTestView {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn evidence_notes_are_text_and_logs_are_code() {
-        let text = "# AT3 on http://localhost:1\nRun 1: open the dialog, press Escape.\n\n{\n  \"ok\": true\n}\n POST /rest/x -> 200\nPASS | rest() throws\n200\nThe dialog stays open.\n";
-        assert_eq!(
-            evidence_blocks(Path::new("AT3.txt"), text),
-            vec![
-                EvidenceBlock::Text("# AT3 on http://localhost:1\nRun 1: open the dialog, press Escape.".into()),
-                EvidenceBlock::Code("{\n  \"ok\": true\n}\n POST /rest/x -> 200\nPASS | rest() throws\n200".into()),
-                EvidenceBlock::Text("The dialog stays open.".into()),
-            ]
-        );
-        assert_eq!(
-            evidence_blocks(Path::new("at3.mjs"), "// Run it.\nimport x from 'y';\n"),
-            vec![EvidenceBlock::Code("// Run it.\nimport x from 'y';".into())]
-        );
-    }
 
     #[test]
     fn include_is_written_back_and_other_fields_stay() {

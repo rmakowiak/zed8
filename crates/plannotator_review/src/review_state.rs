@@ -1020,6 +1020,20 @@ pub struct CaseTab {
     pub own: bool,
     /// A case of yours with no title: it waits outside the draft.
     pub waits_for_title: bool,
+    /// "2 of 2 runs failed · High priority".
+    pub meta: String,
+    pub evidence: Vec<CaseEvidence>,
+    pub failing_lines: Option<FailingLines>,
+    pub precondition: String,
+    pub covers: String,
+}
+
+/// An evidence file in the case tab, with its path on disk.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CaseEvidence {
+    pub name: String,
+    pub note: String,
+    pub absolute: PathBuf,
 }
 
 const TAB_TITLE_CHARS: usize = 30;
@@ -1101,7 +1115,18 @@ pub fn case_tab(state: &PanelState, case_id: &str) -> Option<CaseTab> {
     let waits_for_title = own && title.is_empty();
     let ticked = case.include && !waits_for_title;
     let going = shots.iter().filter(|shot| shot.ticked).count();
+    let detail = case_detail(case);
+    let failing_lines = read_failing_lines(results_dir, &detail.evidence);
     Some(CaseTab {
+        meta: detail.meta,
+        evidence: detail
+            .evidence
+            .into_iter()
+            .map(|file| CaseEvidence { absolute: results_dir.join(&file.path), name: file.name, note: file.note })
+            .collect(),
+        failing_lines,
+        precondition: case.precondition.clone(),
+        covers: detail.covers_line,
         tab_title: match title.as_str() {
             "" if own => format!("{case_id} · New case"),
             title => format!("{case_id} · {}", short_title(title)),
@@ -2453,20 +2478,64 @@ pub fn acceptance_overview(results: &ManualTestResults, offset: &chrono::FixedOf
     }
 }
 
-/// A tab above the transcript: all screenshots, or one evidence file.
+/// A text evidence file of a case, such as a transcript.
 #[derive(Clone, Debug, PartialEq)]
-pub enum EvidenceTab {
-    Screenshots(usize),
-    File(String),
+pub struct EvidenceFile {
+    /// Relative to the `acceptance-test` folder.
+    pub path: String,
+    pub name: String,
+    /// "run 1 · FAIL", "run 2 · FAIL" or "isolation", from the file name.
+    pub note: String,
 }
 
-impl EvidenceTab {
-    pub fn label(&self) -> String {
-        match self {
-            Self::Screenshots(_) => "Screenshots".to_string(),
-            Self::File(path) => file_name(path),
-        }
+fn evidence_note(case: &crate::manual_test_view::TestCase, path: &str) -> String {
+    let stem = Path::new(path).file_stem().and_then(|stem| stem.to_str()).unwrap_or(path);
+    let rest = stem
+        .strip_prefix(case.id.as_str())
+        .map(|rest| rest.trim_start_matches('-'))
+        .unwrap_or(stem);
+    let run = match rest {
+        "" => Some(1),
+        _ => rest.strip_prefix("run").and_then(|number| number.parse::<usize>().ok()),
+    };
+    match run {
+        Some(run) => match case.runs.get(run.wrapping_sub(1)) {
+            Some(result) => format!("run {run} · {}", result.to_uppercase()),
+            None => format!("run {run}"),
+        },
+        None if rest.starts_with("isolate") => "isolation".to_string(),
+        None => rest.replace('-', " "),
     }
+}
+
+/// The lines of a transcript that show why it failed: each FAIL line, the
+/// first TOTAL line and the first exit code. Empty when nothing failed.
+pub fn failing_lines(text: &str) -> Vec<String> {
+    let fails: Vec<&str> = text.lines().filter(|line| line.starts_with("FAIL")).collect();
+    if fails.is_empty() {
+        return Vec::new();
+    }
+    let first = |prefix: &str| text.lines().find(|line| line.starts_with(prefix));
+    fails
+        .into_iter()
+        .chain(first("TOTAL"))
+        .chain(first("exit:"))
+        .map(|line| line.trim_end().to_string())
+        .collect()
+}
+
+/// The failing lines of the first evidence file of a case.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FailingLines {
+    pub file: String,
+    pub lines: Vec<String>,
+}
+
+pub fn read_failing_lines(results_dir: &Path, evidence: &[EvidenceFile]) -> Option<FailingLines> {
+    let first = evidence.first()?;
+    let text = std::fs::read_to_string(results_dir.join(&first.path)).ok()?;
+    let lines = failing_lines(&text);
+    (!lines.is_empty()).then(|| FailingLines { file: first.name.clone(), lines })
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2493,9 +2562,49 @@ pub struct CaseDetail {
     pub meta: String,
     /// Why the case fails, for the band above its details.
     pub reason: Option<String>,
-    pub tabs: Vec<EvidenceTab>,
+    /// The text evidence files: the screenshots are apart.
+    pub evidence: Vec<EvidenceFile>,
+    /// "3 transcripts".
+    pub evidence_summary: String,
     pub screenshots: Vec<Screenshot>,
     pub steps: Vec<CaseStep>,
+    /// The steps after the first five, which show on request.
+    pub more_steps: usize,
+    pub covers_line: String,
+}
+
+pub const FIRST_STEPS: usize = 5;
+
+impl CaseDetail {
+    pub fn more_steps_label(&self) -> String {
+        match self.more_steps {
+            1 => "Show 1 more step".to_string(),
+            count => format!("Show {count} more steps"),
+        }
+    }
+}
+
+pub fn evidence_files(case: &crate::manual_test_view::TestCase) -> Vec<EvidenceFile> {
+    case.evidence
+        .iter()
+        .filter(|path| !crate::manual_test_view::is_image(Path::new(path)))
+        .map(|path| EvidenceFile {
+            path: path.clone(),
+            name: file_name(path),
+            note: evidence_note(case, path),
+        })
+        .collect()
+}
+
+fn evidence_summary(evidence: &[EvidenceFile]) -> String {
+    let transcripts = evidence
+        .iter()
+        .all(|file| Path::new(&file.path).extension().is_some_and(|ext| ext == "txt"));
+    let noun = if transcripts { "transcript" } else { "file" };
+    match evidence.len() {
+        1 => format!("1 {noun}"),
+        count => format!("{count} {noun}s"),
+    }
 }
 
 fn caption(id: &str, path: &str) -> String {
@@ -2556,23 +2665,17 @@ pub fn case_detail(case: &crate::manual_test_view::TestCase) -> CaseDetail {
                 .map(|ix| ix + 1),
         })
         .collect();
-    let mut tabs = Vec::new();
-    if !screenshots.is_empty() {
-        tabs.push(EvidenceTab::Screenshots(screenshots.len()));
-    }
-    tabs.extend(
-        case.evidence
-            .iter()
-            .filter(|path| !crate::manual_test_view::is_image(Path::new(path)))
-            .map(|path| EvidenceTab::File(path.clone())),
-    );
+    let evidence = evidence_files(case);
     let failed = matches!(case.status.as_str(), "fail" | "blocked");
     CaseDetail {
         meta: meta.join(" · "),
         reason: (failed && !case.error.trim().is_empty()).then(|| case.error.trim().to_string()),
-        tabs,
+        evidence_summary: evidence_summary(&evidence),
+        evidence,
         screenshots,
+        more_steps: case.steps.len().saturating_sub(FIRST_STEPS),
         steps,
+        covers_line: case.covers.join(", "),
     }
 }
 
@@ -3633,7 +3736,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_case_shows_its_reason_and_its_evidence_files_as_tabs() {
+    fn a_failed_case_shows_its_reason_and_its_evidence_files_in_one_row() {
         let Some(results) = acceptance_results("pr-47233") else {
             return;
         };
@@ -3647,13 +3750,65 @@ mod tests {
                  values are in the parent environment: the harness spreads process.env into n8n."
             )
         );
-        let tabs: Vec<String> = detail.tabs.iter().map(EvidenceTab::label).collect();
-        assert_eq!(tabs, ["AT5.txt", "AT5-run2.txt", "AT5-isolate-1.txt"]);
         assert!(detail.screenshots.is_empty());
+
+        let at3 = results.cases.iter().find(|case| case.id == "AT3").expect("AT3");
+        let detail = case_detail(at3);
+        let files: Vec<(&str, &str)> = detail
+            .evidence
+            .iter()
+            .map(|file| (file.name.as_str(), file.note.as_str()))
+            .collect();
+        assert_eq!(
+            files,
+            [
+                ("AT3.txt", "run 1 · FAIL"),
+                ("AT3-run2.txt", "run 2 · FAIL"),
+                ("AT3-isolate-1.txt", "isolation"),
+            ]
+        );
+        assert_eq!(detail.evidence[0].path, "evidence/AT3.txt");
+        assert_eq!(detail.evidence_summary, "3 transcripts");
     }
 
     #[test]
-    fn a_screenshot_case_has_a_screenshots_tab_with_a_caption_for_each_screenshot() {
+    fn a_long_case_shows_five_steps_and_the_rest_on_request() {
+        let Some(results) = acceptance_results("pr-47233") else {
+            return;
+        };
+        let at3 = results.cases.iter().find(|case| case.id == "AT3").expect("AT3");
+        let detail = case_detail(at3);
+        assert_eq!(detail.steps.len(), 9);
+        assert_eq!(detail.more_steps, 4);
+        assert_eq!(detail.more_steps_label(), "Show 4 more steps");
+        assert_eq!(detail.covers_line, "J1, R4, B7, B8, B9, B11, B12, B13, B15, B16, E-invalid, E-empty");
+
+        let mut short = at3.clone();
+        short.steps.truncate(5);
+        assert_eq!(case_detail(&short).more_steps, 0);
+        short.steps.push("Six".into());
+        assert_eq!(case_detail(&short).more_steps_label(), "Show 1 more step");
+    }
+
+    #[test]
+    fn the_failing_lines_are_the_fail_lines_the_total_and_the_exit_code() {
+        let Some(folder) = review_folder("pr-47233") else {
+            return;
+        };
+        let text = std::fs::read_to_string(folder.join("acceptance-test/evidence/AT3.txt")).expect("AT3.txt");
+        assert_eq!(
+            failing_lines(&text),
+            [
+                "FAIL | createWorkflow with availableInMCP false stays hidden | HFd7wDyIyvRC3aBQ",
+                "TOTAL: 12/13 passed",
+                "exit: 1",
+            ]
+        );
+        assert!(failing_lines("PASS | all good\nTOTAL: 3/3 passed\nexit: 0\n").is_empty());
+    }
+
+    #[test]
+    fn a_screenshot_case_has_a_caption_for_each_screenshot() {
         let Some(results) = acceptance_results("pr-47461") else {
             return;
         };
@@ -3661,8 +3816,9 @@ mod tests {
         let detail = case_detail(at2);
         assert_eq!(detail.meta, "High priority");
         assert_eq!(detail.reason, None, "a passed case has no red band");
-        let tabs: Vec<String> = detail.tabs.iter().map(EvidenceTab::label).collect();
-        assert_eq!(tabs, ["Screenshots", "AT2.txt"]);
+        let files: Vec<&str> = detail.evidence.iter().map(|file| file.name.as_str()).collect();
+        assert_eq!(files, ["AT2.txt"]);
+        assert_eq!(detail.evidence_summary, "1 transcript");
         let captions: Vec<&str> = detail
             .screenshots
             .iter()
@@ -3742,6 +3898,38 @@ mod tests {
         );
         assert!(tab.shots.iter().all(|shot| shot.path.is_file()), "real screenshots");
         assert_eq!(tab.shots_meta, "Screenshots · 1 of 3 go");
+    }
+
+    #[test]
+    fn the_case_tab_keeps_the_proof_of_at3_in_view() {
+        let Some(review) = fixture("pr-47233") else {
+            return;
+        };
+        let github = review.github();
+        let tab = case_tab(&review.panel_state(&github), "AT3").expect("the case tab of AT3");
+        assert_eq!(tab.meta, "2 of 2 runs failed · High priority");
+        let files: Vec<(&str, &str)> = tab
+            .evidence
+            .iter()
+            .map(|file| (file.name.as_str(), file.note.as_str()))
+            .collect();
+        assert_eq!(
+            files,
+            [
+                ("AT3.txt", "run 1 · FAIL"),
+                ("AT3-run2.txt", "run 2 · FAIL"),
+                ("AT3-isolate-1.txt", "isolation"),
+            ]
+        );
+        assert!(tab.evidence.iter().all(|file| file.absolute.is_file()));
+        let failing = tab.failing_lines.as_ref().expect("the failing lines of AT3.txt");
+        assert_eq!(failing.file, "AT3.txt");
+        assert_eq!(failing.lines.len(), 3);
+        assert_eq!(
+            tab.precondition,
+            "Clean shell, Node 26. A script in the scratchpad imports the harness by absolute path."
+        );
+        assert!(tab.covers.starts_with("J1, R4, B7"));
     }
 
     #[test]

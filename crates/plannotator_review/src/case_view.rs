@@ -19,9 +19,9 @@ use ui::{Checkbox, Indicator, ToggleState, Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::{Item, item::ItemEvent};
 
-const COLUMN_WIDTH: f32 = 760.;
-const SHOT_WIDTH: f32 = 180.;
-const SHOT_HEIGHT: f32 = 103.;
+const PAGE_WIDTH: f32 = 1040.;
+const PROOF_WIDTH: f32 = 230.;
+const SHOT_HEIGHT: f32 = 96.;
 
 pub struct CaseView {
     tab: CaseTab,
@@ -241,6 +241,20 @@ impl CaseView {
         self.save(|panel, case_id, cx| panel.reset_case_text(case_id, cx), cx);
     }
 
+    fn tick_draft(&mut self, cx: &mut Context<Self>) {
+        let ticked = !self.tab.ticked;
+        self.save(move |panel, case_id, cx| panel.tick_case(case_id, ticked, cx), cx);
+    }
+
+    fn open_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let panel = self.panel.clone();
+        window.defer(cx, move |window, cx| {
+            panel
+                .update(cx, |panel, cx| panel.open_evidence_file(path, window, cx))
+                .log_err();
+        });
+    }
+
     fn tick_shot(&mut self, shot: CaseShot, cx: &mut Context<Self>) {
         let ticked = !shot.ticked;
         self.save(
@@ -335,21 +349,11 @@ impl CaseView {
             .child(Label::new(text).size(LabelSize::Small).color(color))
     }
 
-    fn render_heading(text: String, yours: bool) -> impl IntoElement {
+    fn render_heading(text: String, yours: bool, cx: &App) -> impl IntoElement {
         h_flex()
             .gap_1()
-            .child(
-                Label::new(text.to_uppercase())
-                    .size(LabelSize::Small)
-                    .color(Color::Placeholder),
-            )
-            .when(yours, |heading| {
-                heading.child(
-                    Label::new("· your text")
-                        .size(LabelSize::Small)
-                        .color(Color::Info),
-                )
-            })
+            .child(Label::new(text).size(LabelSize::Small).color(Color::Muted))
+            .when(yours, |heading| heading.child(Self::render_tag("Edited", Color::Info, cx)))
     }
 
     /// An editor in a field box. Your text gets the blue mark: an accent
@@ -400,7 +404,7 @@ impl CaseView {
         v_flex()
             .w_full()
             .gap_1()
-            .child(Self::render_heading(field.label().to_string(), yours))
+            .child(Self::render_heading(field.label().to_string(), yours, cx))
             .child(self.render_field(field, cx))
     }
 
@@ -433,7 +437,7 @@ impl CaseView {
             };
             let caption = self.captions.get(&shot.file).cloned();
             v_flex()
-                .w(px(SHOT_WIDTH))
+                .w_full()
                 .flex_none()
                 .gap_1()
                 .child(
@@ -441,7 +445,7 @@ impl CaseView {
                         .id(("case-shot", ix))
                         .debug_selector(move || format!("case-shot-{ix}"))
                         .relative()
-                        .w(px(SHOT_WIDTH))
+                        .w_full()
                         .h(px(SHOT_HEIGHT))
                         .rounded_sm()
                         .overflow_hidden()
@@ -481,8 +485,8 @@ impl CaseView {
         });
         let add = v_flex()
             .id("case-add-shot")
-            .w(px(120.))
-            .h(px(SHOT_HEIGHT))
+            .w_full()
+            .h(px(72.))
             .flex_none()
             .items_center()
             .justify_center()
@@ -490,7 +494,7 @@ impl CaseView {
             .rounded_sm()
             .border_1()
             .border_dashed()
-            .border_color(colors.element_background)
+            .border_color(colors.border)
             .cursor_pointer()
             .hover(|style| style.bg(colors.ghost_element_hover))
             .tooltip(Tooltip::text("Select an area or a window. Esc cancels."))
@@ -501,26 +505,100 @@ impl CaseView {
                     .color(Color::Muted),
             )
             .child(
-                Label::new("Take a screenshot")
+                Label::new("Take a screenshot, paste, or drop a file")
                     .size(LabelSize::Small)
                     .color(Color::Muted),
-            )
-            .child(
-                Label::new("or paste, or drop a file")
-                    .size(LabelSize::Small)
-                    .color(Color::Placeholder),
             );
         v_flex()
             .gap_1()
-            .child(Self::render_heading(self.tab.shots_meta.clone(), false))
+            .child(Self::render_side_heading(if self.tab.shots.is_empty() {
+                "Screenshots".to_string()
+            } else {
+                self.tab.shots_meta.clone()
+            }))
             .child(
-                h_flex()
-                    .items_start()
-                    .flex_wrap()
-                    .gap(DynamicSpacing::Base12.rems(cx))
+                v_flex()
+                    .gap(DynamicSpacing::Base08.rems(cx))
                     .children(shots)
-                    .when(!self.tab.read_only, |row| row.child(add)),
+                    .when(!self.tab.read_only, |column| column.child(add)),
             )
+    }
+
+    fn render_side_heading(text: impl Into<SharedString>) -> impl IntoElement {
+        Label::new(text).size(LabelSize::Small).color(Color::Muted)
+    }
+
+    /// The proof beside the words: screenshots, evidence files, failing
+    /// lines, Precondition and Covers.
+    fn render_proof(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = cx.theme().colors().clone();
+        let evidence: Vec<_> = self.tab.evidence.iter().map(|file| {
+            let path = file.absolute.clone();
+            let selector = format!("case-evidence-{}", file.name);
+            h_flex()
+                .id(SharedString::from(selector.clone()))
+                .debug_selector(move || selector)
+                .w_full()
+                .gap_1()
+                .py_0p5()
+                .cursor_pointer()
+                .tooltip(Tooltip::text(format!("Open {} in a tab", file.name)))
+                .on_click(cx.listener(move |this, _, window, cx| this.open_file(path.clone(), window, cx)))
+                .child(Icon::new(IconName::File).size(IconSize::XSmall).color(Color::Muted))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Label::new(file.name.clone()).size(LabelSize::Small).buffer_font(cx).truncate()),
+                )
+                .child(Label::new(file.note.clone()).size(LabelSize::XSmall).color(Color::Muted))
+                .child(Icon::new(IconName::ArrowUpRight).size(IconSize::XSmall).color(Color::Muted))
+        }).collect();
+        let small = |heading: &'static str, text: String| {
+            v_flex()
+                .gap_0p5()
+                .child(Self::render_side_heading(heading))
+                .child(Label::new(text).size(LabelSize::Small))
+        };
+        v_flex()
+            .debug_selector(|| "case-proof".into())
+            .w(px(PROOF_WIDTH))
+            .flex_none()
+            .gap(DynamicSpacing::Base12.rems(cx))
+            .child(self.render_shots(cx))
+            .when(!self.tab.evidence.is_empty(), |proof| {
+                proof.child(
+                    v_flex()
+                        .child(Self::render_side_heading("Evidence"))
+                        .children(evidence),
+                )
+            })
+            .children(self.tab.failing_lines.clone().map(|failing| {
+                v_flex()
+                    .gap_1()
+                    .child(Self::render_side_heading("Failing lines"))
+                    .child(
+                        v_flex()
+                            .debug_selector(|| "case-failing-lines".into())
+                            .px_1p5()
+                            .py_1()
+                            .rounded_sm()
+                            .bg(colors.editor_subheader_background)
+                            .children(failing.lines.into_iter().map(|line| {
+                                let color = if line.starts_with("FAIL") { Color::Error } else { Color::Default };
+                                Label::new(line).size(LabelSize::Small).buffer_font(cx).color(color)
+                            })),
+                    )
+                    .child(
+                        Label::new(format!("From {}. The full transcript opens in a tab.", failing.file))
+                            .size(LabelSize::XSmall)
+                            .color(Color::Muted),
+                    )
+            }))
+            .when(!self.tab.precondition.is_empty(), |proof| {
+                proof.child(small("Precondition", self.tab.precondition.clone()))
+            })
+            .when(!self.tab.covers.is_empty(), |proof| proof.child(small("Covers", self.tab.covers.clone())))
     }
 }
 
@@ -607,7 +685,9 @@ impl Render for CaseView {
             .when(self.tab.own, |header| {
                 header.child(Self::render_tag("Your case", Color::Info, cx))
             })
-            .child(Self::render_tag(self.tab.post_line, Color::Muted, cx))
+            .when(!self.tab.meta.is_empty(), |header| {
+                header.child(Label::new(self.tab.meta.clone()).size(LabelSize::Small).color(Color::Muted))
+            })
             .when(self.tab.edited, |header| {
                 header.child(Self::render_tag("Edited", Color::Info, cx))
             })
@@ -645,6 +725,19 @@ impl Render for CaseView {
                 .child(Indicator::dot().color(Color::Warning))
                 .child(Label::new("Not in the draft until it has a title").color(Color::Warning))
         });
+        let words = v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap(spacing)
+            .child(self.render_labeled(CaseField::WhyItFails, cx))
+            .child(self.render_labeled(CaseField::Expected, cx))
+            .child(self.render_labeled(CaseField::Observed, cx))
+            .child(self.render_labeled(CaseField::Steps, cx))
+            .children(
+                self.error
+                    .clone()
+                    .map(|error| Label::new(error).size(LabelSize::Small).color(Color::Error)),
+            );
         let body = v_flex()
             .id("case-body")
             .flex_1()
@@ -655,46 +748,43 @@ impl Render for CaseView {
             .pb(DynamicSpacing::Base16.rems(cx))
             .gap(spacing)
             .child(self.render_field(CaseField::Title, cx))
-            .child(self.render_shots(cx))
             .child(
                 h_flex()
                     .w_full()
                     .items_start()
-                    .gap(spacing)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(self.render_labeled(CaseField::Expected, cx)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(self.render_labeled(CaseField::Observed, cx)),
-                    ),
-            )
-            .child(self.render_labeled(CaseField::Steps, cx))
-            .child(self.render_labeled(CaseField::WhyItFails, cx))
-            .children(
-                self.error
-                    .clone()
-                    .map(|error| Label::new(error).size(LabelSize::Small).color(Color::Error)),
+                    .gap(DynamicSpacing::Base16.rems(cx))
+                    .child(words)
+                    .child(self.render_proof(cx)),
             );
+        let ticked = self.tab.ticked;
         let footer = h_flex()
             .flex_none()
             .h(px(40.))
             .px(DynamicSpacing::Base16.rems(cx))
+            .gap_2()
             .border_t_1()
             .border_color(colors.border)
             .bg(colors.editor_active_line_background)
             .child(
+                div().debug_selector(|| "case-tab-draft-tick".into()).child(
+                    Checkbox::new(
+                        "case-tab-draft-tick",
+                        if ticked { ToggleState::Selected } else { ToggleState::Unselected },
+                    )
+                    .disabled(self.tab.read_only || self.tab.waits_for_title)
+                    .label(if ticked { "In the review draft" } else { "Not in the draft" })
+                    .label_color(Color::Default)
+                    .on_click(cx.listener(|this, _, _, cx| this.tick_draft(cx))),
+                ),
+            )
+            .child(div().flex_1())
+            .child(
                 Label::new(if self.tab.read_only {
                     "This round is sending or pending on GitHub. Finish it in the Review dock first."
                 } else if self.tab.own {
-                    "Your text saves as you type, and the dock shows it at once."
+                    "Saves as you type."
                 } else {
-                    "Your text saves as you type, and the dock shows it at once. A new run of the test keeps it."
+                    "Saves as you type. A new run of the test keeps your text."
                 })
                 .size(LabelSize::Small)
                 .color(Color::Muted),
@@ -742,7 +832,7 @@ impl Render for CaseView {
                 v_flex()
                     .h_full()
                     .w_full()
-                    .max_w(px(COLUMN_WIDTH))
+                    .max_w(px(PAGE_WIDTH))
                     .child(header)
                     .child(body)
                     .child(footer),
