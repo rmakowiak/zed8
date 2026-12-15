@@ -349,16 +349,36 @@ pub fn shows_start_review(state: &PanelState) -> bool {
         && state.rounds.is_empty()
 }
 
-/// The reviews that did not start for the worktree when others did: no
-/// thread of theirs in the action store and no result. The dock offers to
-/// start each one by hand. Empty while the dock shows Start review.
-pub fn missing_reviews(state: &PanelState) -> Vec<ReviewAction> {
+/// What the dock's button for one review does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReviewStart {
+    /// The review has no thread and no result.
+    Start,
+    /// The review ran, or its thread started and wrote nothing. A new run
+    /// replaces the last one.
+    RunAgain,
+    /// The review runs now, or its thread died before it wrote progress.
+    /// The button stays on, so a dead run is never a dead end.
+    Running,
+}
+
+/// A button for each review in the dock, once a review of the worktree
+/// started. A worktree with no review keeps Start review instead.
+pub fn review_starts(state: &PanelState) -> Vec<(ReviewAction, ReviewStart)> {
     if state.roots.is_empty() || state.pr.is_none() || shows_start_review(state) {
         return Vec::new();
     }
     ReviewAction::ALL
         .into_iter()
-        .filter(|action| state.actions.thread(*action).is_none() && !state.review_rows.contains_key(action))
+        .map(|action| {
+            let start = match state.review_rows.get(&action) {
+                Some(row) if row.state == ThreadState::Running => ReviewStart::Running,
+                Some(_) => ReviewStart::RunAgain,
+                None if state.actions.thread(action).is_some() => ReviewStart::Running,
+                None => ReviewStart::Start,
+            };
+            (action, start)
+        })
         .collect()
 }
 
@@ -3734,6 +3754,38 @@ mod tests {
                 (ThreadKind::GuidedReview, ThreadState::Running, "Running: Guide".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn each_review_has_a_start_button_once_one_review_started() {
+        let Some(review) = without_reviews("pr-47233") else {
+            return;
+        };
+        let github = review.github();
+        assert_eq!(review_starts(&review.panel_state(&github)), Vec::new(), "Start review covers a PR with no review");
+        review
+            .set_action_thread(ReviewAction::AgentReview, "6f1c1f0e-0000-4000-8000-000000000001")
+            .expect("save the action store");
+        assert_eq!(
+            review_starts(&review.panel_state(&github)),
+            vec![
+                (ReviewAction::AgentReview, ReviewStart::Running),
+                (ReviewAction::ManualTest, ReviewStart::Start),
+                (ReviewAction::GuidedReview, ReviewStart::Start),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_review_with_a_result_can_run_again() {
+        let Some(review) = fixture("pr-47233") else {
+            return;
+        };
+        let github = review.github();
+        let starts = review_starts(&review.panel_state(&github));
+        assert_eq!(starts.len(), 3);
+        assert!(starts.iter().all(|(_, start)| *start != ReviewStart::Start), "{starts:?}");
+        assert!(starts.contains(&(ReviewAction::AgentReview, ReviewStart::RunAgain)), "{starts:?}");
     }
 
     #[test]

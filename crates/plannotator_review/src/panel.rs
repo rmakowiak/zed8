@@ -1313,16 +1313,16 @@ impl ReviewPanel {
             .into_any_element()
     }
 
-    /// A button for each review that did not start, under the header, so you
-    /// can start that one by hand.
-    fn render_missing_reviews(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let missing = crate::review_state::missing_reviews(&self.state);
-        if missing.is_empty() {
+    /// A button for each review under the header, so you can start a review
+    /// that did not start, or run one again.
+    fn render_review_starts(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let starts = crate::review_state::review_starts(&self.state);
+        if starts.is_empty() {
             return None;
         }
         Some(
             h_flex()
-                .debug_selector(|| "dock-missing-reviews".into())
+                .debug_selector(|| "dock-review-starts".into())
                 .w_full()
                 .flex_none()
                 .flex_wrap()
@@ -1331,16 +1331,21 @@ impl ReviewPanel {
                 .gap_1p5()
                 .border_b_1()
                 .border_color(cx.theme().colors().border_variant)
-                .child(Label::new("Not started").size(LabelSize::Small).color(Color::Muted))
-                .children(missing.into_iter().map(|action| {
+                .children(starts.into_iter().map(|(action, start)| {
+                    use crate::review_state::ReviewStart;
                     let selector = format!("dock-start-{}", action.key());
+                    let (icon, tooltip) = match start {
+                        ReviewStart::Start => (IconName::PlayFilled, format!("Start {}. {}", action.title(), action.description())),
+                        ReviewStart::RunAgain => (IconName::RotateCcw, format!("Run {} again. The new run replaces the last one.", action.title())),
+                        ReviewStart::Running => (IconName::RotateCcw, format!("{} runs now. A click starts a new run that replaces it.", action.title())),
+                    };
                     div().debug_selector(move || selector).child(
-                        Button::new(SharedString::from(format!("dock-start-{}", action.key())), format!("Start {}", action.title()))
+                        Button::new(SharedString::from(format!("dock-start-{}", action.key())), action.title())
                             .style(ButtonStyle::Outlined)
                             .size(ButtonSize::Compact)
                             .label_size(LabelSize::Small)
-                            .start_icon(Icon::new(IconName::PlayFilled).size(IconSize::XSmall).color(Color::Muted))
-                            .tooltip(Tooltip::text(action.description()))
+                            .start_icon(Icon::new(icon).size(IconSize::XSmall).color(Color::Muted))
+                            .tooltip(Tooltip::text(tooltip))
                             .on_click(cx.listener(move |this, _, window, cx| this.start_action(action, window, cx))),
                     )
                 }))
@@ -1399,7 +1404,7 @@ impl Render for ReviewPanel {
             .bg(cx.theme().colors().panel_background)
             .children(self.render_top_band(cx))
             .child(self.render_header(cx))
-            .children(self.render_missing_reviews(cx));
+            .children(self.render_review_starts(cx));
         let composer = self.render_composer(window, cx);
         let body = match crate::review_state::dock_empty(&self.state) {
             Some(empty) => {
@@ -2033,7 +2038,7 @@ mod start_review_tests {
     }
 
     #[gpui::test]
-    async fn a_review_that_did_not_start_gets_its_own_start_button(cx: &mut TestAppContext) {
+    async fn each_review_has_a_button_to_start_it_or_run_it_again(cx: &mut TestAppContext) {
         let Some(review) = FixtureReview::load("pr-47233").unwrap() else {
             eprintln!("skipped: zed8/review-cycle/fixtures is missing");
             return;
@@ -2046,21 +2051,26 @@ mod start_review_tests {
         let (dock, cx) = open_dock(&review, cx).await;
 
         assert!(start_review_button(cx).is_none(), "one review started, so no Start review");
-        assert!(cx.debug_bounds("dock-start-agent-review").is_none());
-        assert!(cx.debug_bounds("dock-start-acceptance-test").is_some());
+        for selector in ["dock-start-agent-review", "dock-start-acceptance-test", "dock-start-guided-review"] {
+            assert!(cx.debug_bounds(selector).is_some(), "{selector} shows");
+        }
+        let button = cx
+            .debug_bounds("dock-start-agent-review")
+            .expect("the started review can run again");
+        cx.simulate_click(button.center(), Modifiers::none());
+        cx.run_until_parked();
         let button = cx
             .debug_bounds("dock-start-guided-review")
-            .expect("Start Guided review shows in the dock");
+            .expect("Guided review shows in the dock");
         cx.simulate_click(button.center(), Modifiers::none());
         cx.run_until_parked();
 
         let started = dock.threads.started();
-        assert_eq!(titles(&started), ["Guided review"]);
-        assert!(started[0].command.contains("/sdlc:guided-review"));
-        assert_eq!(started[0].root, review.worktree);
+        assert_eq!(titles(&started), ["Agent review", "Guided review"]);
+        assert!(started[1].command.contains("/sdlc:guided-review"));
+        assert_eq!(started[1].root, review.worktree);
         poll(cx);
-        assert!(cx.debug_bounds("dock-start-guided-review").is_none(), "a started review loses its button");
-        assert!(cx.debug_bounds("dock-start-acceptance-test").is_some());
+        assert!(cx.debug_bounds("dock-start-guided-review").is_some(), "a started review keeps its button");
     }
 
     #[gpui::test]
