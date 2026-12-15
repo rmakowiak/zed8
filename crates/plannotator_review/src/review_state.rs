@@ -357,7 +357,7 @@ pub fn dock_band(state: &PanelState, offset: &chrono::FixedOffset) -> Option<Doc
             link: None,
         });
     };
-    let items = match round.included().count() {
+    let items = match round.to_post().count() {
         1 => "1 item".to_string(),
         count => format!("{count} items"),
     };
@@ -3615,8 +3615,7 @@ mod tests {
         let github = review.github();
         let mut state = review.panel_state(&github);
         let (_, results) = state.manual_results.as_mut().expect("results");
-        let mut case = crate::manual_test_view::new_your_case(results, crate::manual_test_view::CaseKind::Screenshot);
-        case.include = false;
+        let case = crate::manual_test_view::new_your_case(results, crate::manual_test_view::CaseKind::Screenshot);
         results.cases.push(case);
 
         let tab = case_tab(&state, "Y1").expect("the tab of the new case");

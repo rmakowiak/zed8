@@ -113,6 +113,18 @@ impl TestCase {
         self.kind == "note"
     }
 
+    /// The title of your own case. Its first title puts it in the review
+    /// draft, and with no title it leaves the draft.
+    pub fn set_title(&mut self, title: &str) {
+        let had_title = !self.title.trim().is_empty();
+        self.title = title.trim().to_string();
+        match (had_title, !self.title.is_empty()) {
+            (false, true) => self.include = true,
+            (_, false) => self.include = false,
+            (true, true) => {}
+        }
+    }
+
     /// The images and GIFs of the case, frames last.
     pub fn images(&self) -> Vec<&str> {
         let mut images: Vec<&str> = self.evidence.iter().map(String::as_str).filter(|path| is_image(Path::new(path))).collect();
@@ -210,8 +222,8 @@ fn write_posted(path: &Path, case_ids: &[String], at: &str) -> anyhow::Result<()
     Ok(())
 }
 
-/// A new case of yours with the next free id: `Y1`, `Y2`, and so on. It is
-/// in the review draft from the start.
+/// A new case of yours with the next free id: `Y1`, `Y2`, and so on. It
+/// stays out of the review draft until it has a title.
 pub fn new_your_case(results: &ManualTestResults, kind: CaseKind) -> TestCase {
     let next = results
         .cases
@@ -231,7 +243,7 @@ pub fn new_your_case(results: &ManualTestResults, kind: CaseKind) -> TestCase {
             CaseKind::Steps => "fail".to_string(),
             CaseKind::Screenshot => "note".to_string(),
         },
-        include: true,
+        include: false,
         attach: Some(Vec::new()),
         ..Default::default()
     }
@@ -520,7 +532,7 @@ impl ManualTestView {
         let (title, steps, expected, observed) =
             (text(&self.fields.title), text(&self.fields.steps), text(&self.fields.expected), text(&self.fields.observed));
         self.change_your_case(cx, |case| {
-            case.title = title.trim().to_string();
+            case.set_title(&title);
             case.steps = steps.lines().map(str::trim).filter(|step| !step.is_empty()).map(str::to_string).collect();
             case.expected = expected.trim().to_string();
             case.observed = observed.trim().to_string();
@@ -2069,8 +2081,15 @@ mod tests {
         let results = load_results(&path).unwrap();
         let mut case = new_your_case(&results, CaseKind::Screenshot);
         assert_eq!(case.id, "Y2");
-        assert!(case.include && case.is_yours() && case.is_note());
-        case.title = "The save button jumps".into();
+        assert!(!case.include && case.is_yours() && case.is_note(), "out of the draft until it has a title");
+        case.set_title("The save button jumps");
+        assert!(case.include, "the first title puts it in the draft");
+        case.include = false;
+        case.set_title("The save button still jumps");
+        assert!(!case.include, "a new title keeps your untick");
+        case.set_title(" ");
+        assert!(!case.include);
+        case.set_title("The save button jumps");
         case.note = "It moves when the name is long.".into();
         write_your_case(&path, &case).unwrap();
         case.title = "The save button moves".into();

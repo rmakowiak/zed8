@@ -68,21 +68,33 @@ fn view_of(
 /// The state that the row of a terminal thread shows: the state of its
 /// review row when it has one, or the state the board reads.
 pub fn thread_state(terminal_id: TerminalId, notified: bool, cx: &App) -> Option<ThreadState> {
-    let board = ThreadBoard::global(cx);
     if let Some(row) = review_row(terminal_id, cx) {
-        let gate = board.and_then(|board| board.read(cx).gate(terminal_id).cloned());
-        let row = match gate {
-            Some(label) => row.waiting_on(&label),
-            None => row,
-        };
-        return Some(row.state);
+        return Some(shown_row(terminal_id, notified, row, cx).state);
     }
-    let board = board?;
+    let board = ThreadBoard::global(cx)?;
     let state = board
         .read(cx)
         .view(terminal_id, notified, Utc::now())
         .map(|view| view.state);
     state
+}
+
+/// A review row as the sidebar shows it: a gate makes it wait on you, and a
+/// stuck thread or an exited Claude makes it stuck.
+fn shown_row(terminal_id: TerminalId, notified: bool, row: ReviewRow, cx: &App) -> ReviewRow {
+    let Some(board) = ThreadBoard::global(cx) else {
+        return row;
+    };
+    let board = board.read(cx);
+    let row = match board.gate(terminal_id) {
+        Some(label) => return row.waiting_on(label),
+        None => row,
+    };
+    let (state, line) = board
+        .view(terminal_id, notified, Utc::now())
+        .map(|view| (Some(view.state), view.line))
+        .unwrap_or_default();
+    row.with_thread(state, line, board.exited(terminal_id))
 }
 
 /// Adds the state line, the elapsed time and the tokens to a terminal row.
@@ -263,11 +275,7 @@ fn decorate_review_row(
     context: RowContext,
     cx: &App,
 ) -> ThreadItem {
-    let gate = ThreadBoard::global(cx).and_then(|board| board.read(cx).gate(terminal_id).cloned());
-    let row = match gate {
-        Some(label) => row.waiting_on(&label),
-        None => row,
-    };
+    let row = shown_row(terminal_id, notified, row, cx);
     let view = view_of(terminal_id, notified, cx);
     let tokens = view
         .as_ref()

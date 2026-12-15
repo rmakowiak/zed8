@@ -131,10 +131,9 @@ impl ReviewPanel {
         else {
             return;
         };
-        let had_title = !case.title.trim().is_empty();
         let text = text.trim().to_string();
         match field {
-            CaseField::Title => case.title = text,
+            CaseField::Title => case.set_title(&text),
             CaseField::Expected => case.expected = text,
             CaseField::Observed => case.observed = text,
             CaseField::Steps => {
@@ -145,11 +144,6 @@ impl ReviewPanel {
                     .collect()
             }
             CaseField::WhyItFails => case.error = text,
-        }
-        match (had_title, !case.title.is_empty()) {
-            (false, true) => case.include = true,
-            (_, false) => case.include = false,
-            (true, true) => {}
         }
         if let Err(error) = crate::manual_test_view::write_your_case(&path, case) {
             self.toast(format!("Cannot save the case: {error:#}"), cx);

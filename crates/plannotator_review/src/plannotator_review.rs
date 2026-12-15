@@ -119,10 +119,26 @@ pub fn up_next_chip(pr: u64, root: Option<&std::path::Path>) -> Option<String> {
     });
     let findings = root
         .and_then(|root| findings::agent_review_dir(&paths::reviews_dir(), pr, root))
-        .and_then(|dir| std::fs::read_to_string(dir.join("gate2-annotations.json")).ok())
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .and_then(|value| value["annotations"].as_array().map(Vec::len));
+        .and_then(|dir| findings_count(&dir));
     review_round::up_next_chip(&rounds, agent.as_ref(), findings)
+}
+
+/// The findings at or above the floor in a review folder: `findings-merged.json`
+/// of a finished review, or the annotations of an older gate 2.
+fn findings_count(dir: &std::path::Path) -> Option<usize> {
+    if let Ok(text) = std::fs::read_to_string(dir.join("findings-merged.json")) {
+        return match findings::saved_findings(&text) {
+            Ok(saved) => Some(review_state::above_the_floor(&saved).len()),
+            Err(error) => {
+                log::warn!("plannotator: cannot read findings-merged.json: {error:#}");
+                None
+            }
+        };
+    }
+    std::fs::read_to_string(dir.join("gate2-annotations.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|value| value["annotations"].as_array().map(Vec::len))
 }
 
 /// The worktree name of a review folder whose `pr.json` names the PR: agent-review
@@ -313,4 +329,23 @@ pub(crate) fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis() as u64)
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_finished_review_counts_its_findings_at_or_above_the_floor() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(findings_count(dir.path()), None);
+        std::fs::write(
+            dir.path().join("findings-merged.json"),
+            r#"[{"id":"f1","severity":"High","file":"a.ts","line":3,"comment":"One"},
+                {"id":"f2","severity":"Critical","comment":"Two"},
+                {"id":"f3","severity":"Medium","comment":"Three"}]"#,
+        )
+        .unwrap();
+        assert_eq!(findings_count(dir.path()), Some(2));
+    }
 }

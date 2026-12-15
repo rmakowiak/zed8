@@ -358,12 +358,21 @@ pub fn agent_review_dir(reviews: &Path, pr: u64, root: &Path) -> Option<std::pat
 
 /// The section `heading` of `review.md`, without its heading.
 fn review_section<'a>(review_md: &'a str, heading: &str) -> Option<&'a str> {
-    let marker = format!("\n## {heading}\n");
-    let start = review_md.find(&marker)?;
-    let body = &review_md[start + marker.len() - 1..];
-    let end = body.find("\n## ").unwrap_or(body.len());
-    let section = body[..end].trim();
-    (!section.is_empty()).then_some(section)
+    let marker = format!("## {heading}");
+    let mut offset = 0;
+    let mut start = None;
+    for line in review_md.split_inclusive('\n') {
+        let after = offset + line.len();
+        match start {
+            None if line.trim_end() == marker => start = Some(after),
+            Some(start) if line.starts_with("## ") => {
+                return Some(review_md[start..offset].trim()).filter(|section| !section.is_empty());
+            }
+            _ => {}
+        }
+        offset = after;
+    }
+    Some(review_md[start?..].trim()).filter(|section| !section.is_empty())
 }
 
 /// The "Summary" section of `review.md`, without its heading.
@@ -624,6 +633,14 @@ mod tests {
         let md = "# Review: pr-1\n\nIntro.\n\n## Summary\n\nFirst.\n\nSecond.\n\n## Requirements\n\nNo.\n";
         assert_eq!(saved_summary(md).as_deref(), Some("First.\n\nSecond."));
         assert_eq!(saved_summary("# Review\n\nNo summary.\n"), None);
+    }
+
+    #[test]
+    fn a_summary_heading_with_trailing_space_or_crlf_is_found() {
+        let md = "# Review\r\n\r\n## Summary \r\n\r\nFirst.\r\n\r\n## Requirements\r\n\r\nNo.\r\n";
+        assert_eq!(saved_summary(md).as_deref(), Some("First."));
+        assert_eq!(saved_summary("## Summary\n\nAt the top.\n").as_deref(), Some("At the top."));
+        assert_eq!(saved_summary("## Summary of it\n\nNo.\n"), None);
     }
 
     fn fixture_result(target: &str) -> Option<String> {

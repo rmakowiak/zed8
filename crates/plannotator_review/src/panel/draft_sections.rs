@@ -243,8 +243,7 @@ impl ReviewPanel {
                 manual_test_view::ManualTestResults::default()
             }
         };
-        let mut case = manual_test_view::new_your_case(&results, kind);
-        case.include = false;
+        let case = manual_test_view::new_your_case(&results, kind);
         if let Err(error) = manual_test_view::write_your_case(&path, &case) {
             self.toast(format!("Cannot save the case: {error:#}"), cx);
             return;

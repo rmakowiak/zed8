@@ -300,7 +300,6 @@ fn fnv1a32(text: &str) -> u32 {
     })
 }
 
-/// Blocks whose text was not in the previous round. Empty without one.
 /// The first Linear link in the spec, such as the Linear document that the
 /// local file copies.
 pub fn linear_link(markdown: &str) -> Option<String> {
@@ -312,6 +311,7 @@ pub fn linear_link(markdown: &str) -> Option<String> {
     Some(link.trim_end_matches(['.', ',', ';', ':']).to_string())
 }
 
+/// Blocks whose text was not in the previous round. Empty without one.
 pub fn changed_blocks(blocks: &[SpecBlock], previous: Option<&str>) -> HashSet<usize> {
     let Some(previous) = previous else {
         return HashSet::new();

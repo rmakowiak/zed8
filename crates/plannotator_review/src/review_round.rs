@@ -263,11 +263,23 @@ impl Item {
     /// Your text for one field of a case. Text equal to the test's text is
     /// no edit.
     pub fn set_case_field(&mut self, field: CaseField, text: String) {
+        let had_text = self.yours.has_text();
         let source = self.case.as_ref().map(|case| case.field(field)).unwrap_or_default();
         if text.trim() == source.trim() {
             self.yours.text.remove(field_key(field));
         } else {
             self.yours.text.insert(field_key(field).to_string(), text);
+        }
+        self.forget_field_edit(had_text);
+    }
+
+    /// While you have text in the fields, the title and body come from the
+    /// fields, so the last field edit undone is no edit: `follow_case` then
+    /// puts back the test's title and body.
+    fn forget_field_edit(&mut self, had_text: bool) {
+        if had_text && !self.yours.has_text() {
+            self.edited = false;
+            self.original = None;
         }
     }
 
@@ -276,12 +288,14 @@ impl Item {
         let Some(name) = file.file_name().and_then(|name| name.to_str()) else {
             return;
         };
+        let had_text = self.yours.has_text();
         let id = self.key.trim_start_matches("manual:");
         if caption.trim() == default_caption(id, file) {
             self.yours.captions.remove(name);
         } else {
             self.yours.captions.insert(name.to_string(), caption);
         }
+        self.forget_field_edit(had_text);
     }
 
     /// The caption of a screenshot in the post.
@@ -478,6 +492,11 @@ impl Round {
         self.items.iter().filter(|item| item.include)
     }
 
+    /// The ticked items that post: an item of yours with no title never does.
+    pub fn to_post(&self) -> impl Iterator<Item = &Item> {
+        self.included().filter(|item| !item.waits_for_title())
+    }
+
     pub fn is_open(&self) -> bool {
         matches!(self.state, RoundState::Draft | RoundState::Failed)
     }
@@ -609,14 +628,30 @@ pub struct ManualCase {
     pub text: CaseText,
 }
 
+impl ManualCase {
+    /// A case of yours with no title yet: it stays out of the draft.
+    pub fn waits_for_title(&self) -> bool {
+        is_your_case_id(&self.id) && self.text.title.trim().is_empty()
+    }
+}
+
+/// Your own cases have the ids `Y1`, `Y2`, and so on.
+pub fn is_your_case_id(id: &str) -> bool {
+    id.strip_prefix('Y')
+        .is_some_and(|number| !number.is_empty() && number.chars().all(|character| character.is_ascii_digit()))
+}
+
 /// Keeps the manual items of an open round equal to the flagged cases.
 /// Attachments are copied into `folder` by the caller; here they are
 /// already the copies.
 pub fn sync_manual(round: &mut Round, cases: &[ManualCase]) {
-    let wanted: Vec<&ManualCase> = cases.iter().filter(|case| case.include && !case.posted).collect();
+    let wanted: Vec<&ManualCase> = cases
+        .iter()
+        .filter(|case| case.include && !case.posted && !case.waits_for_title())
+        .collect();
     let unticked: Vec<String> = cases
         .iter()
-        .filter(|case| !case.include && !case.posted)
+        .filter(|case| (!case.include || case.waits_for_title()) && !case.posted)
         .map(|case| format!("manual:{}", case.id))
         .collect();
     round.items.retain_mut(|item| {
@@ -752,9 +787,23 @@ fn has_title(title: Option<&str>) -> bool {
 }
 
 impl Item {
-    /// A comment from "+ Add" with no title yet: it never posts.
+    /// A comment from "+ Add" or a case of yours with no title yet: it
+    /// never posts.
     pub fn waits_for_title(&self) -> bool {
-        is_added_comment(&self.key) && !has_title(self.title.as_deref())
+        if is_added_comment(&self.key) {
+            return !has_title(self.title.as_deref());
+        }
+        let Some(id) = self.key.strip_prefix("manual:").filter(|id| is_your_case_id(id)) else {
+            return false;
+        };
+        let title = match self.case_text() {
+            Some(text) => text.title,
+            None => {
+                let title = self.title.as_deref().unwrap_or_default();
+                title.strip_prefix(id).map(|rest| rest.trim_start_matches([' ', '·'])).unwrap_or(title).to_string()
+            }
+        };
+        title.trim().is_empty()
     }
 }
 
@@ -872,7 +921,7 @@ pub fn guard(round: &Round, context: &GuardContext) -> Result<(), Block> {
     if !context.pr_open {
         return Err(Block::PrClosed);
     }
-    let empty = round.included().next().is_none() && round.summary.trim().is_empty();
+    let empty = round.to_post().next().is_none() && round.summary.trim().is_empty();
     if context.destination == Destination::Agent {
         return if empty { Err(Block::Empty) } else { Ok(()) };
     }
@@ -886,7 +935,7 @@ pub fn guard(round: &Round, context: &GuardContext) -> Result<(), Block> {
             Decision::Comment => Err(Block::Empty),
         };
     }
-    let attaches = round.included().any(|item| !item.attachments.is_empty());
+    let attaches = round.to_post().any(|item| !item.attachments.is_empty());
     if attaches && !context.gh_attaches {
         return Err(Block::OldGh);
     }
@@ -981,8 +1030,12 @@ pub struct PlanContext<'a> {
 }
 
 pub fn plan(round: &Round, context: &PlanContext) -> Plan {
-    let included: Vec<&Item> = round.included().filter(|item| !item.waits_for_title()).collect();
+    let included: Vec<&Item> = round.to_post().collect();
     let manual: Vec<&Item> = included.iter().copied().filter(|item| item.source == Source::Manual).collect();
+    // The acceptance test posts as one comment of its own. A pending review
+    // keeps the cases in its body, which only you see, unless a screenshot
+    // needs the comment: the review body cannot carry uploads.
+    let manual_alone = !context.pending || manual.iter().any(|item| !item.attachments.is_empty());
     let mut comments = Vec::new();
     let mut inline_keys = Vec::new();
     let mut moved_to_body = Vec::new();
@@ -992,6 +1045,9 @@ pub fn plan(round: &Round, context: &PlanContext) -> Plan {
     }
     for item in &included {
         if item.source == Source::Manual {
+            if !manual_alone {
+                body_parts.push(item.body.trim().to_string());
+            }
             continue;
         }
         match (item.path.as_deref(), item.line) {
@@ -1019,8 +1075,7 @@ pub fn plan(round: &Round, context: &PlanContext) -> Plan {
         }
     }
     body_parts.push(marker(round.pr, round.number));
-    // The acceptance test always posts as one comment of its own.
-    let manual = (!manual.is_empty()).then(|| {
+    let manual = (manual_alone && !manual.is_empty()).then(|| {
         let mut parts = vec![match manual.len() {
             1 => "Acceptance test: 1 case to look at.".to_string(),
             count => format!("Acceptance test: {count} cases to look at."),
@@ -1117,7 +1172,7 @@ pub fn find_review<'a>(round: &Round, reviews: &'a [GitHubReview]) -> Option<&'a
 
 /// The chip of a review row in Up next (`zed8/UP_NEXT_REVIEWS.md`). The
 /// first match wins. `agent` is the progress of the agent review, and
-/// `findings` the number of findings that gate 2 holds.
+/// `findings` the number of its findings at or above the floor.
 pub fn up_next_chip(
     rounds: &[Round],
     agent: Option<&crate::actions::ActionProgress>,
@@ -1127,16 +1182,22 @@ pub fn up_next_chip(
         if round.state == RoundState::Pending {
             return Some("Pending on GitHub".into());
         }
-        let items = round.included().count();
+        let items = round.to_post().count();
         if round.state == RoundState::Draft && items > 0 {
             return Some(format!("Draft · {items} {}", if items == 1 { "item" } else { "items" }));
         }
     }
-    let agent = agent.filter(|agent| !agent.done)?;
+    let agent = agent?;
+    let counted = |count: usize| format!("Agent review · {count} {}", if count == 1 { "finding" } else { "findings" });
+    if agent.done {
+        // A sent or pending round acted on the findings already.
+        let acted = rounds.last().is_some_and(|round| round.state != RoundState::Draft);
+        return findings.filter(|count| *count > 0 && !acted).map(counted);
+    }
     let findings_step = agent.steps.iter().position(|step| step == "Findings").unwrap_or(2);
     if agent.step == Some(findings_step) {
         return Some(match findings {
-            Some(count) => format!("Agent review · {count} {}", if count == 1 { "finding" } else { "findings" }),
+            Some(count) => counted(count),
             None => "Agent review · findings".into(),
         });
     }
@@ -1166,7 +1227,10 @@ mod tests {
         assert_eq!(up_next_chip(&[], None, None), None);
         assert_eq!(up_next_chip(&[], Some(&progress(0, false)), None).as_deref(), Some("Agent review · running"));
         assert_eq!(up_next_chip(&[], Some(&progress(2, false)), Some(14)).as_deref(), Some("Agent review · 14 findings"));
-        assert_eq!(up_next_chip(&[], Some(&progress(3, true)), Some(14)), None);
+        assert_eq!(up_next_chip(&[], Some(&progress(3, true)), Some(3)).as_deref(), Some("Agent review · 3 findings"));
+        assert_eq!(up_next_chip(&[Round::new(1, 1, "a")], Some(&progress(3, true)), Some(1)).as_deref(), Some("Agent review · 1 finding"));
+        assert_eq!(up_next_chip(&[], Some(&progress(3, true)), Some(0)), None);
+        assert_eq!(up_next_chip(&[], Some(&progress(3, true)), None), None);
 
         let mut draft = Round::new(1, 1, "a");
         draft.add(agent("1", "a.ts", 1));
@@ -1179,7 +1243,8 @@ mod tests {
 
         let mut sent = draft;
         sent.state = RoundState::Sent;
-        assert_eq!(up_next_chip(&[sent], None, None), None);
+        assert_eq!(up_next_chip(&[sent.clone()], None, None), None);
+        assert_eq!(up_next_chip(&[sent], Some(&progress(3, true)), Some(3)), None, "you acted on the findings");
     }
 
     #[test]
@@ -1266,6 +1331,22 @@ mod tests {
         assert!(item.body.contains("Expected: It saves<br>Observed: It breaks on save"));
         let plan = plan(&round, &plan_context(&commentable_lines(PATCH)));
         assert!(plan.manual.unwrap().body.contains("![The saved form](</r/rounds/round-1/MT4.jpg>)"));
+    }
+
+    #[test]
+    fn a_field_edited_back_to_the_test_text_posts_the_test_text() {
+        let mut round = Round::new(43539, 1, "a3ede3e");
+        let case = case_with_text("MT4", "It breaks");
+        sync_manual(&mut round, &[case.clone()]);
+        let before = round.items[0].body.clone();
+        edit_case(&mut round, &case, |item| item.set_case_field(CaseField::Expected, "It saves".into()));
+        assert!(round.items[0].body.contains("Expected: It saves"));
+
+        edit_case(&mut round, &case, |item| item.set_case_field(CaseField::Expected, "It works".into()));
+        let item = &round.items[0];
+        assert_eq!(item.body, before);
+        assert!(!item.edited);
+        assert_eq!(item.original, None);
     }
 
     // Collect
@@ -1607,6 +1688,29 @@ mod tests {
     }
 
     #[test]
+    fn a_case_of_yours_with_no_title_never_posts() {
+        let untitled = ManualCase {
+            id: "Y1".into(),
+            title: "Y1 · ".into(),
+            body: "### Y1 · ".into(),
+            attachments: Vec::new(),
+            text: CaseText::default(),
+            ..case("Y1", true)
+        };
+        let mut round = Round::new(1, 1, "abc");
+        sync_manual(&mut round, &[untitled.clone()]);
+        assert_eq!(round.included().count(), 0);
+
+        // A round file from before the fix may hold the case ticked.
+        round.items.push(Item { key: "manual:Y1".into(), source: Source::Manual, include: true, ..Default::default() });
+        round.items.last_mut().unwrap().follow_case(&untitled);
+        assert_eq!(plan(&round, &plan_context(&Commentable::default())).manual, None);
+        round.decision = Decision::Comment;
+        assert_eq!(guard(&round, &context()), Err(Block::Empty));
+        assert_eq!(up_next_chip(&[round], None, None), None);
+    }
+
+    #[test]
     fn an_inline_comment_loses_its_lines_on_a_new_file() {
         let mut round = Round::new(1, 1, "abc");
         round.items.push(new_comment(&round, Some("a.ts".into())));
@@ -1774,6 +1878,16 @@ new file mode 100644\n\
         assert!(manual.attachments.is_empty());
         assert!(!plan.review.body.contains("### MT4"));
         assert_eq!(plan.review.comments.len(), 1);
+    }
+
+    #[test]
+    fn a_pending_review_keeps_cases_without_screenshots_in_its_body() {
+        let commentable = commentable_lines(PATCH);
+        let mut round = Round::new(43539, 1, "a3ede3e");
+        sync_manual(&mut round, &[ManualCase { attachments: Vec::new(), ..case("MT4", true) }]);
+        let plan = plan(&round, &PlanContext { pending: true, ..plan_context(&commentable) });
+        assert_eq!(plan.manual, None, "nothing public before the review is submitted");
+        assert!(plan.review.body.contains("### MT4"));
     }
 
     #[test]

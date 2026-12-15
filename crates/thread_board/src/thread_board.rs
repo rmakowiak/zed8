@@ -18,7 +18,8 @@ pub use board_ui::{
 };
 pub use review_row::{
     OpenReviewResult, ReviewRow, ReviewRows, ReviewStep, RunNextAction, StepState, ThreadKind,
-    WorktreePr, open_review_result, review_row, set_review_rows, set_worktree_pr, worktree_pr,
+    WorktreePr, forget_source, open_review_result, review_row, set_review_rows, set_worktree_pr,
+    worktree_pr,
 };
 pub use status_filter::{EmptyFilter, FilterCounts, StatusFilter};
 
@@ -169,6 +170,13 @@ impl ThreadBoard {
 
     pub fn snapshot(&self, terminal_id: TerminalId) -> Option<&ThreadSnapshot> {
         self.threads.get(&terminal_id)
+    }
+
+    /// The thread had a Claude session, and its Claude process is gone.
+    pub fn exited(&self, terminal_id: TerminalId) -> bool {
+        self.threads
+            .get(&terminal_id)
+            .is_some_and(|snapshot| snapshot.running.is_none())
     }
 
     pub fn view(

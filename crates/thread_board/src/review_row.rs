@@ -83,6 +83,29 @@ impl ReviewRow {
         }
         self
     }
+
+    /// The state of the review's terminal thread. The progress file of a
+    /// review only says Running or Waiting, so a thread whose Claude exited
+    /// or that the board finds stuck makes an unfinished review stuck.
+    pub fn with_thread(mut self, thread: Option<ThreadState>, line: SharedString, exited: bool) -> Self {
+        if self.state == ThreadState::Done || thread.is_none() {
+            return self;
+        }
+        if exited {
+            self.line = "Stuck · Claude exited".into();
+        } else if thread == Some(ThreadState::Stuck) {
+            self.line = line;
+        } else {
+            return self;
+        }
+        self.state = ThreadState::Stuck;
+        for step in &mut self.steps {
+            if matches!(step.state, StepState::Running | StepState::Now) {
+                step.state = StepState::Failed;
+            }
+        }
+        self
+    }
 }
 
 /// The review rows of every Review panel, by panel.
@@ -186,6 +209,18 @@ pub fn open_review_result(workspace: WeakEntity<Workspace>, terminal_id: Termina
     });
 }
 
+/// The Review panel `source` is gone: its rows and its PR leave the sidebar.
+pub fn forget_source(source: EntityId, cx: &mut App) {
+    let store = ReviewRows::global(cx);
+    store.update(cx, |store, cx| {
+        let had_rows = store.by_source.remove(&source).is_some();
+        let had_pr = store.prs.remove(&source).is_some();
+        if had_rows || had_pr {
+            cx.notify();
+        }
+    });
+}
+
 /// The Review panel `source` reports the review rows of its threads.
 pub fn set_review_rows(source: EntityId, rows: Vec<(TerminalId, ReviewRow)>, cx: &mut App) {
     let store = ReviewRows::global(cx);
@@ -244,6 +279,86 @@ mod tests {
             next_action: None,
         };
         assert_eq!(done.clone().waiting_on("Findings"), done);
+    }
+
+    fn running_row() -> ReviewRow {
+        ReviewRow {
+            kind: ThreadKind::AgentReview,
+            state: ThreadState::Running,
+            line: "Running: Lenses".into(),
+            steps: vec![
+                step("Plan", StepState::Done),
+                step("Lenses", StepState::Running),
+            ],
+            next_action: None,
+        }
+    }
+
+    #[test]
+    fn a_review_whose_claude_exited_is_stuck() {
+        let stuck = running_row().with_thread(Some(ThreadState::Done), "Done 3m ago".into(), true);
+        assert_eq!(stuck.state, ThreadState::Stuck);
+        assert_eq!(stuck.line.as_ref(), "Stuck · Claude exited");
+        assert_eq!(
+            stuck.steps,
+            vec![
+                step("Plan", StepState::Done),
+                step("Lenses", StepState::Failed)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_review_whose_thread_is_stuck_shows_the_board_line() {
+        let stuck = running_row().with_thread(
+            Some(ThreadState::Stuck),
+            "Stuck · no output for 9m".into(),
+            false,
+        );
+        assert_eq!(stuck.state, ThreadState::Stuck);
+        assert_eq!(stuck.line.as_ref(), "Stuck · no output for 9m");
+    }
+
+    #[test]
+    fn a_running_or_finished_review_keeps_its_own_state() {
+        assert_eq!(
+            running_row().with_thread(Some(ThreadState::Running), "Thinking".into(), false),
+            running_row()
+        );
+        assert_eq!(running_row().with_thread(None, "".into(), false), running_row());
+        let done = ReviewRow {
+            state: ThreadState::Done,
+            line: "Done: 3 High findings".into(),
+            ..running_row()
+        };
+        assert_eq!(
+            done.clone()
+                .with_thread(Some(ThreadState::Done), "Done 1m ago".into(), true),
+            done
+        );
+    }
+
+    #[gpui::test]
+    fn a_closed_panel_leaves_no_rows(cx: &mut gpui::TestAppContext) {
+        let terminal_id = TerminalId::from_key_string("6f1c1f0e-0000-4000-8000-000000000001")
+            .expect("a terminal id");
+        let source = cx.update(|cx| cx.new(|_| ())).entity_id();
+        let worktree = PathBuf::from("/worktrees/pr-47233");
+        cx.update(|cx| {
+            set_review_rows(source, vec![(terminal_id, running_row())], cx);
+            set_worktree_pr(
+                source,
+                vec![worktree.clone()],
+                Some(WorktreePr {
+                    number: 47233,
+                    title: "Add MCP exploratory QA skill and harness".into(),
+                }),
+                cx,
+            );
+            forget_source(source, cx);
+            assert_eq!(review_row(terminal_id, cx), None);
+            assert_eq!(worktree_pr(&worktree, cx), None);
+        });
     }
 
     #[gpui::test]

@@ -117,6 +117,7 @@ pub struct ReviewPanel {
     draft: draft::DraftUi,
     _poll: Task<()>,
     _open_result_requests: Subscription,
+    _forget_rows_on_release: Subscription,
 }
 
 /// Every changed file of the PR with the agent review's findings on it,
@@ -212,6 +213,11 @@ impl ReviewPanel {
                 }
             },
         );
+        let source = cx.entity_id();
+        let forget_rows_on_release = cx.on_release(move |_, cx| {
+            thread_board::forget_source(source, cx);
+            thread_board::set_gates(source, Vec::new(), cx);
+        });
         Self {
             workspace: workspace_handle,
             http,
@@ -232,6 +238,7 @@ impl ReviewPanel {
             pending_open: None,
             _poll: poll,
             _open_result_requests: open_result_requests,
+            _forget_rows_on_release: forget_rows_on_release,
         }
     }
 

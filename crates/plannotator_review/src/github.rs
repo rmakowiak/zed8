@@ -356,11 +356,13 @@ impl GitHub for GhCli {
             root,
             &[
                 "api",
+                "--paginate",
+                "--slurp",
                 &format!("repos/{{owner}}/{{repo}}/pulls/{pr}/reviews/{review_id}/comments"),
             ],
         )?;
-        let comments: Vec<ReviewComment> = serde_json::from_str(&json)?;
-        Ok(comments.into_iter().map(|comment| comment.id).collect())
+        let pages: Vec<Vec<ReviewComment>> = serde_json::from_str(&json)?;
+        Ok(pages.into_iter().flatten().map(|comment| comment.id).collect())
     }
 
     fn post(
