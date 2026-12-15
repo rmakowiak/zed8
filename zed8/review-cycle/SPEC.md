@@ -20,7 +20,7 @@ This work must not change the Zed8 that Roman uses every day.
 - `DECISIONS.md`: Roman's decisions from the canvas comments.
 - `TICKETS.md`: the tickets made from this spec.
 - `dev.sh`: builds the dev Zed8 and starts it on the fixtures (`ZED8_REVIEW_DATA`).
-- `canvas/`: the design canvas boards (`*.dc.html`) and `canvas.json`. Each board is the UI requirement for its part.
+- `canvas/`: the design canvas boards (`*.dc.html`) and `canvas.json`. Each board is the UI requirement for its part. They hold review text of n8n PRs, so they stay out of git (see `.gitignore`), like `fixtures/`. The claude.ai canvas has the same boards.
 - `screenshots/`: the real acceptance test screenshots that the boards use.
 - `fixtures/n8n-reviews/`: three review folders for the dev build and the tests.
 - `fixtures/plannotator-guides/`: the guides of the same three PRs.
