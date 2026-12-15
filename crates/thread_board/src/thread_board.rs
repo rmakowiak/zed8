@@ -20,7 +20,7 @@ pub use board_ui::{
 pub use review_row::{
     OpenReviewResult, ReviewRow, ReviewRows, ReviewStep, RunNextAction, StepState, ThreadKind,
     WorktreePr, forget_source, open_review_result, review_row, review_thread_titles,
-    set_review_rows, set_review_titles, set_worktree_pr, worktree_pr,
+    set_review_rows, set_review_titles, set_saved_worktree_prs, set_worktree_pr, worktree_pr,
 };
 pub use status_filter::{EmptyFilter, FilterCounts, StatusFilter};
 pub use worktree_setup::{

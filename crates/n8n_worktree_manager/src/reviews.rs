@@ -544,6 +544,43 @@ pub fn load_worktree_titles(settings: &crate::settings::Settings) -> Vec<(PathBu
         .collect()
 }
 
+/// Saves the PR of the worktree whose checkout is `checkout` in its
+/// `meta.json`. Returns whether the file changed: a folder that is not the
+/// checkout of a worktree, or a PR that is saved already, writes nothing.
+pub fn save_worktree_pr(checkout: &Path, pr: &crate::model::SavedPr) -> Result<bool> {
+    let Some(meta_path) = checkout.parent().map(|folder| folder.join("meta.json")) else {
+        return Ok(false);
+    };
+    if !meta_path.is_file() {
+        return Ok(false);
+    }
+    let mut meta = crate::store::read_meta(&meta_path)?;
+    if meta.pr.as_ref() == Some(pr) {
+        return Ok(false);
+    }
+    meta.pr = Some(pr.clone());
+    crate::store::write_atomic(&meta_path, &(serde_json::to_string_pretty(&meta)? + "\n"))?;
+    Ok(true)
+}
+
+/// The saved PR of each worktree, by worktree folder, with the title as
+/// lists show it.
+pub fn load_worktree_prs(settings: &crate::settings::Settings) -> Vec<(PathBuf, crate::model::SavedPr)> {
+    crate::store::Store::new(settings.wt_home.clone())
+        .list()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|meta| {
+            let pr = meta.pr?;
+            let saved = crate::model::SavedPr {
+                number: pr.number,
+                title: display_title(&pr.title),
+            };
+            Some((settings.worktree_dir(&meta.name), saved))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

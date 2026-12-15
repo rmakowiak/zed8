@@ -80,6 +80,10 @@ pub struct Meta {
     /// FEATURE_FLAG_OVERRIDES from secrets.env, and win on the same key.
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub flags: serde_json::Map<String, serde_json::Value>,
+    /// The PR of the branch, saved when a Review panel finds it, so the
+    /// sidebar shows its title before any panel loads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr: Option<SavedPr>,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -102,9 +106,17 @@ impl Meta {
             issue: None,
             setup: None,
             flags: serde_json::Map::new(),
+            pr: None,
             extra: serde_json::Map::new(),
         }
     }
+}
+
+/// The GitHub PR of a worktree, as GitHub titles it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedPr {
+    pub number: u64,
+    pub title: String,
 }
 
 /// The steps of `provision`, in order.
