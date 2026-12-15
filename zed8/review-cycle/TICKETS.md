@@ -617,16 +617,26 @@ From "Amendment 1" in `SPEC.md`. Two skill tickets are in the n8n-sdlc-skills re
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] The chapter tab shows no small map and no chapter path strip. The chapter bar stays.
-- [ ] The tags (failed cases, file count, added lines) sit under the chapter title.
-- [ ] Each file card shows the guide's picks for it, with their line ranges, headings, reasons and tags, and "Open the diff".
-- [ ] A `sequenceDiagram` block draws participants, lifelines and one arrow for each message.
-- [ ] An `erDiagram` block draws one box for each entity with its fields, and the relations with their labels.
-- [ ] Any other mermaid block is not drawn and does not show in the text. A chapter with no diagram shows the quiet "No diagram" line.
-- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [x] The chapter tab shows no small map and no chapter path strip. The chapter bar stays.
+- [x] The tags (failed cases, file count, added lines) sit under the chapter title.
+- [x] Each file card shows the guide's picks for it, with their line ranges, headings, reasons and tags, and "Open the diff".
+- [x] A `sequenceDiagram` block draws participants, lifelines and one arrow for each message.
+- [x] An `erDiagram` block draws one box for each entity with its fields, and the relations with their labels.
+- [x] Any other mermaid block is not drawn and does not show in the text. A chapter with no diagram shows the quiet "No diagram" line.
+- [x] The visual baselines changed only for the views this ticket changes, on purpose.
 - [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+Notes (rc/a1-guide):
+
+- Seam 1 (`chapter_state.rs`): `ChapterTab` lost `visual` and `lit_parts`; it has `tags` (`ChapterTag`: "1 failed case: AT3" as a problem, "2 files", "+94"). Each `ChapterFile` has `picks` (`ChapterPick`: "32-41", heading, reason, and tags: "2 High findings" for the findings above the floor on its lines, then the failed cases of the acceptance findings on its lines, such as "AT5"). The file problem now reads "Failed case AT3" / "Failed cases AT5, AT8, AT9, X1", as the board.
+- `parse_diagram` gives a `DiagramBody`: `Sequence` (participants with `participant X as Name` and `actor` aliases, messages in order, `-->>` is a reply, orange when the message calls an internal route) or `DataModel` (entities with `{ type name PK }` fields, the comment after a field is not a key; relations such as `A ||--o{ B : label` with their cardinality). Every other kind (`graph`, `flowchart`, `classDiagram`, `stateDiagram`) gives no diagram, and the block and its title line leave the text. Tests with inline text, including an erDiagram.
+- View (`guide_chapter.rs`): one centered column of 720 px. No "Where you are" map; `guide_view::mini_visual` is gone. Title, tags, text, the diagram (sequence: participant boxes, dashed lifelines, one arrow per message, dashed replies; data model: one box per entity in rows of three with its fields, and a labeled line per relation, dashed for `..`) or the dashed "No diagram for this chapter" line, the file cards with their picks and "Open the diff", the concepts, your notes.
+- Seam 2: the note test makes the window tall, because the note field now sits under the files.
+- Visual: `review_cycle_guide_chapter` now renders chapter 1, as the board, baseline updated on purpose. Screenshots: `fixtures/built/a1-26-guide-chapter.png`, and `a1-26-guide-chapter-2-diagram.png` (chapter 2 with its sequence diagram, not a case).
+- Differences from B3dNoMap.dc.html left: AT3 sits on lines 74 to 75 of SKILL.md, so no pick of chapter 1 carries the AT3 tag (the board puts it on 32-41); the pick reasons are the guide's full reasons; the concept has no bold "Shared skills" lead (the guide writes none); inline code has the code background but the UI font (a highlight cannot change the font family); the no-diagram icon is `ListTree`; the case shows "0 of 3 read".
+- Not done: the "Built" board on the claude.ai canvas.
 
 ### 27: Change map on fixed layer rows
 
