@@ -4401,7 +4401,7 @@ fn run_review_cycle_open_cases(
     };
 
     let project = create_project_with_worktree(&fixture.worktree, app_state, cx)?;
-    let path_list = util::path_list::PathList::new(&[fixture.worktree.clone()]);
+    let path_list = util::path_list::PathList::new(std::slice::from_ref(&fixture.worktree));
     let mut terminals = Vec::new();
     for (minutes_ago, (_, id, title)) in [10, 57, 17].into_iter().zip(REVIEW_CYCLE_OPEN_CASES) {
         terminals.push(TerminalThreadMetadata {
@@ -4688,7 +4688,7 @@ fn run_review_cycle_sidebar_cases(
             TerminalId,
             terminal_thread_metadata_store::{TerminalThreadMetadata, TerminalThreadMetadataStore},
         };
-        let path_list = util::path_list::PathList::new(&[fixture.worktree.clone()]);
+        let path_list = util::path_list::PathList::new(std::slice::from_ref(&fixture.worktree));
         let threads = [
             ("6f1c1f0e-0000-4000-8000-000000000001", "Agent review", 10),
             (
