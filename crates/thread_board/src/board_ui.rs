@@ -502,41 +502,123 @@ pub fn status_filter_bar(
         }))
 }
 
+/// The state an empty view stands for: its dot color.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EmptyTone {
+    /// Gray: nothing started.
+    NotStarted,
+    /// Blue: it runs, and the content comes when it ends.
+    Running,
+    /// Green: done, with nothing to show.
+    Done,
+}
+
+impl EmptyTone {
+    pub fn color(self) -> Color {
+        match self {
+            EmptyTone::NotStarted => Color::Placeholder,
+            EmptyTone::Running => Color::Info,
+            EmptyTone::Done => Color::Success,
+        }
+    }
+}
+
+/// Zed8: the one pattern of every empty view: a dot in the state color, a
+/// title that says what is missing, a line that says when it comes, and at
+/// most two buttons (the main action first).
+#[derive(IntoElement)]
+pub struct EmptyState {
+    id: SharedString,
+    tone: EmptyTone,
+    title: SharedString,
+    text: SharedString,
+    buttons: Vec<AnyElement>,
+}
+
+impl EmptyState {
+    pub fn new(
+        id: impl Into<SharedString>,
+        tone: EmptyTone,
+        title: impl Into<SharedString>,
+        text: impl Into<SharedString>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            tone,
+            title: title.into(),
+            text: text.into(),
+            buttons: Vec::new(),
+        }
+    }
+
+    pub fn button(mut self, button: impl IntoElement) -> Self {
+        if self.buttons.len() < 2 {
+            self.buttons.push(button.into_any_element());
+        }
+        self
+    }
+}
+
+impl RenderOnce for EmptyState {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let has_buttons = !self.buttons.is_empty();
+        v_flex()
+            .id(ElementId::Name(self.id))
+            .size_full()
+            .min_h_0()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .px(px(28.))
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(7.))
+                    .rounded_full()
+                    .bg(self.tone.color().color(cx)),
+            )
+            .child(Label::new(self.title).weight(gpui::FontWeight::MEDIUM))
+            .child(
+                div().max_w(px(320.)).text_center().child(
+                    Label::new(self.text)
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                ),
+            )
+            .when(has_buttons, |state| {
+                state.child(h_flex().mt_1().gap(px(5.25)).children(self.buttons))
+            })
+    }
+}
+
+/// The main action of an empty state.
+pub fn empty_state_primary(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+    Button::new(id, label)
+        .style(ButtonStyle::Tinted(TintColor::Accent))
+        .size(ButtonSize::Medium)
+}
+
+/// A second action, or the only one when it is not the main way on.
+pub fn empty_state_secondary(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+    Button::new(id, label)
+        .style(ButtonStyle::Outlined)
+        .size(ButtonSize::Medium)
+}
+
 /// The sidebar when the selected status filter keeps no row: what is
 /// missing, what the other threads do, and Show all.
 pub fn filter_empty_state(
     empty: EmptyFilter,
     on_show_all: impl Fn(&mut Window, &mut App) + 'static,
-    cx: &App,
 ) -> impl IntoElement {
-    v_flex()
-        .id("status-filter-no-match")
-        .size_full()
-        .items_center()
-        .justify_center()
-        .gap_2()
-        .px(px(28.))
-        .child(
-            div()
-                .flex_none()
-                .size(px(7.))
-                .rounded_full()
-                .bg(cx.theme().colors().text_placeholder),
-        )
-        .child(Label::new(empty.title).weight(gpui::FontWeight::MEDIUM))
-        .child(
-            div().text_center().child(
-                Label::new(empty.text)
-                    .size(LabelSize::Small)
-                    .color(Color::Muted),
-            ),
-        )
-        .child(
-            div().mt_1().child(
-                Button::new("status-filter-show-all", "Show all")
-                    .style(ButtonStyle::Outlined)
-                    .size(ButtonSize::Medium)
-                    .on_click(move |_, window, cx| on_show_all(window, cx)),
-            ),
-        )
+    EmptyState::new(
+        "status-filter-no-match",
+        EmptyTone::NotStarted,
+        empty.title,
+        empty.text,
+    )
+    .button(
+        empty_state_secondary("status-filter-show-all", "Show all")
+            .on_click(move |_, window, cx| on_show_all(window, cx)),
+    )
 }

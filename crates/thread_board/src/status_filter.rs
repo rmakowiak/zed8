@@ -62,7 +62,9 @@ impl StatusFilter {
             StatusFilter::Stuck => "No thread is stuck",
         };
         let tail = match self {
-            StatusFilter::All => "Start a thread to see it here.",
+            StatusFilter::All => {
+                "Threads show here, grouped by worktree. Start work on an issue in the Work tab, or start a thread here."
+            }
             StatusFilter::Done => "Nothing has finished yet.",
             StatusFilter::Waits => "Nothing needs you now.",
             StatusFilter::Running => "Nothing runs now.",
@@ -218,6 +220,16 @@ mod tests {
         assert!(!StatusFilter::Waits.keeps(Some(Done)));
         assert!(!StatusFilter::Waits.keeps(None));
         assert!(StatusFilter::Stuck.keeps(Some(Stuck)));
+    }
+
+    #[test]
+    fn a_sidebar_with_no_threads_says_where_threads_come_from() {
+        let empty = StatusFilter::All.no_match(&counts(&[]));
+        assert_eq!(empty.title, "No threads yet");
+        assert_eq!(
+            empty.text,
+            "Threads show here, grouped by worktree. Start work on an issue in the Work tab, or start a thread here."
+        );
     }
 
     #[test]

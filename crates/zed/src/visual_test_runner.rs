@@ -3768,6 +3768,15 @@ const REVIEW_CYCLE_CASES: &[&str] = &[
     "review_cycle_open_guided_review",
     "review_cycle_case_tab",
     "review_cycle_new_comment",
+    "review_cycle_sidebar_no_threads",
+    "review_cycle_dock_no_pr",
+    "review_cycle_dock_running",
+    "review_cycle_dock_nothing_found",
+    "review_cycle_tab_findings_running",
+    "review_cycle_tab_acceptance_running",
+    "review_cycle_tab_guide_running",
+    "review_cycle_tab_findings_none",
+    "review_cycle_tab_acceptance_passed",
 ];
 
 #[cfg(target_os = "macos")]
@@ -3924,10 +3933,92 @@ fn run_review_cycle_visual_tests(
         counts.record("review_cycle_case_tab", result);
     }
     if selector.selected("review_cycle_new_comment") {
-        let result = run_review_cycle_new_comment_case(app_state, cx, update_baseline);
+        let result = run_review_cycle_new_comment_case(app_state.clone(), cx, update_baseline);
         counts.record("review_cycle_new_comment", result);
     }
+    run_review_cycle_empty_cases(app_state, cx, update_baseline, selector, &mut counts);
     counts
+}
+
+/// A fixture of PR 47233 in the state an empty view needs.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy)]
+enum EmptyFixture {
+    NoReview,
+    OnMaster,
+    ReviewsRunning,
+    NothingFound,
+}
+
+/// The empty states: the sidebar with no threads, the dock and the review
+/// tabs while the reviews run and when they found nothing.
+#[cfg(target_os = "macos")]
+fn run_review_cycle_empty_cases(
+    app_state: Arc<AppState>,
+    cx: &mut VisualTestAppContext,
+    update_baseline: bool,
+    selector: &CaseSelector,
+    counts: &mut CaseCounts,
+) {
+    use plannotator_review::test_support::{FixtureReview, ReviewView};
+
+    let load = |kind: EmptyFixture| -> Result<FixtureReview> {
+        let fixture = FixtureReview::load("pr-47233")?.context("no review fixtures")?;
+        match kind {
+            EmptyFixture::NoReview => fixture.without_reviews(),
+            EmptyFixture::OnMaster => fixture.without_reviews()?.on_master(),
+            EmptyFixture::ReviewsRunning => fixture.with_reviews_running(),
+            EmptyFixture::NothingFound => fixture.with_nothing_found(),
+        }
+    };
+    if selector.selected("review_cycle_sidebar_no_threads") {
+        let result = load(EmptyFixture::NoReview)
+            .and_then(|fixture| run_review_cycle_sidebar_no_threads_case(fixture, &app_state, cx, update_baseline));
+        counts.record("review_cycle_sidebar_no_threads", result);
+    }
+    let cases: [(&str, EmptyFixture, Option<ReviewView>); 8] = [
+        ("review_cycle_dock_no_pr", EmptyFixture::OnMaster, None),
+        ("review_cycle_dock_running", EmptyFixture::ReviewsRunning, None),
+        ("review_cycle_dock_nothing_found", EmptyFixture::NothingFound, None),
+        ("review_cycle_tab_findings_running", EmptyFixture::ReviewsRunning, Some(ReviewView::Findings)),
+        ("review_cycle_tab_acceptance_running", EmptyFixture::ReviewsRunning, Some(ReviewView::AcceptanceTest)),
+        ("review_cycle_tab_guide_running", EmptyFixture::ReviewsRunning, Some(ReviewView::Guide(None))),
+        ("review_cycle_tab_findings_none", EmptyFixture::NothingFound, Some(ReviewView::Findings)),
+        ("review_cycle_tab_acceptance_passed", EmptyFixture::NothingFound, Some(ReviewView::AcceptanceTest)),
+    ];
+    for (name, kind, view) in cases {
+        if !selector.selected(name) {
+            continue;
+        }
+        let result = load(kind).and_then(|fixture| {
+            run_review_cycle_window_case(name, fixture, view, app_state.clone(), cx, update_baseline)
+        });
+        counts.record(name, result);
+    }
+}
+
+/// The threads sidebar of a worktree with no thread at all.
+#[cfg(target_os = "macos")]
+fn run_review_cycle_sidebar_no_threads_case(
+    fixture: plannotator_review::test_support::FixtureReview,
+    app_state: &Arc<AppState>,
+    cx: &mut VisualTestAppContext,
+    update_baseline: bool,
+) -> Result<TestResult> {
+    let name = "review_cycle_sidebar_no_threads";
+    let _data = fixture.use_data();
+    let project = create_project_with_worktree(&fixture.worktree, app_state, cx)?;
+    let window = open_sidebar_test_window(vec![project], app_state, cx)?;
+    settle(cx);
+    let result = run_visual_test_with_baseline(
+        name,
+        review_cycle_baseline(name),
+        window.into(),
+        cx,
+        update_baseline,
+    );
+    cleanup_sidebar_test_window(window, cx).log_err();
+    result
 }
 
 /// The Acceptance test tab of PR 47461 on AT2, a screenshot case.
@@ -4177,7 +4268,24 @@ fn run_review_cycle_dock_window_case(
     cx: &mut VisualTestAppContext,
     update_baseline: bool,
 ) -> Result<TestResult> {
-    use plannotator_review::{ReviewPanel, test_support::add_review_panel};
+    run_review_cycle_window_case(name, fixture, None, app_state, cx, update_baseline)
+}
+
+/// A window of `fixture`: the Review dock, or with `view` the tab that
+/// the panel opens for it, with the dock closed.
+#[cfg(target_os = "macos")]
+fn run_review_cycle_window_case(
+    name: &str,
+    fixture: plannotator_review::test_support::FixtureReview,
+    view: Option<plannotator_review::test_support::ReviewView>,
+    app_state: Arc<AppState>,
+    cx: &mut VisualTestAppContext,
+    update_baseline: bool,
+) -> Result<TestResult> {
+    use plannotator_review::{
+        ReviewPanel,
+        test_support::{add_review_panel, open_review_view},
+    };
 
     let _data = fixture.use_data();
     cx.update(|cx| {
@@ -4214,11 +4322,21 @@ fn run_review_cycle_dock_window_case(
         })
         .context("open the review window")?;
     settle(cx);
-    window.update(cx, |workspace, window, cx| {
-        add_review_panel(workspace, window, cx);
-        workspace.open_panel::<ReviewPanel>(window, cx);
+    let panel = window.update(cx, |workspace, window, cx| {
+        let panel = add_review_panel(workspace, window, cx);
+        if view.is_none() {
+            workspace.open_panel::<ReviewPanel>(window, cx);
+        }
+        panel
     })?;
     settle(cx);
+    if let Some(view) = view {
+        // Not inside an update of the workspace: opening a tab updates it.
+        cx.update_window(window.into(), |_, window, cx| {
+            open_review_view(&panel, view, window, cx)
+        })?;
+        settle(cx);
+    }
     let result = run_visual_test_with_baseline(
         name,
         review_cycle_baseline(name),

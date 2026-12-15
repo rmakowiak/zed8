@@ -12,8 +12,9 @@ mod status_filter;
 mod transcript;
 
 pub use board_ui::{
-    BoardGroup, BoardThread, RowContext, decorate_row, filter_empty_state, footer, group_tokens,
-    heading_badges, status_filter_bar, thread_state,
+    BoardGroup, BoardThread, EmptyState, EmptyTone, RowContext, decorate_row, empty_state_primary,
+    empty_state_secondary, filter_empty_state, footer, group_tokens, heading_badges,
+    status_filter_bar, thread_state,
 };
 pub use review_row::{
     OpenReviewResult, ReviewRow, ReviewRows, ReviewStep, RunNextAction, StepState, ThreadKind,

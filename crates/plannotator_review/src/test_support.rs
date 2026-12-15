@@ -132,6 +132,59 @@ impl FixtureReview {
         Ok(self)
     }
 
+    /// The same PR right after Start review: its three review threads run,
+    /// and none wrote anything yet.
+    pub fn with_reviews_running(self) -> Result<Self> {
+        let review = self.without_reviews()?;
+        let threads = [
+            (crate::actions::ReviewAction::AgentReview, "6f1c1f0e-0000-4000-8000-000000000001"),
+            (crate::actions::ReviewAction::ManualTest, "6f1c1f0e-0000-4000-8000-000000000002"),
+            (crate::actions::ReviewAction::GuidedReview, "6f1c1f0e-0000-4000-8000-000000000003"),
+        ];
+        for (action, thread) in threads {
+            review.set_action_thread(action, thread)?;
+        }
+        Ok(review)
+    }
+
+    /// The worktree on `master`, which has no PR.
+    pub fn on_master(self) -> Result<Self> {
+        git(&self.worktree, &["checkout", "--quiet", "master"])?;
+        Ok(self)
+    }
+
+    /// The same PR as if its reviews found nothing: no High or Critical
+    /// finding (the Medium and Low ones stay below the floor), every
+    /// acceptance case passed, and no draft yet.
+    pub fn with_nothing_found(self) -> Result<Self> {
+        let dir = self.review_dir();
+        let merged = dir.join("findings-merged.json");
+        let mut findings: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(&merged)?)?;
+        findings.retain(|finding| {
+            let severity = finding["severity"].as_str().unwrap_or_default();
+            crate::findings::severity_rank(severity) < 4
+        });
+        std::fs::write(&merged, serde_json::to_vec_pretty(&findings)?)?;
+
+        let results_path = dir.join("acceptance-test").join("results.json");
+        let mut results: serde_json::Value = serde_json::from_slice(&std::fs::read(&results_path)?)?;
+        for case in results["cases"].as_array_mut().into_iter().flatten() {
+            case["status"] = "pass".into();
+            case["include"] = false.into();
+            case["error"] = "".into();
+        }
+        std::fs::write(&results_path, serde_json::to_vec_pretty(&results)?)?;
+
+        for gone in [dir.join("rounds"), dir.join("findings").join("acceptance-test.json")] {
+            if gone.is_dir() {
+                std::fs::remove_dir_all(&gone)?;
+            } else if gone.exists() {
+                std::fs::remove_file(&gone)?;
+            }
+        }
+        Ok(self)
+    }
+
     /// Points the review folders of this thread at the copy.
     pub fn use_data(&self) -> DataRootGuard {
         crate::paths::override_data_root(self.data_root.clone())
