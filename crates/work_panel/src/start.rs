@@ -4,12 +4,24 @@ use gpui::{
     Render, WeakEntity, Window,
 };
 use crate::panel::ReviewEntry;
-use n8n_worktree_manager::{Manager, linear::IssueRow};
+use n8n_worktree_manager::{
+    Manager,
+    linear::IssueRow,
+    model::{Meta, Setup},
+    settings::Settings,
+    slugify,
+    system::RealSystem,
+};
 use plannotator_review::OpenReview;
 use notifications::status_toast::StatusToast;
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 use task::{RevealStrategy, SpawnInTerminal};
-use terminal_view::terminal_panel::TerminalPanel;
+use terminal_view::{TerminalView, terminal_panel::TerminalPanel};
+use thread_board::{OpenSetup, WorktreeSetup};
 use ui::{Checkbox, ToggleState, prelude::*};
 use util::ResultExt as _;
 use workspace::{ModalView, MultiWorkspace, OpenMode, PathList, Workspace};
@@ -65,7 +77,12 @@ pub(crate) fn start_review(
     let Some(pr) = entry.review.prs.first().cloned() else {
         return;
     };
-    toast(&workspace, format!("Creating the worktree for PR #{}…", pr.number), cx);
+    let pending_name = add_pending(
+        &manager,
+        &format!("pr-{}", pr.number),
+        format!("#{} {}", pr.number, pr.title),
+        cx,
+    );
     window
         .spawn(cx, async move |cx| {
             let created = cx
@@ -76,9 +93,11 @@ pub(crate) fn start_review(
                 .await;
             match created {
                 Ok(meta) => cx.update(|window, cx| {
+                    resolve_pending(&manager, &pending_name, Some(&meta), cx);
                     open_worktree(workspace, manager, meta.name, true, false, Some(target), window, cx)
                 }),
                 Err(error) => cx.update(|_, cx| {
+                    resolve_pending(&manager, &pending_name, None, cx);
                     toast(&workspace, format!("Could not create the worktree for PR #{}: {error:#}", pr.number), cx)
                 }),
             }
@@ -185,7 +204,7 @@ fn confirm_start(
     cx: &mut App,
 ) {
     let key = row.issue.identifier;
-    toast(&workspace, format!("Creating the worktree for {key}…"), cx);
+    let pending_name = add_pending(&manager, &key, format!("{key} {}", row.issue.title), cx);
     window
         .spawn(cx, async move |cx| {
             let started = cx
@@ -197,9 +216,11 @@ fn confirm_start(
                 .await;
             match started {
                 Ok(meta) => cx.update(|window, cx| {
+                    resolve_pending(&manager, &pending_name, Some(&meta), cx);
                     open_worktree(workspace, manager, meta.name, true, claude_after_setup, then, window, cx)
                 }),
                 Err(error) => cx.update(|_, cx| {
+                    resolve_pending(&manager, &pending_name, None, cx);
                     toast(&workspace, format!("Could not create the worktree for {key}: {error:#}"), cx)
                 }),
             }
@@ -391,11 +412,191 @@ async fn open_review_when_loaded(
     anyhow::bail!("The Review panel did not load, so {target:?} did not open")
 }
 
+/// The worktree shows in the threads sidebar at the click, with its Setup
+/// row, before the checkout exists. Returns the name it shows under.
+fn add_pending(manager: &Manager, name: &str, title: String, cx: &mut App) -> String {
+    let name = slugify(name);
+    thread_board::add_pending_setup(
+        WorktreeSetup {
+            name: name.clone().into(),
+            title: Some(title.into()),
+            checkout: manager.checkout_dir(&name),
+            source_repo: manager.settings().default_source_repo.clone(),
+            branch: None,
+            setup: Setup::pending_since(true, chrono::Utc::now().timestamp()),
+        },
+        cx,
+    );
+    name
+}
+
+/// The call that makes the worktree ended: the worktree it made takes the
+/// place of the pending one, or after an error the pending one goes.
+fn resolve_pending(manager: &Manager, pending_name: &str, created: Option<&Meta>, cx: &mut App) {
+    let created =
+        created.and_then(|meta| WorktreeSetup::from_meta(meta, manager.checkout_dir(&meta.name)));
+    thread_board::resolve_pending_setup(pending_name, created, cx);
+}
+
+/// Reads the setup of every worktree for the Setup rows of the threads
+/// sidebar, and opens the setup terminal when you click one.
+pub(crate) fn init_setup_rows(cx: &mut App) {
+    let manager = OnceLock::new();
+    thread_board::watch_setups(
+        move || {
+            let manager =
+                manager.get_or_init(|| Manager::new(Settings::load(), Arc::new(RealSystem)));
+            Ok(manager
+                .list()?
+                .iter()
+                .filter_map(|meta| WorktreeSetup::from_meta(meta, manager.checkout_dir(&meta.name)))
+                .collect())
+        },
+        cx,
+    );
+    let setups = thread_board::WorktreeSetups::global(cx);
+    cx.subscribe(&setups, |_, event: &OpenSetup, cx| {
+        open_setup(event.clone(), cx)
+    })
+    .detach();
+}
+
+/// A click on a Setup row: opens the worktree and its setup terminal, or
+/// with `retry` runs the setup again from the failed step.
+fn open_setup(event: OpenSetup, cx: &mut App) {
+    let OpenSetup {
+        name,
+        retry,
+        window,
+        workspace,
+    } = event;
+    let name = name.to_string();
+    cx.spawn(async move |cx| {
+        let manager = cx
+            .background_spawn(async {
+                Arc::new(Manager::new(Settings::load(), Arc::new(RealSystem)))
+            })
+            .await;
+        window.update(cx, |_, window, cx| {
+            if retry {
+                open_worktree(workspace, manager, name, true, false, None, window, cx);
+            } else {
+                show_setup_terminal(workspace, manager, name, window, cx);
+            }
+        })
+    })
+    .detach_and_log_err(cx);
+}
+
+fn show_setup_terminal(
+    workspace: WeakEntity<Workspace>,
+    manager: Arc<Manager>,
+    name: String,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let checkout = manager.checkout_dir(&name);
+    if !checkout.is_dir() {
+        toast(
+            &workspace,
+            format!("Zed still makes the checkout of {name}."),
+            cx,
+        );
+        return;
+    }
+    let Some(multi_workspace) = window.root::<MultiWorkspace>().flatten() else {
+        toast(&workspace, "This window cannot hold another worktree.", cx);
+        return;
+    };
+    let opened = multi_workspace.update(cx, |multi_workspace, cx| {
+        multi_workspace.find_or_create_local_workspace(
+            PathList::new(std::slice::from_ref(&checkout)),
+            None,
+            None,
+            OpenMode::Activate,
+            Some(workspace.clone()),
+            window,
+            cx,
+        )
+    });
+    window
+        .spawn(cx, async move |cx| {
+            let opened = opened.await?;
+            let label = setup_label(&name);
+            // A new workspace loads its panels after it opens.
+            for _ in 0..50 {
+                match cx
+                    .update(|window, cx| reveal_terminal_of_task(&opened, &label, window, cx))?
+                {
+                    Some(true) => return Ok(()),
+                    Some(false) => break,
+                    None => {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(100))
+                            .await
+                    }
+                }
+            }
+            let logs = manager.worktree_dir(&name);
+            cx.update(|_, cx| {
+                toast(
+                    &opened.downgrade(),
+                    format!(
+                        "The setup of {name} did not run in this window. Its logs are in {}.",
+                        logs.display()
+                    ),
+                    cx,
+                )
+            })?;
+            anyhow::Ok(())
+        })
+        .detach_and_log_err(cx);
+}
+
+/// Focuses the terminal of the task `label` in the terminal panel of
+/// `workspace`. None while the panel is not loaded, false when no terminal
+/// runs that task.
+fn reveal_terminal_of_task(
+    workspace: &Entity<Workspace>,
+    label: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<bool> {
+    let panel = workspace.read(cx).panel::<TerminalPanel>(cx)?;
+    let panes: Vec<_> = panel.read(cx).panes().into_iter().cloned().collect();
+    let found = panes.into_iter().find_map(|pane| {
+        let index = pane.read(cx).items().position(|item| {
+            item.act_as::<TerminalView>(cx).is_some_and(|view| {
+                view.read(cx)
+                    .terminal()
+                    .read(cx)
+                    .task()
+                    .is_some_and(|task| task.spawned_task.label == label)
+            })
+        })?;
+        Some((pane, index))
+    });
+    let Some((pane, index)) = found else {
+        return Some(false);
+    };
+    workspace.update(cx, |workspace, cx| {
+        workspace.focus_panel::<TerminalPanel>(window, cx);
+    });
+    pane.update(cx, |pane, cx| {
+        pane.activate_item(index, true, true, window, cx)
+    });
+    Some(true)
+}
+
+fn setup_label(name: &str) -> String {
+    format!("Setup: {name}")
+}
+
 fn provision_task(manager: &Manager, name: &str) -> SpawnInTerminal {
     let binary = manager_binary();
     let command = format!("{} provision {name}", binary.display());
     SpawnInTerminal {
-        label: format!("Setup: {name}"),
+        label: setup_label(name),
         full_label: command.clone(),
         command_label: command,
         command: Some(binary.display().to_string()),
