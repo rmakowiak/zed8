@@ -1216,10 +1216,22 @@ impl ReviewPanel {
                         this.post_manual_comment(view.clone(), comment.clone(), window, cx)
                     }
                     ManualTestEvent::Tick { case_id, include } => this.tick_case(case_id, *include, cx),
+                    ManualTestEvent::OpenFile(path) => this.open_evidence_file(path.clone(), window, cx),
                 }
             }));
         }
         cx.notify();
+    }
+
+    /// Opens an evidence file of the acceptance test in its own editor tab.
+    pub(crate) fn open_evidence_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace
+            .update(cx, |workspace, cx| {
+                workspace
+                    .open_abs_path(path, workspace::OpenOptions::default(), window, cx)
+                    .detach_and_log_err(cx);
+            })
+            .log_err();
     }
 
     /// Posts the comment of the results tab with `gh`, and tells the tab.
