@@ -3770,6 +3770,7 @@ const REVIEW_CYCLE_CASES: &[&str] = &[
     "review_cycle_case_tab_proof",
     "review_cycle_new_comment",
     "review_cycle_sidebar_no_threads",
+    "review_cycle_sidebar_setup",
     "review_cycle_dock_no_pr",
     "review_cycle_dock_running",
     "review_cycle_dock_nothing_found",
@@ -3988,6 +3989,11 @@ fn run_review_cycle_empty_cases(
             .and_then(|fixture| run_review_cycle_sidebar_no_threads_case(fixture, &app_state, cx, update_baseline));
         counts.record("review_cycle_sidebar_no_threads", result);
     }
+    if selector.selected("review_cycle_sidebar_setup") {
+        let result = load(EmptyFixture::NoReview)
+            .and_then(|fixture| run_review_cycle_sidebar_setup_case(fixture, &app_state, cx, update_baseline));
+        counts.record("review_cycle_sidebar_setup", result);
+    }
     let cases: [(&str, EmptyFixture, Option<ReviewView>); 8] = [
         ("review_cycle_dock_no_pr", EmptyFixture::OnMaster, None),
         ("review_cycle_dock_running", EmptyFixture::ReviewsRunning, None),
@@ -4030,6 +4036,85 @@ fn run_review_cycle_sidebar_no_threads_case(
         update_baseline,
     );
     cleanup_sidebar_test_window(window, cx).log_err();
+    result
+}
+
+/// The threads sidebar with three worktrees that Zed builds: one at its
+/// Install step, one whose Install failed, and one that got ready.
+#[cfg(target_os = "macos")]
+fn run_review_cycle_sidebar_setup_case(
+    fixture: plannotator_review::test_support::FixtureReview,
+    app_state: &Arc<AppState>,
+    cx: &mut VisualTestAppContext,
+    update_baseline: bool,
+) -> Result<TestResult> {
+    use n8n_worktree_manager::model::{Setup, SetupStatus, Step};
+    use thread_board::{WorktreeSetup, WorktreeSetups};
+
+    let name = "review_cycle_sidebar_setup";
+    let _data = fixture.use_data();
+    let project = create_project_with_worktree(&fixture.worktree, app_state, cx)?;
+    let now = chrono::Utc::now().timestamp();
+    let worktree = |key: &str, title: &str, setup: Setup| WorktreeSetup {
+        name: key.to_lowercase().into(),
+        title: Some(format!("{key} {title}").into()),
+        checkout: fixture.worktree.with_file_name(key.to_lowercase()),
+        source_repo: fixture.worktree.clone(),
+        branch: Some(key.to_lowercase().into()),
+        setup,
+    };
+    let setup = |status, done: &[Step], step, error: Option<&str>, finished_at| Setup {
+        status,
+        done: done.to_vec(),
+        step,
+        error: error.map(str::to_string),
+        build: true,
+        started_at: Some(now - 402),
+        step_started_at: Some(now - 130),
+        finished_at,
+    };
+    let early = [Step::Files, Step::ComposeUp, Step::WaitPostgres];
+    let running = worktree(
+        "CONTEXT-812",
+        "Upload in Create skills menu",
+        setup(SetupStatus::Running, &early, Some(Step::Install), None, None),
+    );
+    let failed = worktree(
+        "CONTEXT-790",
+        "Skill sync in the agent picker",
+        setup(SetupStatus::Failed, &early, Some(Step::Install), Some("ERR_PNPM_FETCH_404 @n8n/api-types"), None),
+    );
+    let ready_running = worktree(
+        "CONTEXT-745",
+        "Credential picker keeps the last pick",
+        setup(SetupStatus::Running, &early, Some(Step::Build), None, None),
+    );
+    let mut ready = ready_running.clone();
+    ready.setup = setup(SetupStatus::Done, &Step::ALL, None, None, Some(now));
+    cx.update(|cx| {
+        WorktreeSetups::global(cx).update(cx, |setups, cx| {
+            // A ready row shows only for a worktree that Zed saw building.
+            setups.apply(vec![running.clone(), failed.clone(), ready_running]);
+            setups.apply(vec![running, failed, ready]);
+            cx.notify();
+        })
+    });
+    let window = open_sidebar_test_window(vec![project], app_state, cx)?;
+    settle(cx);
+    let result = run_visual_test_with_baseline(
+        name,
+        review_cycle_baseline(name),
+        window.into(),
+        cx,
+        update_baseline,
+    );
+    cleanup_sidebar_test_window(window, cx).log_err();
+    cx.update(|cx| {
+        WorktreeSetups::global(cx).update(cx, |setups, cx| {
+            setups.apply(Vec::new());
+            cx.notify();
+        })
+    });
     result
 }
 
