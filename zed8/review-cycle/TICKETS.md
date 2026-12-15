@@ -584,15 +584,27 @@ From "Amendment 1" in `SPEC.md`. Two skill tickets are in the n8n-sdlc-skills re
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] The summary is one full-width paragraph at the top, and the four facts sit in one row under it.
-- [ ] Each finding card shows its whole text, its severity, its file and lines, Edit and its shortcut.
-- [ ] "Changed files" lists each file with its path, finding count and line counts. A file row opens to list its findings, and a click on one opens its finding tab.
-- [ ] "Agent terminal" in the status bar opens the agent review terminal.
-- [ ] The dock status band is at the top of the dock, above the PR.
-- [ ] The visual baselines changed only for the views this ticket changes, on purpose.
+- [x] The summary is one full-width paragraph at the top, and the four facts sit in one row under it.
+- [x] Each finding card shows its whole text, its severity, its file and lines, Edit and its shortcut.
+- [x] "Changed files" lists each file with its path, finding count and line counts. A file row opens to list its findings, and a click on one opens its finding tab.
+- [x] "Agent terminal" in the status bar opens the agent review terminal.
+- [x] The dock status band is at the top of the dock, above the PR.
+- [x] The visual baselines changed only for the views this ticket changes, on purpose.
 - [ ] The screenshot is on the design canvas as a "Built" board, next to its design board.
+
+Notes (rc/a1-findings):
+
+- The Findings tab is a new view, `findings_view.rs` (`FindingsView`), with no diff of its own. `ChapterDiffView` (`chapter_view.rs`) and `NoteThread` (`note_thread.rs`) only served the findings tab, so they are gone, with `findings::split`, `general_note` and `changed_files`. `GoToFinding`, `NextFinding` and `PreviousFinding` moved to the new view: ⌥1 to ⌥9 now open finding n in its own tab (the same as Edit), ⌥] and ⌥[ move a highlight from card to card.
+- Seam 1: `review_state::findings_page(state, findings)` gives the status ("Done: 3 High findings"), the draft count, one `FindingCard` per finding above the floor (your title and text from the open round when you edited it, else the first sentence as title and the rest of the agent's text, with the fix and its code, as body), the changed files and the agent review thread key. Changed files come from `state.file_stats` (git numstat against the merge base), files with findings first, each with its findings and their lines. `panel_state` now loads the git stats when there is a PR, not only when there is a guide (base: the guide's base, else `origin/<PR base>`). Tests: `each_finding_card_of_pr_47233_shows_its_whole_text`, `a_card_shows_your_title_your_text_and_your_tick`, `changed_files_list_the_findings_under_their_file_and_the_other_files_after`, `the_agent_terminal_shows_only_with_an_agent_review_thread`, `a_title_is_the_first_sentence_and_the_rest_is_the_body`.
+- Seam 2 (`panel::result_tab_tests`): ticking a card puts `agent:br-01` in the draft and unticking takes it out; Edit on card 1 opens the finding tab of `agent:br-01`; opening harness.mjs in Changed files lists its three findings and a click on finding 2 opens `agent:gr-01`; the "Agent terminal" button shows with the agent review thread and not without it.
+- "Agent terminal" calls `open_agent_terminal`, which opens the agent review thread through `open_agent_thread`. That now restores a terminal the Agent panel has not loaded from its saved metadata (`AgentPanel::restore_terminal`, as the sidebar row does), and only toasts when Zed knows no such terminal.
+- The page refreshes with the draft (`refresh_findings_tabs` from `push_draft_keys`), so a tick in the dock or an edit in the finding tab shows on the card. A gate 2 session of an older `agent-review` still opens in the same view; its findings no longer sync edits back to the Plannotator session (Edit opens the finding tab, which writes the draft).
+- The dock band moved from the footer to the top of the dock, above the PR header, with the same states and text (`render_top_band`). The footer now shows only while there is something to send.
+- Visual: baselines of `review_cycle_findings`, `review_cycle_open_agent_review` and the dock cases (`review_cycle_dock`, `_start`, `_posted`, `_agent`, `_running`, `_nothing_found`) updated on purpose, after looking at each. `review_cycle_dock_no_pr`, `review_cycle_tab_findings_running` and `review_cycle_tab_findings_none` match as before. Screenshots: `fixtures/built/a1-24-*.png`.
+- Compared with B1aFindingsFirst, left on purpose: the cards show the agent's whole text, with the fix and its code block, where the board shows a shortened paragraph, so the 1280 x 800 window shows the first card and a half, not all three and the files (they are below, in the scroll); Changed files lists 4 files, "+697", because git counts the `.claude/plugins/n8n/skills/context-mcp-qa` link (the board has 3 files, "+696"); the blast radius fact reads "the High finding br-01 only" (the board's "only from br-01" is hand-written); the band keeps its dot; place labels use an en dash ("161–164") as the dock does.
+- Not done: the "Built" board on the claude.ai canvas (this run has no write access to the canvas).
 
 ### 25: Acceptance case in one column, edit in two
 
