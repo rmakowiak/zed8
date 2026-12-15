@@ -173,6 +173,19 @@ pub fn shows_start_review(state: &PanelState) -> bool {
         && state.rounds.is_empty()
 }
 
+/// The reviews that did not start for the worktree when others did: no
+/// thread of theirs in the action store and no result. The dock offers to
+/// start each one by hand. Empty while the dock shows Start review.
+pub fn missing_reviews(state: &PanelState) -> Vec<ReviewAction> {
+    if state.roots.is_empty() || state.pr.is_none() || shows_start_review(state) {
+        return Vec::new();
+    }
+    ReviewAction::ALL
+        .into_iter()
+        .filter(|action| state.actions.thread(*action).is_none() && !state.review_rows.contains_key(action))
+        .collect()
+}
+
 /// The PR of the worktree, for its heading in the sidebar.
 pub fn worktree_pr(state: &PanelState) -> Option<WorktreePr> {
     let pr = state.pr.as_ref()?;

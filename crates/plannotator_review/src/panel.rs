@@ -1373,6 +1373,41 @@ impl ReviewPanel {
             .into_any_element()
     }
 
+    /// A button for each review that did not start, under the header, so you
+    /// can start that one by hand.
+    fn render_missing_reviews(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let missing = crate::review_state::missing_reviews(&self.state);
+        if missing.is_empty() {
+            return None;
+        }
+        Some(
+            h_flex()
+                .debug_selector(|| "dock-missing-reviews".into())
+                .w_full()
+                .flex_none()
+                .flex_wrap()
+                .px_2()
+                .py_1p5()
+                .gap_1p5()
+                .border_b_1()
+                .border_color(cx.theme().colors().border_variant)
+                .child(Label::new("Not started").size(LabelSize::Small).color(Color::Muted))
+                .children(missing.into_iter().map(|action| {
+                    let selector = format!("dock-start-{}", action.key());
+                    div().debug_selector(move || selector).child(
+                        Button::new(SharedString::from(format!("dock-start-{}", action.key())), format!("Start {}", action.title()))
+                            .style(ButtonStyle::Outlined)
+                            .size(ButtonSize::Compact)
+                            .label_size(LabelSize::Small)
+                            .start_icon(Icon::new(IconName::PlayFilled).size(IconSize::XSmall).color(Color::Muted))
+                            .tooltip(Tooltip::text(action.description()))
+                            .on_click(cx.listener(move |this, _, window, cx| this.start_action(action, window, cx))),
+                    )
+                }))
+                .into_any_element(),
+        )
+    }
+
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let mismatch = self.head_mismatch().filter(|_| self.state.rounds.is_empty());
         if let Some(header) = crate::review_state::dock_header(&self.state) {
@@ -1422,7 +1457,8 @@ impl Render for ReviewPanel {
             .track_focus(&self.focus_handle)
             .size_full()
             .bg(cx.theme().colors().panel_background)
-            .child(self.render_header(cx));
+            .child(self.render_header(cx))
+            .children(self.render_missing_reviews(cx));
         let composer = self.render_composer(window, cx);
         let body = match crate::review_state::dock_empty(&self.state) {
             Some(empty) => {
@@ -1970,6 +2006,37 @@ mod start_review_tests {
 
         assert_eq!(from_work_tab.started(), from_dock);
         assert_eq!(from_dock.len(), 3);
+    }
+
+    #[gpui::test]
+    async fn a_review_that_did_not_start_gets_its_own_start_button(cx: &mut TestAppContext) {
+        let Some(review) = FixtureReview::load("pr-47233").unwrap() else {
+            eprintln!("skipped: zed8/review-cycle/fixtures is missing");
+            return;
+        };
+        let review = review.without_reviews().unwrap();
+        review
+            .set_action_thread(ReviewAction::AgentReview, "6f1c1f0e-0000-4000-8000-000000000001")
+            .unwrap();
+        let _data = review.use_data();
+        let (dock, cx) = open_dock(&review, cx).await;
+
+        assert!(start_review_button(cx).is_none(), "one review started, so no Start review");
+        assert!(cx.debug_bounds("dock-start-agent-review").is_none());
+        assert!(cx.debug_bounds("dock-start-acceptance-test").is_some());
+        let button = cx
+            .debug_bounds("dock-start-guided-review")
+            .expect("Start Guided review shows in the dock");
+        cx.simulate_click(button.center(), Modifiers::none());
+        cx.run_until_parked();
+
+        let started = dock.threads.started();
+        assert_eq!(titles(&started), ["Guided review"]);
+        assert!(started[0].command.contains("/sdlc:guided-review"));
+        assert_eq!(started[0].root, review.worktree);
+        poll(cx);
+        assert!(cx.debug_bounds("dock-start-guided-review").is_none(), "a started review loses its button");
+        assert!(cx.debug_bounds("dock-start-acceptance-test").is_some());
     }
 
     #[gpui::test]
