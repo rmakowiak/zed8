@@ -379,6 +379,69 @@ pub(crate) fn is_image(path: &Path) -> bool {
     )
 }
 
+#[derive(Debug, PartialEq)]
+enum EvidenceBlock {
+    Text(String),
+    Code(String),
+}
+
+/// Splits an evidence file into runs of prose and runs of code or log lines.
+/// The acceptance test writes its transcripts as notes ("# AT3 on …",
+/// "Run 1: open …") mixed with JSON, requests and command output. Notes read
+/// better in the UI font; only the code and logs keep the buffer font.
+/// Scripts and data files are code as a whole.
+fn evidence_blocks(path: &Path, text: &str) -> Vec<EvidenceBlock> {
+    let prose_file = matches!(
+        path.extension().and_then(|ext| ext.to_str()).map(|ext| ext.to_ascii_lowercase()).as_deref(),
+        Some("txt" | "md") | None
+    );
+    if !prose_file {
+        return vec![EvidenceBlock::Code(text.trim_end().to_string())];
+    }
+    let mut blocks: Vec<EvidenceBlock> = Vec::new();
+    for line in text.trim_end().lines() {
+        let code = if line.trim().is_empty() {
+            // A blank line stays with the run before it.
+            matches!(blocks.last(), Some(EvidenceBlock::Code(_)))
+        } else {
+            is_code_line(line)
+        };
+        match (blocks.last_mut(), code) {
+            (Some(EvidenceBlock::Code(run)), true) | (Some(EvidenceBlock::Text(run)), false) => {
+                run.push('\n');
+                run.push_str(line);
+            }
+            (_, true) => blocks.push(EvidenceBlock::Code(line.to_string())),
+            (_, false) => blocks.push(EvidenceBlock::Text(line.to_string())),
+        }
+    }
+    for block in &mut blocks {
+        let (EvidenceBlock::Code(run) | EvidenceBlock::Text(run)) = block;
+        let trimmed_length = run.trim_end().len();
+        run.truncate(trimmed_length);
+    }
+    blocks
+}
+
+fn is_code_line(line: &str) -> bool {
+    if line.starts_with(char::is_whitespace) {
+        return true;
+    }
+    let line = line.trim_end();
+    if line.starts_with('#') {
+        return false;
+    }
+    if line.starts_with(['{', '}', '[', ']', '"', '\'', '<', '>', '$', '|', '`']) {
+        return true;
+    }
+    let first_word = line.split_whitespace().next().unwrap_or_default();
+    if matches!(first_word, "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS") {
+        return true;
+    }
+    // A single token, such as a status code, or a table or log row.
+    !line.contains(' ') || line.contains(" | ")
+}
+
 fn is_frame(path: &str) -> bool {
     path.contains("-frame-")
 }
@@ -1343,7 +1406,8 @@ impl ManualTestView {
                 let text = std::fs::read_to_string(self.folder().join(path))
                     .map(|text| text.chars().take(20_000).collect::<String>())
                     .unwrap_or_else(|error| format!("Cannot read {path}: {error}"));
-                div()
+                let blocks = evidence_blocks(Path::new(path), &text);
+                v_flex()
                     .id("evidence-text")
                     .debug_selector(|| "evidence-text".into())
                     .flex_1()
@@ -1351,7 +1415,13 @@ impl ManualTestView {
                     .overflow_y_scroll()
                     .px(px(14.))
                     .py(px(7.))
-                    .child(Label::new(text).size(LabelSize::Small).buffer_font(cx))
+                    .gap(px(3.5))
+                    .children(blocks.into_iter().map(|block| match block {
+                        EvidenceBlock::Text(text) => Label::new(text).size(LabelSize::Small).into_any_element(),
+                        EvidenceBlock::Code(text) => {
+                            Label::new(text).size(LabelSize::Small).buffer_font(cx).into_any_element()
+                        }
+                    }))
                     .into_any_element()
             }
             None => div()
@@ -1982,6 +2052,23 @@ impl Render for ManualTestView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn evidence_notes_are_text_and_logs_are_code() {
+        let text = "# AT3 on http://localhost:1\nRun 1: open the dialog, press Escape.\n\n{\n  \"ok\": true\n}\n POST /rest/x -> 200\nPASS | rest() throws\n200\nThe dialog stays open.\n";
+        assert_eq!(
+            evidence_blocks(Path::new("AT3.txt"), text),
+            vec![
+                EvidenceBlock::Text("# AT3 on http://localhost:1\nRun 1: open the dialog, press Escape.".into()),
+                EvidenceBlock::Code("{\n  \"ok\": true\n}\n POST /rest/x -> 200\nPASS | rest() throws\n200".into()),
+                EvidenceBlock::Text("The dialog stays open.".into()),
+            ]
+        );
+        assert_eq!(
+            evidence_blocks(Path::new("at3.mjs"), "// Run it.\nimport x from 'y';\n"),
+            vec![EvidenceBlock::Code("// Run it.\nimport x from 'y';".into())]
+        );
+    }
 
     #[test]
     fn include_is_written_back_and_other_fields_stay() {

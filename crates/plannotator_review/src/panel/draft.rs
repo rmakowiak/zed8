@@ -707,25 +707,22 @@ impl ReviewPanel {
             .iter()
             .map(|&event| {
                 let selected = footer.event == event;
-                let (id, color) = event_style(event);
-                let button = ButtonLike::new(id)
-                    .style(ButtonStyle::Subtle)
-                    .selected_style(ButtonStyle::Transparent)
+                let (id, _) = event_style(event);
+                let mut button = ButtonLike::new(id)
+                    .selected_style(ButtonStyle::Filled)
                     .disabled(sending || pending)
                     .child(
-                        h_flex()
-                            .w_full()
-                            .justify_center()
-                            .child(Label::new(event.label()).color(if selected { color } else { Color::Muted }).single_line()),
+                        h_flex().w_full().justify_center().child(
+                            Label::new(event_toggle_label(event))
+                                .color(if selected { Color::Default } else { Color::Muted })
+                                .single_line(),
+                        ),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| this.set_decision(event, cx)));
-                let tint = color.color(cx);
-                segment(id, selected, if selected { 1.6 } else { 1. }, button)
-                    .rounded_sm()
-                    .when(selected, |cell| {
-                        cell.bg(tint.opacity(0.15)).border_1().border_color(tint.opacity(0.33))
-                    })
-                    .into_any_element()
+                if event_toggle_label(event) != event.label() {
+                    button = button.tooltip(Tooltip::text(event.label()));
+                }
+                segment(id, selected, 1., button).into_any_element()
             })
             .collect::<Vec<_>>();
 
@@ -843,6 +840,16 @@ fn segment(id: &'static str, selected: bool, grow: f32, button: ButtonLike) -> D
         .min_w_0()
         .debug_selector(move || id.to_string())
         .child(button.full_width().toggle_state(selected))
+}
+
+/// The label of a review event in the "As" toggle group. Three even
+/// segments must fit a narrow dock, so "Request changes" is shortened there
+/// and shows its full name in a tooltip.
+fn event_toggle_label(event: Decision) -> &'static str {
+    match event {
+        Decision::RequestChanges => "Changes",
+        other => other.label(),
+    }
 }
 
 /// The selector id and the color of a review event.

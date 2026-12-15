@@ -746,11 +746,7 @@ impl GuideView {
             .border_color(colors.border_variant)
             .cursor_pointer()
             .hover(|this| this.bg(colors.ghost_element_hover))
-            .when(pointed, |this| {
-                this.bg(colors.element_selection_background)
-                    .border_l_2()
-                    .border_color(colors.border_selected)
-            })
+            .when(pointed, |this| this.bg(colors.element_selection_background))
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 if *hovered {
                     this.point_at(Some(number), cx);

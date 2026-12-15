@@ -8,8 +8,8 @@ use crate::guide::GuideNote;
 use editor::{Editor, ExportedReviewComment};
 use markdown::{Markdown, MarkdownElement, MarkdownFont, MarkdownStyle};
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, IntoElement, Render,
-    SharedString, Subscription, Window, px,
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    IntoElement, KeyDownEvent, Render, SharedString, Subscription, Window, px,
 };
 use ui::{Checkbox, TintColor, ToggleState, Tooltip, prelude::*};
 
@@ -47,7 +47,7 @@ pub struct NoteThread {
     sent: usize,
     collapsed: bool,
     input: Entity<Editor>,
-    _input_subscriptions: [Subscription; 2],
+    _input_subscriptions: Vec<Subscription>,
     finding: Option<Finding>,
     /// The number of the finding in the index of the findings tab.
     index: Option<usize>,
@@ -84,7 +84,7 @@ impl NoteThread {
             replies: draft.replies,
             collapsed: false,
             input,
-            _input_subscriptions: input_subscriptions,
+            _input_subscriptions: input_subscriptions.into(),
             finding: None,
             index: None,
             editing: false,
@@ -102,6 +102,10 @@ impl NoteThread {
     ) -> Self {
         let mut thread = Self::new(file, note, ThreadDraft::default(), window, cx);
         thread.finding = Some(Finding { id, deleted: false, edited: false });
+        // A finding has no replies: its input edits the whole finding text,
+        // so it is a multi-line box that grows with the text.
+        thread.input = cx.new(|cx| Editor::auto_height_unbounded(2, window, cx));
+        thread._input_subscriptions = Vec::new();
         thread
     }
 
@@ -186,6 +190,59 @@ impl NoteThread {
         cx.notify();
     }
 
+    fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editing = false;
+        self.input.update(cx, |input, cx| input.clear(window, cx));
+        cx.notify();
+    }
+
+    fn render_finding_editor(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = cx.theme().colors();
+        v_flex()
+            .pl_5()
+            .gap_1p5()
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let keystroke = &event.keystroke;
+                if keystroke.key == "escape" {
+                    this.cancel_edit(window, cx);
+                    cx.stop_propagation();
+                } else if keystroke.key == "enter" && keystroke.modifiers.platform {
+                    this.save_edit(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(
+                div()
+                    .w_full()
+                    .px_2()
+                    .py_1p5()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(colors.border_focused)
+                    .bg(colors.editor_background)
+                    .child(self.input.clone()),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(
+                        Button::new("save-finding-edit", "Save")
+                            .style(ButtonStyle::Filled)
+                            .label_size(LabelSize::Small)
+                            .tooltip(Tooltip::text("⌘Enter"))
+                            .on_click(cx.listener(|this, _, window, cx| this.save_edit(window, cx))),
+                    )
+                    .child(
+                        Button::new("cancel-finding-edit", "Cancel")
+                            .style(ButtonStyle::Subtle)
+                            .label_size(LabelSize::Small)
+                            .tooltip(Tooltip::text("Esc"))
+                            .on_click(cx.listener(|this, _, window, cx| this.cancel_edit(window, cx))),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn toggle_deleted(&mut self, cx: &mut Context<Self>) {
         let Some(finding) = self.finding.as_mut() else {
             return;
@@ -256,10 +313,6 @@ impl NoteThread {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.finding.is_some() {
-            self.save_edit(window, cx);
-            return;
-        }
         let text = self.input.read(cx).text(cx).trim().to_string();
         if text.is_empty() {
             return;
@@ -437,6 +490,7 @@ impl Render for NoteThread {
                     )
                 })
         });
+        let finding_editor = (finding.is_some() && editing).then(|| self.render_finding_editor(cx));
         let in_draft = self.in_draft;
         let tick = finding.as_ref().filter(|finding| !finding.deleted).map(|_| {
             Checkbox::new("finding-in-draft", if in_draft { ToggleState::Selected } else { ToggleState::Unselected })
@@ -473,13 +527,16 @@ impl Render for NoteThread {
             )
             .when(!collapsed, |thread| {
                 thread
-                    .child(
-                        div()
-                            .pl_5()
-                            .text_color(text_color)
-                            .when(deleted, |body| body.line_through())
-                            .child(MarkdownElement::new(self.body.clone(), body_style)),
-                    )
+                    .when(finding_editor.is_none(), |thread| {
+                        thread.child(
+                            div()
+                                .pl_5()
+                                .text_color(text_color)
+                                .when(deleted, |body| body.line_through())
+                                .child(MarkdownElement::new(self.body.clone(), body_style)),
+                        )
+                    })
+                    .children(finding_editor)
                     .children(finding_buttons)
                     .when(!replies.is_empty(), |thread| {
                         thread.child(
@@ -491,7 +548,7 @@ impl Render for NoteThread {
                                 .children(replies),
                         )
                     })
-                    .when(finding.is_none() || editing, |thread| thread.child(
+                    .when(finding.is_none(), |thread| thread.child(
                         h_flex()
                             .ml_5()
                             .mt_1()
@@ -504,7 +561,7 @@ impl Render for NoteThread {
                             .bg(editor_background)
                             .child(div().flex_1().min_w_0().child(self.input.clone()))
                             .child(
-                                Button::new("reply", if editing { "Save" } else { "Reply" })
+                                Button::new("reply", "Reply")
                                     .style(ButtonStyle::Tinted(TintColor::Accent))
                                     .label_size(LabelSize::Small)
                                     .on_click(cx.listener(|this, _, window, cx| {
