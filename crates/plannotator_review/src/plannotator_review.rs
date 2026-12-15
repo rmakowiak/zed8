@@ -8,13 +8,13 @@
 mod actions;
 mod case_view;
 mod chapter_state;
-mod chapter_view;
 mod client;
 mod controls;
 mod draft_view;
 mod feedback;
 mod finding_tab;
 mod findings;
+mod findings_view;
 pub mod github;
 mod guide;
 mod guide_chapter;
@@ -22,7 +22,6 @@ mod guide_diff;
 mod guide_view;
 mod input;
 mod manual_test_view;
-mod note_thread;
 mod panel;
 mod panel_state;
 pub mod paths;
@@ -154,7 +153,7 @@ pub fn review_folder_of(worktree: &str, pr: u64) -> bool {
 
 pub fn init(cx: &mut App) {
     resume::init(cx);
-    chapter_view::bind_finding_keys(cx);
+    findings_view::bind_finding_keys(cx);
     cx.observe_new(|workspace: &mut Workspace, window, cx| {
         start::init(workspace);
         workspace
@@ -219,13 +218,7 @@ fn send_review(
         return;
     };
 
-    let mut comments = editor.update(cx, |editor, cx| editor.take_review_comments_for_export(cx));
-    if let Some(chapter) = workspace
-        .active_item(cx)
-        .and_then(|item| item.downcast::<chapter_view::ChapterDiffView>())
-    {
-        comments.extend(chapter.update(cx, |chapter, cx| chapter.take_replies_for_export(cx)));
-    }
+    let comments = editor.update(cx, |editor, cx| editor.take_review_comments_for_export(cx));
     if comments.is_empty() {
         return;
     }
@@ -262,8 +255,6 @@ fn active_diff_editor(workspace: &Workspace, cx: &App) -> Option<Entity<Editor>>
         diff.read(cx).editor(cx)
     } else if let Some(diff) = item.downcast::<ProjectDiff>() {
         diff.read(cx).editor(cx)
-    } else if let Some(chapter) = item.downcast::<chapter_view::ChapterDiffView>() {
-        return Some(chapter.read(cx).rhs_editor(cx));
     } else {
         return None;
     };

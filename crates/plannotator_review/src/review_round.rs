@@ -739,7 +739,9 @@ pub fn sync_findings(round: &mut Round, findings: &[Item]) {
     }
 }
 
-/// Your comment's key: the same comment added twice is one item.
+/// The key of a comment of yours from an inline review comment, as older
+/// rounds hold it: the same comment added twice is one item.
+#[cfg(test)]
 pub fn your_key(path: &str, line: u32, text: &str) -> String {
     // FNV-1a: stable across builds, unlike the standard hasher.
     let hash = text.trim().bytes().fold(0xcbf29ce484222325u64, |hash, byte| {
