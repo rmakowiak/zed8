@@ -571,6 +571,7 @@ impl ChapterDiffView {
         }
     }
 
+    #[cfg(test)]
     /// The facts beside the review summary, and whether the summary shows.
     pub(crate) fn findings_overview(&self) -> Option<(bool, &[FindingsFact])> {
         let findings = self.findings.as_ref()?;
@@ -1027,6 +1028,7 @@ fn note_placements(
 }
 
 /// Each file's text at the merge base of HEAD and `base`. Empty for an added file.
+#[allow(clippy::disallowed_methods, reason = "synchronous Zed8 review helper, called from background work")]
 fn old_texts(root: &Path, base: &str, files: &[String]) -> Result<Vec<String>> {
     let output = Command::new("git")
         .arg("-C")

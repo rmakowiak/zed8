@@ -404,7 +404,7 @@ impl RenderOnce for GuideDiff {
                         let selector = format!("{id}-card-{key}");
                         v_flex()
                             .id(SharedString::from(format!("{id}-card-{ix}")))
-                            .debug_selector(move || selector.clone())
+                            .debug_selector(move || selector)
                             .mt_1()
                             .mb_1p5()
                             .ml(px(55.))
@@ -421,7 +421,7 @@ impl RenderOnce for GuideDiff {
                                     .gap_1p5()
                                     .child(div().debug_selector({
                                         let selector = format!("{id}-tick-{key}");
-                                        move || selector.clone()
+                                        move || selector
                                     }).child(
                                         Checkbox::new(
                                             SharedString::from(format!("{id}-tick-{key}")),
@@ -450,7 +450,7 @@ impl RenderOnce for GuideDiff {
                         let selector = format!("{id}-fold-{start}");
                         h_flex()
                             .id(SharedString::from(format!("{id}-fold-{ix}")))
-                            .debug_selector(move || selector.clone())
+                            .debug_selector(move || selector)
                             .w_full()
                             .h(px(22.))
                             .pl(px(55.))
@@ -496,7 +496,7 @@ impl RenderOnce for GuideDiff {
                         let line_selector = format!("{id}-line-{number}");
                         h_flex()
                             .id(SharedString::from(format!("{id}-line-{number}")))
-                            .debug_selector(move || line_selector.clone())
+                            .debug_selector(move || line_selector)
                             .w_full()
                             .h(px(DIFF_LINE_HEIGHT))
                             .bg(background)
@@ -510,7 +510,7 @@ impl RenderOnce for GuideDiff {
                             .child(
                                 h_flex()
                                     .id(SharedString::from(format!("{id}-gutter-{number}")))
-                                    .debug_selector(move || gutter_selector.clone())
+                                    .debug_selector(move || gutter_selector)
                                     .h_full()
                                     .flex_none()
                                     .child(

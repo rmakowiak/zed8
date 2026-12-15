@@ -156,6 +156,7 @@ struct GhAuthor {
     login: String,
 }
 
+#[allow(clippy::disallowed_methods, reason = "synchronous Zed8 review helper, called from background work")]
 fn gh(root: &Path, args: &[&str]) -> Result<String> {
     let output = Command::new("gh").current_dir(root).args(args).output().context("run gh")?;
     anyhow::ensure!(

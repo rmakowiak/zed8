@@ -30,6 +30,7 @@ pub fn render_mermaid(markdown: &str) -> String {
     out
 }
 
+#[allow(clippy::disallowed_methods, reason = "synchronous Zed8 review helper, called from background work")]
 fn draw(source: &str) -> Option<String> {
     let tool = util::paths::home_dir().join(".local/bin/mermaid-ascii");
     let mut child = Command::new(if tool.exists() { tool.as_os_str() } else { "mermaid-ascii".as_ref() })

@@ -112,6 +112,7 @@ fn process_cwd(pid: i32) -> Option<PathBuf> {
 }
 
 /// The parent of each running process, by pid.
+#[allow(clippy::disallowed_methods, reason = "synchronous Zed8 review helper, called from background work")]
 fn process_parents() -> HashMap<i32, i32> {
     let Ok(output) = std::process::Command::new("ps").args(["-axo", "pid=,ppid="]).output() else {
         return HashMap::default();

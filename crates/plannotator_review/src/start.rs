@@ -83,6 +83,7 @@ impl PullRequest {
 }
 
 /// The open GitHub PR of the checked-out branch, from the `gh` CLI.
+#[allow(clippy::disallowed_methods, reason = "synchronous Zed8 review helper, called from background work")]
 pub fn find_pull_request(root: &Path) -> Option<PullRequest> {
     let output = std::process::Command::new("gh")
         .current_dir(root)
@@ -335,6 +336,7 @@ pub(crate) fn open_terminal(
 
 /// The command name of a running process, read with `ps`. Zed's cached
 /// process info can lag behind the terminal.
+#[allow(clippy::disallowed_methods, reason = "synchronous Zed8 review helper, called from background work")]
 fn process_name(pid: u32) -> Option<String> {
     let output = std::process::Command::new("ps")
         .args(["-o", "comm=", "-p", &pid.to_string()])

@@ -77,6 +77,7 @@ pub struct FixtureGitHub {
 }
 
 impl FixtureGitHub {
+    #[allow(clippy::disallowed_methods, reason = "synchronous Zed8 review helper, called from background work")]
     fn pr_folder(&self, root: &Path) -> Option<PathBuf> {
         let output = Command::new("git")
             .current_dir(root)
@@ -196,6 +197,7 @@ impl GitHub for FixtureGitHub {
 
 pub struct GhCli;
 
+#[allow(clippy::disallowed_methods, reason = "synchronous Zed8 review helper, called from background work")]
 fn gh(root: &Path, args: &[&str]) -> Result<String> {
     let output = Command::new("gh")
         .current_dir(root)
@@ -260,6 +262,7 @@ impl GitHub for GhCli {
     }
 
     /// `--attach` needs gh 2.99 or newer.
+    #[allow(clippy::disallowed_methods, reason = "synchronous Zed8 review helper, called from background work")]
     fn attaches(&self) -> bool {
         static ATTACHES: OnceLock<bool> = OnceLock::new();
         *ATTACHES.get_or_init(|| {
@@ -287,6 +290,7 @@ impl GitHub for GhCli {
     }
 
     /// From git when the worktree has the commit, else from GitHub (the PR head).
+    #[allow(clippy::disallowed_methods, reason = "synchronous Zed8 review helper, called from background work")]
     fn patch(&self, root: &Path, pr: u64, sha: &str, base: &str) -> Result<String> {
         let git = |args: &[&str]| -> Option<String> {
             let output = Command::new("git")

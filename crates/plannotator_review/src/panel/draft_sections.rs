@@ -487,7 +487,7 @@ impl ReviewPanel {
             .child(
                 h_flex()
                     .id(SharedString::from(selector.clone()))
-                    .debug_selector(move || selector.clone())
+                    .debug_selector(move || selector)
                     .h(rems(1.75))
                     .px_1()
                     .gap_1p5()
@@ -554,7 +554,7 @@ impl ReviewPanel {
         let own_tab = is_case || key.starts_with("agent:") || review_round::is_added_comment(&key);
         h_flex()
             .id(SharedString::from(row_selector.clone()))
-            .debug_selector(move || row_selector.clone())
+            .debug_selector(move || row_selector)
             .w_full()
             .items_start()
             .gap_1p5()

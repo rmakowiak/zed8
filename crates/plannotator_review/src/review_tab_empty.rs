@@ -38,6 +38,7 @@ impl ReviewTabEmpty {
         self.tab
     }
 
+    #[cfg(test)]
     pub fn content(&self) -> &EmptyTab {
         &self.content
     }
@@ -60,7 +61,7 @@ impl ReviewTabEmpty {
         };
         let panel = self.panel.clone();
         div()
-            .debug_selector(move || id.clone())
+            .debug_selector(move || id)
             .child(button.on_click(move |_, window, cx| {
                 let panel = panel.clone();
                 // The action may close this tab, so it runs after the click.

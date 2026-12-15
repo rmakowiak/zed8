@@ -70,6 +70,7 @@ pub struct FindingsOverview {
     pub findings: Vec<crate::findings::ExternalAnnotation>,
 }
 
+#[cfg(test)]
 /// The findings tab of the finished agent review of the worktree.
 pub fn findings_overview(state: &PanelState) -> Option<FindingsOverview> {
     let saved = state.agent_saved.as_ref()?;
@@ -3005,7 +3006,7 @@ mod tests {
         );
     }
 
-    fn section<'a>(sections: &'a DraftSections, kind: DraftSectionKind) -> &'a DraftSection {
+    fn section(sections: &DraftSections, kind: DraftSectionKind) -> &DraftSection {
         sections
             .sections
             .iter()
@@ -3339,7 +3340,7 @@ mod tests {
         assert_eq!(steps, [Some(1), Some(3), Some(4), Some(4)]);
     }
 
-    fn case_field<'a>(tab: &'a CaseTab, field: CaseField) -> &'a CaseFieldText {
+    fn case_field(tab: &CaseTab, field: CaseField) -> &CaseFieldText {
         tab.fields
             .iter()
             .find(|text| text.field == field)

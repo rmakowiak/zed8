@@ -310,6 +310,7 @@ fn copy_dir(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+#[allow(clippy::disallowed_methods, reason = "test helper")]
 fn git(dir: &Path, args: &[&str]) -> Result<()> {
     let output = Command::new("git")
         .current_dir(dir)
@@ -796,6 +797,7 @@ mod tests {
         assert_eq!(state.me, "reviewer");
     }
 
+    #[allow(clippy::disallowed_methods, reason = "test helper")]
     #[test]
     fn the_worktree_of_a_fixture_holds_the_pr_diff() {
         let Some(review) = fixture("pr-47461") else {

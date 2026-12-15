@@ -103,6 +103,7 @@ pub fn announce_roots(window_key: &str, roots: &[PathBuf]) {
     }
 }
 
+#[allow(clippy::disallowed_methods, reason = "synchronous Zed8 review helper, called from background work")]
 pub fn load_state(github: &dyn crate::github::GitHub, roots: Vec<PathBuf>, previous: PanelState) -> PanelState {
     let root = roots.first().cloned();
     let git = |args: &[&str]| -> Option<String> {

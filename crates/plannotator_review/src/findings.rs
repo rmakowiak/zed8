@@ -504,6 +504,7 @@ pub fn for_you_headline(note: &str) -> String {
 }
 
 /// The files that differ between the merge base of HEAD and `base`, in git order.
+#[allow(clippy::disallowed_methods, reason = "synchronous Zed8 review helper, called from background work")]
 pub fn changed_files(root: &Path, base: &str) -> anyhow::Result<Vec<String>> {
     let git = |args: &[&str]| -> anyhow::Result<String> {
         let output = std::process::Command::new("git").arg("-C").arg(root).args(args).output()?;

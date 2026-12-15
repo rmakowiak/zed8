@@ -798,6 +798,7 @@ impl ManualTestView {
     }
 
     #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub fn results(&self) -> &ManualTestResults {
         &self.results
     }
@@ -902,7 +903,7 @@ impl ManualTestView {
                 let view = view.clone();
                 Some(ContextMenu::build(window, cx, move |menu, _, _| {
                     let steps_view = view.clone();
-                    let screenshot_view = view.clone();
+                    let screenshot_view = view;
                     menu.entry("Case", None, move |window, cx| {
                         steps_view
                             .update(cx, |this, cx| this.new_case(CaseKind::Steps, window, cx))
@@ -999,7 +1000,7 @@ impl ManualTestView {
                 let row_selector = format!("case-row-{}", row.id);
                 h_flex()
                     .id(SharedString::from(row_selector.clone()))
-                    .debug_selector(move || row_selector.clone())
+                    .debug_selector(move || row_selector)
                     .w_full()
                     .h(px(24.5))
                     .pl(px(17.5))
@@ -1011,7 +1012,7 @@ impl ManualTestView {
                     .hover(move |style| style.bg(hover))
                     .on_click(cx.listener(move |this, _, window, cx| this.select(index, window, cx)))
                     .child(
-                        div().flex_none().debug_selector(move || tick_selector.clone()).child(
+                        div().flex_none().debug_selector(move || tick_selector).child(
                             Checkbox::new(
                                 SharedString::from(format!("case-tick-{}", row.id)),
                                 if row.ticked { ToggleState::Selected } else { ToggleState::Unselected },
@@ -1044,7 +1045,7 @@ impl ManualTestView {
                 .child(
                     h_flex()
                         .id(SharedString::from(header_selector.clone()))
-                        .debug_selector(move || header_selector.clone())
+                        .debug_selector(move || header_selector)
                         .h(px(24.5))
                         .px(px(3.5))
                         .gap(px(5.25))
@@ -1186,7 +1187,7 @@ impl ManualTestView {
             let selector = format!("evidence-tab-{}", tab.label());
             h_flex()
                 .id(SharedString::from(selector.clone()))
-                .debug_selector(move || selector.clone())
+                .debug_selector(move || selector)
                 .h_full()
                 .px(px(10.5))
                 .gap(px(5.25))
@@ -1238,7 +1239,7 @@ impl ManualTestView {
             let selector = format!("screenshot-thumb-{}", ix + 1);
             v_flex()
                 .id(SharedString::from(selector.clone()))
-                .debug_selector(move || selector.clone())
+                .debug_selector(move || selector)
                 .flex_none()
                 .gap(px(2.))
                 .cursor_pointer()
@@ -1282,7 +1283,7 @@ impl ManualTestView {
                     .child(
                         div()
                             .id(SharedString::from(large_selector.clone()))
-                            .debug_selector(move || large_selector.clone())
+                            .debug_selector(move || large_selector)
                             .flex_1()
                             .min_h_0()
                             .rounded_sm()
