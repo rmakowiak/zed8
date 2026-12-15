@@ -126,12 +126,33 @@ pub fn load_state(github: &dyn crate::github::GitHub, roots: Vec<PathBuf>, previ
     session::add_ancestors(&mut specs);
     specs.retain(|spec| session::spec_belongs_to(spec, &roots));
     let guide = guide::find_guide(&crate::paths::guides_dir(), branch.as_deref(), head.as_deref());
+    let pr_is_fresh = branch.is_some()
+        && branch == previous.branch
+        && head == previous.head
+        && previous
+            .pr_checked_at
+            .is_some_and(|checked| checked.elapsed() < PR_REFRESH_INTERVAL);
+    let pr_fetched_at = if pr_is_fresh { previous.pr_fetched_at } else { Some(chrono::Utc::now()) };
+    let (pr, pr_checked_at, tools) = if pr_is_fresh {
+        (previous.pr, previous.pr_checked_at, previous.tools)
+    } else {
+        let pr = root.as_deref().and_then(|root| github.pull_request(root));
+        let tools = match (root.as_deref(), pr.as_ref()) {
+            (Some(root), Some(pr)) => github.pr_tools(root, pr.number)
+                .map_err(|error| log::warn!("plannotator: no PR labels: {error:#}"))
+                .ok(),
+            _ => None,
+        };
+        (pr, Some(Instant::now()), tools)
+    };
     let mut file_stats = HashMap::default();
+    // The guide and the Findings tab show these counts.
     let base = guide
         .as_ref()
         .and_then(|guide| guide.envelope.review.as_ref()?.base.clone())
+        .or_else(|| pr.as_ref().map(|pr| format!("origin/{}", pr.base_ref_name)).filter(|base| base != "origin/"))
         .unwrap_or_else(|| "origin/master".to_string());
-    if guide.is_some()
+    if (guide.is_some() || pr.is_some())
         && let Some(merge_base) = git(&["merge-base", "HEAD", &base])
     {
         for line in git(&["diff", "--name-status", &merge_base]).unwrap_or_default().lines() {
@@ -153,25 +174,6 @@ pub fn load_state(github: &dyn crate::github::GitHub, roots: Vec<PathBuf>, previ
             stat.removed = removed.parse().unwrap_or(0);
         }
     }
-    let pr_is_fresh = branch.is_some()
-        && branch == previous.branch
-        && head == previous.head
-        && previous
-            .pr_checked_at
-            .is_some_and(|checked| checked.elapsed() < PR_REFRESH_INTERVAL);
-    let pr_fetched_at = if pr_is_fresh { previous.pr_fetched_at } else { Some(chrono::Utc::now()) };
-    let (pr, pr_checked_at, tools) = if pr_is_fresh {
-        (previous.pr, previous.pr_checked_at, previous.tools)
-    } else {
-        let pr = root.as_deref().and_then(|root| github.pull_request(root));
-        let tools = match (root.as_deref(), pr.as_ref()) {
-            (Some(root), Some(pr)) => github.pr_tools(root, pr.number)
-                .map_err(|error| log::warn!("plannotator: no PR labels: {error:#}"))
-                .ok(),
-            _ => None,
-        };
-        (pr, Some(Instant::now()), tools)
-    };
     let linear_issue = tools::linear_issue(
         root.as_deref(),
         branch.as_deref(),

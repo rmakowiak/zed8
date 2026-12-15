@@ -3,7 +3,7 @@
 
 use crate::{
     actions::{self, ReviewAction},
-    chapter_view::{ChapterDiffView, ChapterIntro, ChapterKey, ChapterNavEvent},
+    findings_view::{FindingsEvent, FindingsView},
     guide_chapter::GuideChapterView,
     guide_view::GuideView,
     review_tab_empty::ReviewTabEmpty,
@@ -46,9 +46,6 @@ mod case_tab;
 mod draft;
 mod draft_sections;
 mod header;
-
-/// The `pid` of `AgentFiles` read from a finished review's saved findings.
-const SAVED_FINDINGS: i32 = -1;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -112,7 +109,7 @@ pub struct ReviewPanel {
     handled_first_gates: bool,
     /// Post to PR of the open Acceptance test results tab.
     _results_subscription: Option<Subscription>,
-    /// The files of the agent review's gate 2 session, with its findings.
+    /// The findings of the agent review's gate 2 session.
     agent_files: Option<AgentFiles>,
     /// Loads `agent_files` for the session with this pid.
     _agent_files_load: Option<(i32, Task<()>)>,
@@ -123,12 +120,10 @@ pub struct ReviewPanel {
     _forget_rows_on_release: Subscription,
 }
 
-/// Every changed file of the PR with the agent review's findings on it,
-/// files with findings first.
+/// How many findings above the floor the gate 2 session `pid` holds.
 struct AgentFiles {
     pid: i32,
-    diffs: Vec<guide::GuideDiff>,
-    general: usize,
+    count: usize,
     loaded_at: Instant,
 }
 
@@ -742,26 +737,20 @@ impl ReviewPanel {
         self.state.sessions.iter().find(|session| terminal.owns(session)).cloned()
     }
 
-    /// Opens the whole PR with the findings of the agent review, or switches to it.
+    /// Opens the findings of the agent review's gate 2 session, or switches to it.
     fn open_findings(&mut self, session: Session, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(root) = self.state.roots.first().cloned() else {
-            return;
-        };
         let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
         let existing = workspace
             .read(cx)
-            .items_of_type::<ChapterDiffView>(cx)
-            .find(|view| view.read(cx).findings_session_pid() == Some(session.pid));
+            .items_of_type::<FindingsView>(cx)
+            .find(|view| view.read(cx).session_pid() == Some(session.pid));
         // A tab opened before `agent-review` posted the findings stays empty:
         // it opens again with them.
         let stale = existing.as_ref().is_some_and(|view| {
-            view.read(cx).findings_counts(cx).is_some_and(|(count, _)| count == 0)
-                && self.agent_files.as_ref().is_some_and(|files| {
-                    files.pid == session.pid
-                        && files.general + files.diffs.iter().map(|diff| diff.notes.len()).sum::<usize>() > 0
-                })
+            view.read(cx).findings().is_empty()
+                && self.agent_files.as_ref().is_some_and(|files| files.pid == session.pid && files.count > 0)
         });
         if stale && let Some(view) = existing.clone() {
             workspace.update(cx, |workspace, cx| crate::close_items(workspace, vec![view], window, cx));
@@ -770,10 +759,6 @@ impl ReviewPanel {
             workspace.update(cx, |workspace, cx| workspace.activate_item(&view, true, true, window, cx));
             return;
         }
-        let base = match self.state.pr.as_ref().map(|pr| pr.base_ref_name.as_str()) {
-            Some(base) if !base.is_empty() => format!("origin/{base}"),
-            _ => "origin/master".to_string(),
-        };
         let title = match &self.state.pr {
             Some(pr) => format!("Findings · PR #{}", pr.number),
             None => "Findings".to_string(),
@@ -782,43 +767,22 @@ impl ReviewPanel {
         cx.spawn_in(window, async move |this, cx| {
             let url = format!("{}/api/external-annotations", session.url);
             let annotations = crate::client::get_json::<AnnotationsResponse>(&http, &url).await?.annotations;
-            let files = cx
-                .background_executor()
-                .spawn({
-                    let root = root.clone();
-                    let base = base.clone();
-                    async move { findings::changed_files(&root, &base) }
-                })
-                .await?;
-            let annotations = crate::review_state::above_the_floor(&annotations);
-            let (diffs, general) = findings::split(&annotations, &files);
-            let key = ChapterKey { guide_id: format!("findings-{}", session.pid), chapter: 0 };
-            let intro = ChapterIntro {
-                index: 0,
-                count: 1,
-                title: title.clone(),
-                overview: String::new(),
-                reviewed: false,
-            };
-            let task = workspace.update_in(cx, |workspace, window, cx| {
-                ChapterDiffView::open(key, title, intro, root.clone(), base, diffs, workspace, window, cx)
+            let findings = crate::review_state::above_the_floor(&annotations);
+            this.update_in(cx, |this, window, cx| {
+                let key = format!("findings-{}", session.pid);
+                this.add_findings_tab(key, Some(session.pid), title, None, Vec::new(), findings, window, cx);
             })?;
-            let view = task.await?;
-            view.update_in(cx, |view, window, cx| {
-                view.set_findings(Some(session), http, None, Vec::new(), general, window, cx);
-            })?;
-            // The poll would subscribe too late for an answer in its first seconds.
-            this.update_in(cx, |this, window, cx| this.watch_draft_tabs(window, cx))?;
             anyhow::Ok(())
         })
         .detach_and_log_err(cx);
     }
 
-    /// Loads the files and findings of a new gate 2 session, so that a findings
-    /// tab opened before they were posted opens again with them.
+    /// Reads how many findings a new gate 2 session holds, so that a
+    /// findings tab opened before they were posted opens again with them.
     fn load_agent_files(&mut self, cx: &mut Context<Self>) {
         let Some(session) = self.findings_session(&self.claude_terminals(cx)) else {
-            self.load_saved_agent_files(cx);
+            self.agent_files = None;
+            self._agent_files_load = None;
             return;
         };
         let loaded = self
@@ -829,28 +793,17 @@ impl ReviewPanel {
         if loaded || loading {
             return;
         }
-        let Some(root) = self.state.roots.first().cloned() else {
-            return;
-        };
-        let base = self.findings_base();
         let http = self.http.clone();
         let pid = session.pid;
         let task = cx.spawn(async move |this, cx| {
             let url = format!("{}/api/external-annotations", session.url);
-            let result = async {
-                let annotations = crate::client::get_json::<AnnotationsResponse>(&http, &url).await?.annotations;
-                let files = cx
-                    .background_executor()
-                    .spawn(async move { findings::changed_files(&root, &base) })
-                    .await?;
-                anyhow::Ok(findings::split(&annotations, &files))
-            }
-            .await;
+            let result = crate::client::get_json::<AnnotationsResponse>(&http, &url).await;
             this.update(cx, |this, cx| {
                 this._agent_files_load = None;
                 match result {
-                    Ok((diffs, general)) => {
-                        this.agent_files = Some(AgentFiles { pid, diffs, general: general.len(), loaded_at: Instant::now() });
+                    Ok(response) => {
+                        let count = crate::review_state::above_the_floor(&response.annotations).len();
+                        this.agent_files = Some(AgentFiles { pid, count, loaded_at: Instant::now() });
                     }
                     // The session may still be loading its findings: the next poll tries again.
                     Err(error) => log::warn!("plannotator: cannot load the agent review findings: {error:#}"),
@@ -862,90 +815,46 @@ impl ReviewPanel {
         self._agent_files_load = Some((pid, task));
     }
 
-    /// The files and findings of a finished agent review, from its saved
-    /// findings. `pid` -1 marks them.
-    fn load_saved_agent_files(&mut self, cx: &mut Context<Self>) {
-        let Some(saved) = self.state.agent_saved.clone().filter(|saved| !saved.findings.is_empty()) else {
-            self.agent_files = None;
-            self._agent_files_load = None;
-            return;
-        };
-        let count = saved.findings.len();
-        let loaded = self.agent_files.as_ref().is_some_and(|files| {
-            files.pid == SAVED_FINDINGS
-                && files.diffs.iter().map(|diff| diff.notes.len()).sum::<usize>() + files.general == count
-        });
-        let loading = self._agent_files_load.as_ref().is_some_and(|(pid, _)| *pid == SAVED_FINDINGS);
-        if loaded || loading {
-            return;
-        }
-        let Some(root) = self.state.roots.first().cloned() else {
-            return;
-        };
-        let base = self.findings_base();
-        let task = cx.spawn(async move |this, cx| {
-            let files = cx
-                .background_executor()
-                .spawn(async move { findings::changed_files(&root, &base) })
-                .await;
-            this.update(cx, |this, cx| {
-                this._agent_files_load = None;
-                match files {
-                    Ok(files) => {
-                        let (diffs, general) = findings::split(&saved.findings, &files);
-                        this.agent_files =
-                            Some(AgentFiles { pid: SAVED_FINDINGS, diffs, general: general.len(), loaded_at: Instant::now() });
-                    }
-                    Err(error) => log::warn!("plannotator: cannot list the changed files: {error:#}"),
-                }
-                cx.notify();
-            })
-            .log_err();
-        });
-        self._agent_files_load = Some((SAVED_FINDINGS, task));
-    }
-
     /// Opens the saved findings of a finished agent review in a findings tab.
     fn open_saved_findings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(root), Some(workspace), Some(saved)) =
-            (self.state.roots.first().cloned(), self.workspace.upgrade(), self.state.agent_saved.clone())
-        else {
+        let (Some(workspace), Some(saved)) = (self.workspace.upgrade(), self.state.agent_saved.clone()) else {
             return;
         };
         let pr = self.state.pr.as_ref().map(|pr| pr.number).unwrap_or_default();
-        let key = ChapterKey { guide_id: format!("findings-saved-{pr}"), chapter: 0 };
-        let existing = workspace.read(cx).items_of_type::<ChapterDiffView>(cx).find(|view| view.read(cx).key() == &key);
+        let key = format!("findings-saved-{pr}");
+        let existing = workspace.read(cx).items_of_type::<FindingsView>(cx).find(|view| view.read(cx).key() == key);
         if let Some(view) = existing {
             workspace.update(cx, |workspace, cx| workspace.activate_item(&view, true, true, window, cx));
             return;
         }
-        let base = self.findings_base();
+        let overview = crate::review_state::saved_findings_overview(&saved);
         let title = format!("Findings · PR #{pr}");
-        let http = self.http.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            let files = cx
-                .background_executor()
-                .spawn({
-                    let root = root.clone();
-                    let base = base.clone();
-                    async move { findings::changed_files(&root, &base) }
-                })
-                .await?;
-            let overview = crate::review_state::saved_findings_overview(&saved);
-            let (diffs, general) = findings::split(&overview.findings, &files);
-            let intro = ChapterIntro { index: 0, count: 1, title: title.clone(), overview: String::new(), reviewed: false };
-            let task = workspace.update_in(cx, |workspace, window, cx| {
-                ChapterDiffView::open(key, title, intro, root.clone(), base, diffs, workspace, window, cx)
-            })?;
-            let view = task.await?;
-            view.update_in(cx, |view, window, cx| {
-                view.set_findings(None, http, overview.summary, overview.facts, general, window, cx);
-            })?;
-            // A tick right after the tab opens must reach the draft, before the next poll.
-            this.update_in(cx, |this, window, cx| this.watch_draft_tabs(window, cx))?;
-            anyhow::Ok(())
-        })
-        .detach_and_log_err(cx);
+        self.add_findings_tab(key, None, title, overview.summary, overview.facts, overview.findings, window, cx);
+    }
+
+    fn add_findings_tab(
+        &mut self,
+        key: String,
+        session_pid: Option<i32>,
+        title: String,
+        summary: Option<String>,
+        facts: Vec<crate::review_state::FindingsFact>,
+        findings: Vec<findings::ExternalAnnotation>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let page = crate::review_state::findings_page(&self.state, &findings);
+        workspace.update(cx, |workspace, cx| {
+            let view = cx.new(|cx| FindingsView::new(key, session_pid, title, summary, facts, findings, page, cx));
+            workspace.active_pane().update(cx, |pane, cx| {
+                pane.add_item(Box::new(view), true, true, None, window, cx);
+            });
+        });
+        // A tick right after the tab opens must reach the draft, before the next poll.
+        self.watch_draft_tabs(window, cx);
     }
 
     /// Opens the result tab of the review thread `terminal_id` in the editor
@@ -1159,13 +1068,6 @@ impl ReviewPanel {
         let session_url = self.session().map(|session| session.url.clone());
         for view in views {
             view.update(cx, |view, cx| view.set_overview(overview.clone(), session_url.clone(), cx));
-        }
-    }
-
-    fn findings_base(&self) -> String {
-        match self.state.pr.as_ref().map(|pr| pr.base_ref_name.as_str()) {
-            Some(base) if !base.is_empty() => format!("origin/{base}"),
-            _ => "origin/master".to_string(),
         }
     }
 
@@ -1457,6 +1359,7 @@ impl Render for ReviewPanel {
             .track_focus(&self.focus_handle)
             .size_full()
             .bg(cx.theme().colors().panel_background)
+            .children(self.render_top_band(cx))
             .child(self.render_header(cx))
             .children(self.render_missing_reviews(cx));
         let composer = self.render_composer(window, cx);
@@ -1585,15 +1488,10 @@ mod result_tab_tests {
             if let Some(chapter) = item.downcast::<GuideChapterView>() {
                 return Some(Tab::Chapter(chapter.read(cx).chapter()));
             }
-            let Some(chapter) = item.downcast::<ChapterDiffView>() else {
-                return Some(Tab::Other);
-            };
-            let key = chapter.read(cx).key();
-            Some(if key.is_findings() {
-                Tab::Findings
-            } else {
-                Tab::Chapter(key.chapter)
-            })
+            if item.downcast::<FindingsView>().is_some() {
+                return Some(Tab::Findings);
+            }
+            Some(Tab::Other)
         })
     }
 
@@ -1613,16 +1511,25 @@ mod result_tab_tests {
         cx.run_until_parked();
     }
 
-    #[gpui::test]
-    async fn the_findings_tab_shows_the_summary_the_facts_and_each_high_finding_with_its_tick(
+    /// The Findings tab of PR 47233, opened from its sidebar row.
+    async fn open_findings_tab(
+        with_thread: bool,
         cx: &mut TestAppContext,
-    ) {
+    ) -> Option<(
+        (FixtureReview, crate::paths::DataRootGuard),
+        Entity<ReviewPanel>,
+        Entity<Workspace>,
+        Entity<FindingsView>,
+        &mut VisualTestContext,
+    )> {
         let Some(review) = FixtureReview::load("pr-47233").unwrap() else {
             eprintln!("skipped: zed8/review-cycle/fixtures is missing");
-            return;
+            return None;
         };
-        review.set_action_thread(ReviewAction::AgentReview, AGENT_REVIEW).unwrap();
-        let _data = review.use_data();
+        if with_thread {
+            review.set_action_thread(ReviewAction::AgentReview, AGENT_REVIEW).unwrap();
+        }
+        let data = review.use_data();
         cx.update(|cx| {
             let settings = SettingsStore::test(cx);
             cx.set_global(settings);
@@ -1636,42 +1543,121 @@ mod result_tab_tests {
         let (workspace, cx) = cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
         let panel = workspace.update_in(cx, |workspace, window, cx| add_review_panel(workspace, window, cx));
         cx.run_until_parked();
+        let view = if with_thread {
+            click_row(&workspace, AGENT_REVIEW, cx);
+            workspace.read_with(cx, |workspace, cx| workspace.active_item(cx)?.downcast::<FindingsView>())
+        } else {
+            panel.update_in(cx, |panel, window, cx| panel.request_open(crate::OpenReview::Findings, window, cx));
+            cx.run_until_parked();
+            workspace.read_with(cx, |workspace, cx| workspace.active_item(cx)?.downcast::<FindingsView>())
+        }
+        .expect("the findings tab");
+        Some(((review, data), panel, workspace, view, cx))
+    }
 
-        click_row(&workspace, AGENT_REVIEW, cx);
-        let view = workspace
-            .read_with(cx, |workspace, cx| workspace.active_item(cx)?.downcast::<ChapterDiffView>())
-            .expect("the findings tab");
-        let (has_summary, labels) = view.read_with(cx, |view, _| {
-            let (has_summary, facts) = view.findings_overview().expect("findings mode");
-            (has_summary, facts.iter().map(|fact| fact.label).collect::<Vec<_>>())
-        });
-        assert!(has_summary, "the review summary shows on top");
-        assert_eq!(labels, vec!["Blast radius", "Requirements", "Below the floor", "For you"]);
-        // Three High findings: the "For you" note and the Medium ones are not findings here.
-        assert_eq!(view.read_with(cx, |view, cx| view.findings_counts(cx)), Some((3, 0)));
-
-        view.update(cx, |view, cx| view.toggle_finding_in_draft(1, cx));
-        cx.run_until_parked();
-        assert_eq!(view.read_with(cx, |view, cx| view.findings_counts(cx)), Some((3, 1)));
-        let draft_keys = panel.read_with(cx, |panel, _| {
+    fn agent_draft_keys(panel: &Entity<ReviewPanel>, cx: &mut VisualTestContext) -> Vec<String> {
+        panel.read_with(cx, |panel, _| {
             panel
                 .open_round()
                 .map(|round| {
                     round
                         .items
                         .iter()
-                        .filter(|item| item.key.starts_with("agent:"))
+                        .filter(|item| item.key.starts_with("agent:") && item.include)
                         .map(|item| item.key.clone())
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default()
-        });
-        // The failed acceptance cases are in the draft by default; no finding is.
-        assert_eq!(draft_keys, vec!["agent:br-01".to_string()], "only the ticked finding is in the draft");
+        })
+    }
 
-        view.update(cx, |view, cx| view.toggle_finding_in_draft(1, cx));
+    fn open_finding_tab_key(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
+        workspace.read_with(cx, |workspace, cx| {
+            let tab = workspace.active_item(cx)?.downcast::<crate::finding_tab::FindingTab>()?;
+            Some(tab.read(cx).key().to_string())
+        })
+    }
+
+    fn click(selector: &'static str, cx: &mut VisualTestContext) {
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("no {selector} on screen"));
+        cx.simulate_click(bounds.center(), gpui::Modifiers::none());
         cx.run_until_parked();
-        assert_eq!(view.read_with(cx, |view, cx| view.findings_counts(cx)), Some((3, 0)));
+    }
+
+    #[gpui::test]
+    async fn the_findings_tab_shows_the_summary_the_facts_and_each_high_finding_with_its_tick(
+        cx: &mut TestAppContext,
+    ) {
+        let Some((_review, panel, _workspace, view, cx)) = open_findings_tab(true, cx).await else {
+            return;
+        };
+        let (has_summary, labels) =
+            view.read_with(cx, |view, _| (view.has_summary(), view.facts().iter().map(|fact| fact.label).collect::<Vec<_>>()));
+        assert!(has_summary, "the review summary shows on top");
+        assert_eq!(labels, vec!["Blast radius", "Requirements", "Below the floor", "For you"]);
+        // Three High findings: the "For you" note and the Medium ones are not findings here.
+        let draft = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.page().draft.clone());
+        assert_eq!(view.read_with(cx, |view, _| view.page().cards.len()), 3);
+        assert_eq!(draft(cx), "0 of 3 in draft");
+
+        view.update(cx, |view, cx| view.toggle_finding(1, cx));
+        cx.run_until_parked();
+        assert_eq!(draft(cx), "1 of 3 in draft");
+        assert!(view.read_with(cx, |view, _| view.page().cards[0].ticked));
+        // The failed acceptance cases are in the draft by default; no finding is.
+        assert_eq!(agent_draft_keys(&panel, cx), vec!["agent:br-01".to_string()], "only the ticked finding is in the draft");
+
+        view.update(cx, |view, cx| view.toggle_finding(1, cx));
+        cx.run_until_parked();
+        assert_eq!(draft(cx), "0 of 3 in draft");
+        assert!(agent_draft_keys(&panel, cx).is_empty());
+    }
+
+    #[gpui::test]
+    async fn edit_on_a_card_opens_the_finding_in_its_own_tab(cx: &mut TestAppContext) {
+        let Some((_review, _panel, workspace, _view, cx)) = open_findings_tab(true, cx).await else {
+            return;
+        };
+        click("finding-edit-1", cx);
+        assert_eq!(open_finding_tab_key(&workspace, cx).as_deref(), Some("agent:br-01"));
+    }
+
+    #[gpui::test]
+    async fn a_changed_file_opens_to_list_its_findings_and_one_opens_its_tab(cx: &mut TestAppContext) {
+        let Some((_review, _panel, workspace, view, cx)) = open_findings_tab(true, cx).await else {
+            return;
+        };
+        let files = view.read_with(cx, |view, _| {
+            view.page().files.iter().map(|file| (file.name.clone(), file.findings.len())).collect::<Vec<_>>()
+        });
+        assert_eq!(files[0], ("harness.mjs".to_string(), 3));
+        assert_eq!(files.len(), 4);
+        let harness = ".agents/skills/context-mcp-qa/scripts/harness.mjs";
+        view.update(cx, |view, cx| view.toggle_file(harness, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("changed-file-finding-2").is_some(), "the open file lists its findings");
+        click("changed-file-finding-2", cx);
+        assert_eq!(open_finding_tab_key(&workspace, cx).as_deref(), Some("agent:gr-01"));
+    }
+
+    #[gpui::test]
+    async fn the_agent_terminal_button_shows_only_with_the_agent_review_thread(cx: &mut TestAppContext) {
+        let Some((_review, _panel, _workspace, view, cx)) = open_findings_tab(true, cx).await else {
+            return;
+        };
+        assert_eq!(view.read_with(cx, |view, _| view.page().agent_terminal.clone()).as_deref(), Some(AGENT_REVIEW));
+        assert!(cx.debug_bounds("findings-agent-terminal").is_some());
+    }
+
+    #[gpui::test]
+    async fn with_no_agent_review_thread_the_findings_tab_has_no_agent_terminal(cx: &mut TestAppContext) {
+        let Some((_review, _panel, _workspace, view, cx)) = open_findings_tab(false, cx).await else {
+            return;
+        };
+        assert_eq!(view.read_with(cx, |view, _| view.page().agent_terminal.clone()), None);
+        assert!(cx.debug_bounds("findings-agent-terminal").is_none());
     }
 
     #[gpui::test]

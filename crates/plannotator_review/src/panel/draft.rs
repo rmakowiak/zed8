@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::{
-    chapter_view::DraftChange,
+    findings_view::DraftChange,
     draft_view::DraftView,
     review_round::{
         self, Block, Decision, Destination, GuardContext, Round, RoundState, Source,
@@ -153,19 +153,12 @@ impl ReviewPanel {
         }
     }
 
-    /// The keys of the ticked items, for the checkboxes of every tab.
+    /// Gives every review tab the draft as it is now.
     pub(crate) fn push_draft_keys(&self, cx: &mut Context<Self>) {
-        let keys: std::collections::BTreeSet<String> = self
-            .open_round()
-            .map(|round| round.included().map(|item| item.key.clone()).collect())
-            .unwrap_or_default();
         let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
-        let views: Vec<Entity<ChapterDiffView>> = workspace.read(cx).items_of_type::<ChapterDiffView>(cx).collect();
-        for view in views {
-            view.update(cx, |view, cx| view.set_draft_keys(keys.clone(), cx));
-        }
+        self.refresh_findings_tabs(cx);
         let draft_views: Vec<Entity<DraftView>> = workspace.read(cx).items_of_type::<DraftView>(cx).collect();
         let rounds = self.state.rounds.clone();
         for view in draft_views {
@@ -177,12 +170,24 @@ impl ReviewPanel {
         self.refresh_guide_tab(cx);
     }
 
-    /// Follows the draft events of every chapter and findings tab.
+    /// The draft, your text and the git stats of each open Findings tab.
+    pub(crate) fn refresh_findings_tabs(&self, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let views: Vec<Entity<FindingsView>> = workspace.read(cx).items_of_type::<FindingsView>(cx).collect();
+        for view in views {
+            let page = crate::review_state::findings_page(&self.state, view.read(cx).findings());
+            view.update(cx, |view, cx| view.set_page(page, cx));
+        }
+    }
+
+    /// Follows the events of every Findings tab.
     pub(crate) fn watch_draft_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
-        let views: Vec<Entity<ChapterDiffView>> = workspace.read(cx).items_of_type::<ChapterDiffView>(cx).collect();
+        let views: Vec<Entity<FindingsView>> = workspace.read(cx).items_of_type::<FindingsView>(cx).collect();
         let open: HashSet<EntityId> = views.iter().map(|view| view.entity_id()).collect();
         self.draft.tab_subscriptions.retain(|id, _| open.contains(id));
         let mut new_tab = false;
@@ -191,8 +196,10 @@ impl ReviewPanel {
                 continue;
             }
             new_tab = true;
-            let subscription = cx.subscribe_in(&view, window, |this, _, event: &ChapterNavEvent, _, cx| match event {
-                ChapterNavEvent::Draft(change) => this.apply_draft_change(change, cx),
+            let subscription = cx.subscribe_in(&view, window, |this, _, event: &FindingsEvent, window, cx| match event {
+                FindingsEvent::Draft(change) => this.apply_draft_change(change, cx),
+                FindingsEvent::Edit(key) => this.open_finding_tab(key, window, cx),
+                FindingsEvent::OpenAgentTerminal => this.open_agent_terminal(window, cx),
             });
             self.draft.tab_subscriptions.insert(view.entity_id(), subscription);
         }
@@ -417,19 +424,56 @@ impl ReviewPanel {
         let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
+        // A terminal that the Agent panel did not load yet comes back from
+        // its saved metadata, as a click on its row in the sidebar does.
+        let metadata = agent_ui::terminal_thread_metadata_store::TerminalThreadMetadataStore::try_global(cx)
+            .and_then(|store| store.read(cx).entry(terminal_id).cloned());
         let opened = workspace.update(cx, |workspace, cx| {
             let agent_panel = workspace.panel::<agent_ui::AgentPanel>(cx)?;
-            agent_panel.update(cx, |panel, cx| panel.activate_terminal(terminal_id, true, window, cx));
-            workspace.focus_panel::<agent_ui::AgentPanel>(window, cx);
-            Some(())
+            let opened = agent_panel.update(cx, |panel, cx| match metadata {
+                Some(metadata) => {
+                    panel.restore_terminal(metadata, true, agent_ui::AgentThreadSource::Sidebar, None, window, cx);
+                    true
+                }
+                None if panel.has_terminal(terminal_id) => {
+                    panel.activate_terminal(terminal_id, true, window, cx);
+                    true
+                }
+                None => false,
+            });
+            opened.then(|| workspace.focus_panel::<agent_ui::AgentPanel>(window, cx))
         });
         if opened.is_none() {
             self.toast("Zed cannot find the agent thread.", cx);
         }
     }
 
-    /// The band above the footer: yellow until the review goes out, green
-    /// after, with a link to the review or the agent thread.
+    /// "Agent terminal" in the Findings tab: the terminal of the agent review.
+    pub(crate) fn open_agent_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(key) = self.state.actions.thread(ReviewAction::AgentReview).map(str::to_string) else {
+            return;
+        };
+        self.open_agent_thread(&key, window, cx);
+    }
+
+    /// The band at the top of the dock, above the PR: whether the review
+    /// went out.
+    pub(crate) fn render_top_band(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.state.pr.as_ref()?;
+        let band = crate::review_state::dock_band(&self.state, &chrono::Local::now().fixed_offset().timezone())?;
+        Some(
+            div()
+                .w_full()
+                .flex_none()
+                .px(px(7.))
+                .pt(px(7.))
+                .child(self.render_band(band, cx))
+                .into_any_element(),
+        )
+    }
+
+    /// The band: yellow until the review goes out, green after, with a link
+    /// to the review or the agent thread.
     fn render_band(&self, band: crate::review_state::DockBand, cx: &mut Context<Self>) -> AnyElement {
         let color = match band.tone {
             crate::review_state::BandTone::Idle => Color::Placeholder,
@@ -631,8 +675,9 @@ impl ReviewPanel {
     pub(crate) fn render_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let pr = self.state.pr.clone()?;
         let colors = cx.theme().colors().clone();
-        let band = crate::review_state::dock_band(&self.state, &chrono::Local::now().fixed_offset().timezone())
-            .map(|band| self.render_band(band, cx));
+        // The round went out, or the reviews run with nothing in the draft:
+        // only the band at the top shows.
+        let footer = crate::review_state::draft_footer(&self.state, self.draft.sending.is_some())?;
         let footer_frame = v_flex()
             .w_full()
             .flex_none()
@@ -642,13 +687,7 @@ impl ReviewPanel {
             .gap_2()
             .border_t_1()
             .border_color(colors.border)
-            .bg(colors.title_bar_background)
-            .children(band);
-        let Some(footer) = crate::review_state::draft_footer(&self.state, self.draft.sending.is_some()) else {
-            // The round went out, or the reviews run with nothing in the
-            // draft: only the band shows.
-            return Some(footer_frame.into_any_element());
-        };
+            .bg(colors.title_bar_background);
         if footer.approve_only {
             let sending = self.draft.sending.is_some();
             return Some(
