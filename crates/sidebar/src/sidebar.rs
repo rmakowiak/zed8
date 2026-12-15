@@ -1087,17 +1087,31 @@ impl Sidebar {
         let worktree_titles_task = (!cfg!(test)).then(|| {
             cx.spawn(async move |this, cx| {
                 loop {
-                    let titles = cx
+                    let (titles, saved_prs) = cx
                         .background_spawn(async move {
                             let settings = n8n_worktree_manager::settings::Settings::load();
-                            n8n_worktree_manager::reviews::load_worktree_titles(&settings)
+                            (
+                                n8n_worktree_manager::reviews::load_worktree_titles(&settings),
+                                n8n_worktree_manager::reviews::load_worktree_prs(&settings),
+                            )
                         })
                         .await;
+                    let saved_prs = saved_prs
+                        .into_iter()
+                        .map(|(folder, pr)| {
+                            let pr = thread_board::WorktreePr {
+                                number: pr.number,
+                                title: pr.title.into(),
+                            };
+                            (folder, pr)
+                        })
+                        .collect();
                     let titles: Vec<(PathBuf, SharedString)> = titles
                         .into_iter()
                         .map(|(path, title)| (path, SharedString::from(title)))
                         .collect();
                     let updated = this.update(cx, |this, cx| {
+                        thread_board::set_saved_worktree_prs(saved_prs, cx);
                         if this.worktree_titles != titles {
                             this.worktree_titles = titles;
                             this.update_entries(cx);

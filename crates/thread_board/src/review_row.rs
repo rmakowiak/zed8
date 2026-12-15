@@ -132,6 +132,8 @@ pub struct ReviewRows {
     titles: HashMap<EntityId, HashMap<TerminalId, SharedString>>,
     /// The worktree folders of each Review panel and their PR.
     prs: HashMap<EntityId, (Vec<PathBuf>, WorktreePr)>,
+    /// The PR saved in `meta.json` of each worktree, by worktree folder.
+    saved_prs: Vec<(PathBuf, WorktreePr)>,
 }
 
 /// A click on a review row in the sidebar asks the Review panel of
@@ -168,16 +170,23 @@ impl ReviewRows {
     }
 
     pub fn worktree_pr(&self, worktree: &Path) -> Option<&WorktreePr> {
-        self.prs.values().find_map(|(roots, pr)| {
+        let reported = self.prs.values().find_map(|(roots, pr)| {
             roots
                 .iter()
                 .any(|root| root.as_path() == worktree)
                 .then_some(pr)
+        });
+        reported.or_else(|| {
+            self.saved_prs
+                .iter()
+                .find(|(folder, _)| worktree.starts_with(folder))
+                .map(|(_, pr)| pr)
         })
     }
 }
 
-/// The PR of the worktree folder, if a Review panel reported one.
+/// The PR of the worktree folder, if a Review panel reported one, else the
+/// PR saved in the worktree's `meta.json`.
 pub fn worktree_pr(worktree: &Path, cx: &App) -> Option<WorktreePr> {
     let rows = cx.try_global::<GlobalReviewRows>()?.0.read(cx);
     rows.worktree_pr(worktree).cloned()
@@ -201,6 +210,18 @@ pub fn set_worktree_pr(
             None => store.prs.remove(&source),
         };
         cx.notify();
+    });
+}
+
+/// The PRs saved in the worktrees' `meta.json`, by worktree folder. They
+/// show until a Review panel reports the PR of the worktree.
+pub fn set_saved_worktree_prs(prs: Vec<(PathBuf, WorktreePr)>, cx: &mut App) {
+    let store = ReviewRows::global(cx);
+    store.update(cx, |store, cx| {
+        if store.saved_prs != prs {
+            store.saved_prs = prs;
+            cx.notify();
+        }
     });
 }
 
@@ -552,6 +573,29 @@ mod tests {
             assert_eq!(worktree_pr(Path::new("/worktrees/other"), cx), None);
             set_worktree_pr(source, vec![worktree.clone()], None, cx);
             assert_eq!(worktree_pr(&worktree, cx), None);
+        });
+    }
+
+    #[gpui::test]
+    fn a_saved_pr_shows_until_a_review_panel_reports_the_pr(cx: &mut gpui::TestAppContext) {
+        let source = cx.update(|cx| cx.new(|_| ())).entity_id();
+        let checkout = PathBuf::from("/worktrees/pr-47233/n8n");
+        let saved = WorktreePr {
+            number: 47233,
+            title: "Add MCP exploratory QA skill".into(),
+        };
+        let reported = WorktreePr {
+            number: 47233,
+            title: "Add the MCP QA skill".into(),
+        };
+        cx.update(|cx| {
+            set_saved_worktree_prs(vec![(PathBuf::from("/worktrees/pr-47233"), saved.clone())], cx);
+            assert_eq!(worktree_pr(&checkout, cx), Some(saved.clone()));
+            assert_eq!(worktree_pr(Path::new("/worktrees/pr-4723"), cx), None);
+            set_worktree_pr(source, vec![checkout.clone()], Some(reported.clone()), cx);
+            assert_eq!(worktree_pr(&checkout, cx), Some(reported));
+            forget_source(source, cx);
+            assert_eq!(worktree_pr(&checkout, cx), Some(saved));
         });
     }
 }

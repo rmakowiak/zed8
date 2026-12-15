@@ -118,6 +118,8 @@ pub struct ReviewPanel {
     _poll: Task<()>,
     _open_result_requests: Subscription,
     _forget_rows_on_release: Subscription,
+    /// The PR last saved in the worktree's `meta.json`, by checkout folder.
+    saved_pr: Option<(PathBuf, n8n_worktree_manager::model::SavedPr)>,
 }
 
 /// How many findings above the floor the gate 2 session `pid` holds.
@@ -238,6 +240,7 @@ impl ReviewPanel {
             _poll: poll,
             _open_result_requests: open_result_requests,
             _forget_rows_on_release: forget_rows_on_release,
+            saved_pr: None,
         }
     }
 
@@ -513,7 +516,8 @@ impl ReviewPanel {
     }
 
     /// Tells the threads sidebar the row of each review thread and the PR of the worktree.
-    fn report_review_rows(&self, cx: &mut Context<Self>) {
+    fn report_review_rows(&mut self, cx: &mut Context<Self>) {
+        self.save_worktree_pr(cx);
         thread_board::set_review_rows(cx.entity_id(), crate::review_state::review_rows(&self.state), cx);
         thread_board::set_review_titles(cx.entity_id(), crate::review_state::review_thread_titles(&self.state), cx);
         thread_board::set_worktree_pr(
@@ -522,6 +526,30 @@ impl ReviewPanel {
             crate::review_state::worktree_pr(&self.state),
             cx,
         );
+    }
+
+    /// Saves the PR in the worktree's `meta.json`, so the sidebar shows its
+    /// title at the next start before this panel loads.
+    fn save_worktree_pr(&mut self, cx: &mut Context<Self>) {
+        let (Some(root), Some(pr)) = (self.state.roots.first(), self.state.pr.as_ref()) else {
+            return;
+        };
+        let saved = (
+            root.clone(),
+            n8n_worktree_manager::model::SavedPr {
+                number: pr.number,
+                title: pr.title.clone(),
+            },
+        );
+        if self.saved_pr.as_ref() == Some(&saved) {
+            return;
+        }
+        self.saved_pr = Some(saved.clone());
+        cx.background_spawn(async move {
+            let (root, pr) = saved;
+            n8n_worktree_manager::reviews::save_worktree_pr(&root, &pr)
+        })
+        .detach_and_log_err(cx);
     }
 
     fn action_terminal(

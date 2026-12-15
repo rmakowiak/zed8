@@ -1,4 +1,6 @@
-use n8n_worktree_manager::model::Meta;
+use n8n_worktree_manager::model::{Meta, SavedPr};
+use n8n_worktree_manager::reviews::{load_worktree_prs, save_worktree_pr};
+use n8n_worktree_manager::settings::{Secrets, Settings};
 use n8n_worktree_manager::store::Store;
 use pretty_assertions::assert_eq;
 use std::fs;
@@ -132,4 +134,66 @@ fn claims_at_the_same_time_get_different_slots() {
         .collect();
     slots.sort();
     assert_eq!(slots, (0..8).collect::<Vec<u16>>());
+}
+
+#[test]
+fn an_old_meta_file_has_no_saved_pr_and_gets_none_written() {
+    let home = tempfile::tempdir().expect("temp dir");
+    let envs = home.path().join("n8n");
+    write_meta(&envs, "alpha", NEW_META);
+    let store = Store::new(home.path().to_path_buf());
+
+    let meta = store.list().expect("list").remove(0);
+    assert_eq!(meta.pr, None);
+    store.write(&meta).expect("write");
+
+    let text = fs::read_to_string(envs.join("alpha").join("meta.json")).expect("read");
+    assert!(!text.contains("\"pr\""), "{text}");
+}
+
+#[test]
+fn the_pr_of_a_worktree_is_saved_once_and_read_back_by_folder() {
+    let home = tempfile::tempdir().expect("temp dir");
+    let envs = home.path().join("n8n");
+    write_meta(&envs, "alpha", NEW_META);
+    let checkout = envs.join("alpha").join(n8n_worktree_manager::CHECKOUT);
+    let pr = SavedPr {
+        number: 47233,
+        title: "feat(core): add MCP exploratory QA skill".to_string(),
+    };
+
+    assert!(save_worktree_pr(&checkout, &pr).expect("save"));
+    assert!(!save_worktree_pr(&checkout, &pr).expect("save again"));
+
+    let settings = Settings::new(home.path().to_path_buf(), Secrets::default());
+    assert_eq!(
+        load_worktree_prs(&settings),
+        vec![(
+            envs.join("alpha"),
+            SavedPr {
+                number: 47233,
+                title: "Add MCP exploratory QA skill".to_string(),
+            }
+        )]
+    );
+    let meta = Store::new(home.path().to_path_buf()).list().expect("list").remove(0);
+    assert_eq!(meta.issue.as_deref(), Some("CONTEXT-424"));
+
+    let renamed = SavedPr {
+        title: "feat(core): add the MCP QA skill".to_string(),
+        ..pr
+    };
+    assert!(save_worktree_pr(&checkout, &renamed).expect("save the new title"));
+    assert_eq!(load_worktree_prs(&settings)[0].1.title, "Add the MCP QA skill");
+}
+
+#[test]
+fn a_folder_that_is_no_worktree_checkout_saves_nothing() {
+    let home = tempfile::tempdir().expect("temp dir");
+    let pr = SavedPr {
+        number: 1,
+        title: "Title".to_string(),
+    };
+
+    assert!(!save_worktree_pr(&home.path().join("n8n"), &pr).expect("save"));
 }
